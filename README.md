@@ -20,6 +20,8 @@ sale del mapa de Ghidra y es aproximado.
 | Medida | Funciones | % | Barra |
 |---|---|---|---|
 | Escritas a mano en C++20 | 75 | 0,70 % | `░░░░░░░░░░░░░░░░░░░░` |
+| Reemplazos automáticos validados (código no publicado) | 1733 | 16,07 % | |
+| Total reemplazadas (a mano + automáticas) | 1808 | 16,76 % | |
 | Clasificadas como biblioteca (Sony SDK, CRI, libc, libm, libgcc) | 3455 | 32,03 % | `██████░░░░░░░░░░░░░░` |
 | Pantalla de selección de idioma | 41/41 | 100 % | `████████████████████` |
 
@@ -27,6 +29,8 @@ sale del mapa de Ghidra y es aproximado.
 - **Escritas a mano:** reescritas por una persona o asistente y comparadas con la traducción automática de la misma función
   (mismas entradas al azar, mismas escrituras y llamadas). De las 75, **22 se ejecutaron dentro del juego** en las
   pruebas; el resto solo pasó el comparador.
+- **Reemplazos automáticos:** pasaje mecánico de la traducción, no código entendido ni escrito a mano. Se compararon con la
+  misma traducción de la que salen (mismas entradas al azar); eso dice que, con esas entradas, el pasaje no cambió lo observable; nada más.
 - **Clasificadas como biblioteca:** no son código decompilado. 398 tienen evidencia propia (confianza alta) y
   3057 se clasifican por caer en la zona de memoria de la biblioteca (confianza media).
 
@@ -50,8 +54,8 @@ sale del mapa de Ghidra y es aproximado.
 Los nombres con prefijo `maybe_` son hipótesis.
 
 ## Lo que no hay acá
-Ni la ISO, ni el ejecutable, ni texturas, audio, video ni los textos del juego (las notas de formatos nombran algunas
-técnicas y sonidos para identificarlos). Tampoco el código generado automáticamente por la
+Ni la ISO, ni el ejecutable, ni texturas, audio, video ni los textos del juego (las notas de formatos nombran algunos
+archivos del disco para identificarlos). Tampoco el código generado automáticamente por la
 traducción o por los lotes de reemplazos.
 
 ## Aviso

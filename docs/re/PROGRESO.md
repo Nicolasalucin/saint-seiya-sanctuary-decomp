@@ -10,6 +10,8 @@ Enganchadas (config/overrides.txt): 468. Probadas en el juego (config/overrides_
 | Juego | 10786 | 83 (0.77 %) | 75 (0.70 %) |
 | Pantalla de idiomas | 41 | 41 (100.00 %) | 41 (100.00 %) |
 
+Reemplazos automaticos (`overrides_auto.inc`; pasaje mecanico, no es codigo entendido, no cuenta como escrita): 1733.
+
 Reparto de `tools/re/triage.py` (por instrucciones; detalle en `TRIAGE.csv`):
 
 | Clase | Funciones |
