@@ -1,11 +1,11 @@
 # Saint Seiya: The Sanctuary — port nativo para PC (v0.8, Beta Pública, Windows x64)
 
-> **Avance de la decompilación a C++20:** 7331 de 10786 funciones reemplazadas (68 %), 1076 escritas a mano. El registro anterior queda en [saint-seiya-sanctuary-decomp](https://github.com/Nicolasalucin/saint-seiya-sanctuary-decomp) (archivado).
+> **Avance de la decompilación a C++20:** 7331 de 10786 funciones reemplazadas (68 %), 1076 escritas a mano. El registro anterior queda en [saint-seiya-sanctuary-decomp-archivo](https://github.com/Nicolasalucin/saint-seiya-sanctuary-decomp-archivo) (archivado).
 
 Recompilación estática de la versión europea (PAL) de *Saint Seiya: The Sanctuary* (PlayStation 2, `SLES-53201`) a un programa nativo
 de Windows, construida sobre [`ps2-native-recomp`](https://github.com/exoteric33/ps2-native-recomp).
 
-Código fuente y descargas: <https://github.com/Nicolasalucin/saint-seiya-sanctuary-recomp>
+Código fuente y descargas: <https://github.com/Nicolasalucin/saint-seiya-sanctuary-decomp>
 
 **Es una beta pública: se puede jugar, pero falta probarla en muchos equipos.** Notas de esta versión, paso a paso y problemas
 conocidos: [`docs/RELEASE_v0.8.md`](docs/RELEASE_v0.8.md). Ver también el [roadmap](#roadmap).
@@ -291,7 +291,7 @@ El orden puede cambiar y no hay fechas comprometidas.
 
 El paquete incluye el código fuente del launcher (`launcher/`, `scripts/build-windows.ps1`, `tools/launcher/fetch_imgui.py`), el de
 `saintseiya.exe` (`src/`, `CMakeLists.txt`) y los parches del runtime. El proyecto completo, con pruebas, `docs/STATUS.md` y los hallazgos de ingeniería inversa (`docs/re/FINDINGS.md`), está en el
-repositorio <https://github.com/Nicolasalucin/saint-seiya-sanctuary-recomp>. En el repositorio (el script de compilación
+repositorio <https://github.com/Nicolasalucin/saint-seiya-sanctuary-decomp>. En el repositorio (el script de compilación
 corre las pruebas, que no van en el paquete; desde el paquete agregá `-SkipPython`):
 
 ```powershell
