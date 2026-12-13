@@ -1,6 +1,6 @@
 # Saint Seiya: The Sanctuary — port nativo para PC (v0.8, Beta Pública, Windows x64)
 
-> **Avance de la decompilación a C++20:** [saint-seiya-sanctuary-decomp](https://github.com/Nicolasalucin/saint-seiya-sanctuary-decomp)
+> **Avance de la decompilación a C++20:** 7331 de 10786 funciones reemplazadas (68 %), 1076 escritas a mano. El registro anterior queda en [saint-seiya-sanctuary-decomp](https://github.com/Nicolasalucin/saint-seiya-sanctuary-decomp) (archivado).
 
 Recompilación estática de la versión europea (PAL) de *Saint Seiya: The Sanctuary* (PlayStation 2, `SLES-53201`) a un programa nativo
 de Windows, construida sobre [`ps2-native-recomp`](https://github.com/exoteric33/ps2-native-recomp).
