@@ -1,0 +1,5 @@
+# Entradas extra para el traductor (se agregan a games/saintseiya/entries.txt): funciones que ningun camino estatico ni la exploracion alcanzan y que
+# batch_recomp.py necesita traducidas (F-0137). Una direccion en hexadecimal por linea.
+2bc1b8
+2bc3e8
+3d4600

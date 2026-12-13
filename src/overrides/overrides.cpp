@@ -8,12 +8,18 @@
 //  - si una funcion llamada no vuelve (cambio de hilo), devuelve true sin tocar c.pc: la traduccion sigue desde la etiqueta
 //    de retorno, por eso el estado en cada llamada tiene que ser el mismo.
 // Los nombres de las funciones son descriptivos y nuestros; FUN_xxxxxxxx es la direccion en el ejecutable.
+#include "online_menu.hpp"
+#include "ps2/aspect.hpp"
 #include "ps2/custom_audio.hpp"
 #include "ps2/generated.hpp"
 #include "ps2/memory.hpp"
+#include "ps2/system.hpp"
 
 #include <algorithm>
+#include <bit>
+#include <cmath>
 #include <coroutine>
+#include <initializer_list>
 #include <iterator>
 #include <cstdio>
 #include <cstdlib>
@@ -21,6 +27,7 @@
 #include <map>
 #include <memory>
 #include <set>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -147,6 +154,9 @@ constexpr std::uint32_t kCleanReturns[] = {0x003557C0u, 0x003558FCu, 0x00355980u
     0x00315E48u, 0x00315EB4u, 0x00315EC8u, 0x00315ED4u, 0x00315EF0u, 0x00315F08u,
     0x00315F70u, 0x00315FBCu, 0x00315FC8u, 0x00316028u};
 
+// Retorno de una suspension de prueba (PS2_FORCE_YIELD): se reanuda en el acto (drain).
+std::uint32_t replay = 0;
+
 struct Guest;
 struct Task {
     struct promise_type {
@@ -223,10 +233,11 @@ struct Guest {
         bool await_ready() {
             Cpu &c = *g.c;
             if (!jal(c, target, back, g.depth)) return false;
-            static const bool force = std::getenv("PS2_FORCE_YIELD") != nullptr;  // prueba: desarmar la pila igual
-            // con un evento ya vencido no se fuerza: el original no corta aca y el evento caeria unos ciclos antes
-            if (!force || c.budget < 0) return true;
-            c.pc = back | kUnwind;
+            // Prueba: suspender y reanudar en el acto, sin desarmar los marcos nativos de arriba. Desarmarlos hace que cada
+            // retorno posterior pase por el bucle del runtime y atienda interrupciones antes, tambien sin reemplazos (F-0134).
+            static const bool force = std::getenv("PS2_FORCE_YIELD") != nullptr;
+            if (!force) return true;
+            replay = back;
             return false;
         }
         void await_suspend(std::coroutine_handle<>) { g.waiting = back; }
@@ -285,6 +296,19 @@ void settle(std::unique_ptr<Activation> a) {
     pending[key] = std::move(a);
 }
 
+bool resume(Cpu &c, std::uint32_t pc, std::uint32_t depth);
+
+// Reanuda las suspensiones de prueba; si alguna no encuentra su corrutina, la prueba fallo.
+void drain(Cpu &c, std::uint32_t depth) {
+    while (replay) {
+        const std::uint32_t back = std::exchange(replay, 0u);
+        if (!resume(c, back, depth)) {
+            stop(c, back, "corte de prueba sin continuacion");
+            return;
+        }
+    }
+}
+
 bool start(Cpu &c, std::uint32_t depth, std::uint32_t frame, Task (*body)(Guest &)) {
     auto a = std::make_unique<Activation>(Activation{{&c, depth}, frame, c.r[ra].d[0], 0, reg(c, sp) - frame, {}});
     li(c, sp, reg(c, sp) - frame);
@@ -294,6 +318,7 @@ bool start(Cpu &c, std::uint32_t depth, std::uint32_t frame, Task (*body)(Guest 
     st32(reg(c, sp) + 4u, a->serial);
     a->task = body(a->guest);
     settle(std::move(a));
+    drain(c, depth);
     return true;
 }
 
@@ -816,7 +841,7 @@ Task query_child(Guest &g) {
 }
 
 // FUN_003539C0: destruye la pantalla de idiomas y sus tres hijos; con `free` > 0 libera tambien la memoria.
-Task destroy_language_screen(Guest &g) {
+Task demo_story_destroy_003539C0(Guest &g) {
     const std::uint64_t screen = g.arg(0), free = g.arg(1);
     g.cycles(7);
     if (screen) {
@@ -844,7 +869,7 @@ Task destroy_language_screen(Guest &g) {
 }
 
 // FUN_00353D90: reinicia la pantalla de idiomas (estado 0).
-bool reset_language_screen(Cpu &c) {
+bool demo_story_reset_00353D90(Cpu &c) {
     st16(reg(c, a0), 0);
     st16(reg(c, a0) + 64u, static_cast<std::uint16_t>(reg(c, a1)));
     st8(reg(c, a0) + 80u, 0);
@@ -853,7 +878,7 @@ bool reset_language_screen(Cpu &c) {
 }
 
 // FUN_00353DA0: construye la pantalla de idiomas.
-Task construct_language_screen(Guest &g) {
+Task demo_story_construct_00353DA0(Guest &g) {
     const std::uint64_t screen = g.arg(0);
     g.cycles(6);
     co_await g.invoke(kConstructBase, 0x00353DB8u, screen, 0x600);
@@ -1317,7 +1342,7 @@ Task discard_child_menu(Guest &g) {
 }
 
 // FUN_00357E00: constructor de una tarea (base con 0x600, dos niveles de tablas, +60 y +68 a cero).
-Task construct_holder_task(Guest &g) {
+Task opening_movie_construct_00357E00(Guest &g) {
     const std::uint64_t task = g.arg(0);
     g.cycles(6);
     co_await g.invoke(kConstructBase, 0x00357E18u, task, 0x600);
@@ -1331,7 +1356,7 @@ Task construct_holder_task(Guest &g) {
 }
 
 // FUN_00357DF0: reinicia un registro (+0 y +72 a cero, +64 = el argumento).
-bool reset_record(Cpu &c) {
+bool opening_movie_reset_00357DF0(Cpu &c) {
     st16(reg(c, a0), 0);
     st16(reg(c, a0) + 64u, static_cast<std::uint16_t>(reg(c, a1)));
     st8(reg(c, a0) + 72u, 0);
@@ -3287,7 +3312,315 @@ Task animate_glow(Guest &g) {
     co_return drawn;
 }
 
+// STRUCTS-BEGIN (generado por tools/re/apply_structs.py desde docs/re/STRUCTS.json; no editar a mano)
+namespace estado_luchador {
+constexpr std::uint32_t ataque_danio = 0u;  // float (danio base; 6,00 y 8,00 vistos)
+constexpr std::uint32_t ataque_efecto = 20u;  // std::uint16_t (identificador del destello; se pasa a FUN_00290440)
+constexpr std::uint32_t ataque_sonido = 22u;  // std::uint16_t (FUN_002A74B0, banco comun)
+constexpr std::uint32_t ataque_sonido_banco2 = 24u;  // std::uint16_t (FUN_002A71D0)
+constexpr std::uint32_t ataque_vector = 32u;  // Vec4
+constexpr std::uint32_t ataque_freno_escala = 48u;  // float (escala de tiempo durante el freno por impacto; 2. argumento de FUN_0013EF70)
+constexpr std::uint32_t ataque_freno_duracion = 52u;  // float (1. argumento de FUN_0013EF70)
+constexpr std::uint32_t ataque_freno_activo = 56u;  // std::uint16_t
+constexpr std::uint32_t ataque_estado_alterado = 60u;  // std::uint16_t (indice en efectos)
+constexpr std::uint32_t ataque_estado_duracion = 64u;  // float
+constexpr std::uint32_t ataque_tipo_bloqueo = 68u;  // std::uint16_t (0 se bloquea, 1 y 2 otras respuestas, 3 pasa la guardia)
+constexpr std::uint32_t nivel_cosmo = 82u;  // std::uint16_t
+constexpr std::uint32_t nivel_medidor = 86u;  // std::uint16_t (0..7, umbrales en 0x4700E0)
+constexpr std::uint32_t vida_max = 88u;  // float
+constexpr std::uint32_t vida = 92u;  // float (0..100, porcentaje)
+constexpr std::uint32_t cosmo = 96u;  // float (0..200)
+constexpr std::uint32_t medidor = 104u;  // float (0..1000; lleno, el cosmo cuenta como 200)
+constexpr std::uint32_t danio_acumulado = 112u;  // float (= vida_max - vida)
+constexpr std::uint32_t efectos = 124u;  // {std::uint8_t activo; float duracion en +4} cada 8 bytes
+constexpr std::uint32_t medidor_pendiente = 292u;  // float (lo suma FUN_002B42D0 al pegar)
+constexpr std::uint32_t tiempo_sin_vida = 304u;  // float (crece con vida <= 0; umbral 110)
+}  // namespace estado_luchador
+namespace luchador {
+constexpr std::uint32_t tabla_virtual = 12u;  // std::uint32_t (0x4CB3C0)
+constexpr std::uint32_t escala_tiempo = 20u;  // float (1,0; la baja el freno por impacto)
+constexpr std::uint32_t dt = 24u;  // float (fotogramas de 60 Hz por actualizacion: 2,4; 0 en pausa)
+constexpr std::uint32_t puntero_nodo = 80u;  // std::uint32_t (puntero a un objeto con una Mat4; se lee su fila de traslacion en +48)
+constexpr std::uint32_t rival = 96u;  // luchador *
+constexpr std::uint32_t pos_x = 112u;  // float
+constexpr std::uint32_t pos_y = 116u;  // float
+constexpr std::uint32_t pos_z = 120u;  // float
+constexpr std::uint32_t pos_w = 124u;  // float (siempre 1,0)
+constexpr std::uint32_t delta_x = 128u;  // float
+constexpr std::uint32_t delta_y = 132u;  // float
+constexpr std::uint32_t delta_z = 136u;  // float
+constexpr std::uint32_t delta_w = 140u;  // float (1,0)
+constexpr std::uint32_t matriz_mundo = 480u;  // Mat4 (rotacion Y + traslacion)
+constexpr std::uint32_t animacion_terminada = 1024u;  // std::uint8_t
+constexpr std::uint32_t id_personaje = 1078u;  // std::uint16_t (3 Shun, 1 Shiryu; indice de SAINT\MODEL)
+constexpr std::uint32_t estado = 16224u;  // estado_luchador (subestructura incrustada)
+constexpr std::uint32_t estado_nivel_cosmo = 16306u;  // std::uint16_t
+constexpr std::uint32_t estado_vida_max = 16312u;  // float
+constexpr std::uint32_t estado_vida = 16316u;  // float (0..100)
+constexpr std::uint32_t estado_cosmo = 16320u;  // float (0..200)
+constexpr std::uint32_t estado_danio_acumulado = 16336u;  // float
+constexpr std::uint32_t control = 16620u;  // puntero al control: del jugador (tabla 0x4CB8DC) o de la maquina, ia_luchador (0x4CD77C)
+constexpr std::uint32_t estado_accion = 16816u;  // std::uint16_t (0 quieto, 1 guardia, 2 desplazarse, 3 atacar, 4 recibir golpe, 5 aire, 6 tendido, 7 levantarse, 8 secuencia)
+constexpr std::uint32_t accion = 16818u;  // std::uint16_t (clave del despachador FUN_0029E7C0)
+constexpr std::uint32_t variante = 16820u;  // std::uint16_t (ataque: que golpe; 0 si no aplica)
+constexpr std::uint32_t vel_x = 16848u;  // float
+constexpr std::uint32_t vel_y = 16852u;  // float (positivo = hacia abajo)
+constexpr std::uint32_t vel_z = 16856u;  // float
+constexpr std::uint32_t tiempo_accion = 16868u;  // float (se pone a 0 al cambiar de accion y suma dt)
+constexpr std::uint32_t tiempo_invulnerable = 16872u;  // float (FUN_002A40E0 solo mira golpes si es <= 0; FUN_0029FC50 lo descuenta)
+constexpr std::uint32_t ventana_guardia_justa = 16892u;  // float: la abre fighter_enter_guard_010F; mientras dura, un golpe da la accion 0x0111
+constexpr std::uint32_t pausa_guardia_justa = 16896u;  // float: no se abre otra ventana hasta que termina
+constexpr std::uint32_t bba_variante = 16962u;  // std::int16_t (0..n-1; n = FUN_001D8620(personaje); -1 ninguna)
+constexpr std::uint32_t bba_atacante = 16992u;  // luchador * que acaba de conectar el golpe que abre la escena
+constexpr std::uint32_t bba_recibido = 16996u;  // std::uint16_t (variante que recibe)
+constexpr std::uint32_t bba_danio = 17000u;  // float (tabla 0x46FBB0)
+constexpr std::uint32_t toca_suelo = 17080u;  // std::uint8_t
+constexpr std::uint32_t choque_escenario = 17120u;  // std::uint8_t
+constexpr std::uint32_t golpes_seguidos = 17630u;  // std::uint16_t (FUN_002A4200 suma 1 por golpe; el danio baja 0,95 por cada uno, minimo 0,6)
+constexpr std::uint32_t bba_personaje = 17744u;  // std::int16_t (0..23; -1: no tiene)
+constexpr std::uint32_t bba_pedido = 17758u;  // std::uint16_t (variante pedida + 1; 0 nada)
+}  // namespace luchador
+namespace reloj_combate {
+constexpr std::uint32_t banderas = 66u;  // std::uint16_t (mascara; se consulta el bit 0)
+constexpr std::uint32_t segundos = 80u;  // float (99,0 al empezar, baja 0,012 por fotograma, se congela en pausa)
+}  // namespace reloj_combate
+namespace combate {
+constexpr std::uint32_t fase = 0u;  // std::uint16_t (tabla 0x46F390 de FUN_00281640: ver valores)
+constexpr std::uint32_t paso = 60u;  // std::uint16_t (subestado de la fase; se pone a 0 al cambiarla)
+constexpr std::uint32_t dt = 88u;  // float (2,4; 0 en pausa)
+constexpr std::uint32_t camara = 124u;  // camara *
+constexpr std::uint32_t banco_sonidos = 136u;  // puntero al banco de sonidos comun (FUN_0021F580)
+constexpr std::uint32_t equipos = 276u;  // 2 equipos de 132 bytes: punteros a luchador en +64 (16 huecos)
+constexpr std::uint32_t camara_pelea = 544u;  // camara_pelea incrustada
+constexpr std::uint32_t hud = 1156u;  // hud *
+constexpr std::uint32_t escenario = 1160u;  // puntero (numero de escenario en +448)
+constexpr std::uint32_t escena = 1980u;  // puntero al objeto que reproduce las escenas BBA y REBORN
+constexpr std::uint32_t guion = 1984u;  // puntero al guion de eventos (FUN_00332530)
+constexpr std::uint32_t escena_atacante = 1992u;  // luchador * (en la resurreccion, el que sigue con vida)
+constexpr std::uint32_t escena_victima = 1996u;  // luchador * (en la resurreccion, el caido)
+constexpr std::uint32_t escena_variante = 2000u;  // std::uint16_t (0..2 BBA por numero, 9 caso aparte, 0xFFFF ninguna)
+constexpr std::uint32_t escena_danio = 2004u;  // float (tabla 0x46FBB0, 7 flotantes por personaje)
+constexpr std::uint32_t ganador = 2008u;  // luchador * (lo fija 0027D250)
+constexpr std::uint32_t perdedor = 2012u;  // luchador *
+constexpr std::uint32_t voz_final = 2016u;  // std::uint8_t: 1 BGM/VOICE/WIN.ADX, 0 FAIL.ADX
+constexpr std::uint32_t fin_escena_victoria = 2017u;  // std::uint8_t
+constexpr std::uint32_t fin_fase_6 = 2018u;  // std::uint8_t
+constexpr std::uint32_t golpes_anulados = 2228u;  // std::uint8_t (distinto de 0: no hay danio, cosmo ni medidor)
+constexpr std::uint32_t sin_entrada = 2234u;  // std::uint8_t: tabla 0x48A2C0 por escenario (1 en 0 a 15 y 26; 0 en 16 a 25, 27 a 31: son los escenarios de la carrera entre casas, con fase 5)
+constexpr std::uint32_t control_bloqueado = 2235u;  // std::uint8_t: ni jugador ni maquina deciden (002B14F0)
+constexpr std::uint32_t entrada_pendiente = 2237u;  // std::uint8_t (0027C610 la gasta y pone la fase 5)
+constexpr std::uint32_t saltar_entrada = 2238u;  // std::uint8_t
+}  // namespace combate
+namespace hud {
+constexpr std::uint32_t barra_vida_1 = 76u;  // puntero al objeto de la barra (barra_vida_hud en su +100)
+constexpr std::uint32_t barra_vida_2 = 80u;  // idem
+constexpr std::uint32_t reloj = 84u;  // reloj_combate * (0 si no hay)
+}  // namespace hud
+namespace camara {
+constexpr std::uint32_t vista = 0u;  // Mat4 (mundo -> camara)
+constexpr std::uint32_t proyeccion = 64u;  // Mat4 (0,962; 1,375 en la diagonal)
+constexpr std::uint32_t ojo = 128u;  // Vec4
+constexpr std::uint32_t angulos = 144u;  // Vec4 (cabeceo, guinada, alabeo; radianes)
+constexpr std::uint32_t direccion = 160u;  // Vec4 unitario hacia donde mira
+constexpr std::uint32_t vista_presentada = 256u;  // Mat4 (copia para dibujar)
+constexpr std::uint32_t controlador = 784u;  // controlador_camara incrustado
+constexpr std::uint32_t medio_fov = 916u;  // float (0,3491 rad = 20 grados)
+}  // namespace camara
+namespace controlador_camara {
+constexpr std::uint32_t camara = 0u;  // camara *
+constexpr std::uint32_t ojo = 16u;  // Vec4
+constexpr std::uint32_t objetivo = 32u;  // Vec4
+constexpr std::uint32_t giro = 48u;  // float
+constexpr std::uint32_t animacion = 64u;  // puntero a datos GCI (0 si no hay)
+constexpr std::uint32_t claves_ojo = 68u;  // puntero
+constexpr std::uint32_t claves_objetivo = 72u;  // puntero
+constexpr std::uint32_t claves_giro = 76u;  // puntero
+constexpr std::uint32_t claves_fov = 80u;  // puntero
+constexpr std::uint32_t origen = 96u;  // Vec4 que se suma a ojo y objetivo
+constexpr std::uint32_t tiempo = 112u;  // float (fotogramas)
+constexpr std::uint32_t tiempo_retenido = 116u;  // float
+constexpr std::uint32_t retenido = 120u;  // std::uint8_t
+}  // namespace controlador_camara
+namespace camara_pelea {
+constexpr std::uint32_t luchador = 8u;  // luchador *
+constexpr std::uint32_t animacion = 64u;  // std::uint16_t (numero del primer plano; 0xFFFF ninguno)
+constexpr std::uint32_t temblor = 128u;  // float (amplitud)
+constexpr std::uint32_t temblor_caida = 132u;  // float (fraccion que pierde por fotograma)
+constexpr std::uint32_t modo = 228u;  // std::uint16_t (0..10, tabla en 0x46F3C0; 4 en la pelea)
+constexpr std::uint32_t dt = 232u;  // float
+constexpr std::uint32_t ojo = 240u;  // Vec4
+constexpr std::uint32_t objetivo = 256u;  // Vec4
+constexpr std::uint32_t ojo_anterior = 272u;  // Vec4
+}  // namespace camara_pelea
+namespace peticion_archivo {
+constexpr std::uint32_t activa = 0u;  // std::uint8_t
+constexpr std::uint32_t terminada = 1u;  // std::uint8_t (1 cuando la ranura llega al estado 4)
+constexpr std::uint32_t id_archivo = 4u;  // std::uint32_t (indice de la tabla de nombres)
+constexpr std::uint32_t destino = 8u;  // puntero en RAM
+constexpr std::uint32_t ranura = 12u;  // puntero a una de las 128 ranuras de 20 bytes en 0x511750
+}  // namespace peticion_archivo
+namespace juego {
+constexpr std::uint32_t banco_sonidos = 16u;  // puntero (72 bytes; efectos de la interfaz)
+constexpr std::uint32_t reproductor_flujos = 20u;  // puntero (12 bytes; voz y musica ADX)
+constexpr std::uint32_t tareas = 24u;  // puntero a 16 bytes: +0 mandos y video (732 bytes), +4 secuenciador, +8 cargador de archivos (80 bytes)
+constexpr std::uint32_t carga_en_curso = 28u;  // std::uint8_t (1 al armar una partida)
+}  // namespace juego
+namespace secuenciador {
+constexpr std::uint32_t paso = 0u;  // std::uint16_t (0 crear, 1 esperar, 2 cerrar)
+constexpr std::uint32_t modo = 60u;  // std::uint32_t (0 a 15: ver valores)
+constexpr std::uint32_t pantalla = 64u;  // pantalla * (la del modo actual)
+constexpr std::uint32_t demostraciones = 70u;  // std::uint16_t: cuenta las vueltas de demostracion del titulo
+}  // namespace secuenciador
+namespace pantalla {
+constexpr std::uint32_t estado = 48u;  // std::uint32_t (4 = terminada: el secuenciador la destruye)
+constexpr std::uint32_t tabla_virtual = 56u;  // puntero (distinta en cada pantalla)
+constexpr std::uint32_t paso = 60u;  // std::uint16_t
+}  // namespace pantalla
+namespace modo_historia {
+constexpr std::uint32_t estado = 0u;  // std::uint16_t (0 a 12, tabla 0x47A230)
+constexpr std::uint32_t paso = 60u;  // std::uint16_t (subestado)
+constexpr std::uint32_t capitulo = 68u;  // std::uint32_t (0 a 20)
+constexpr std::uint32_t bandera = 72u;  // std::uint8_t: se guarda en progreso+117; sin interpretar
+constexpr std::uint32_t con_carrera = 73u;  // std::uint8_t: 1 si hay carrera antes de la casa siguiente (lo deja el resultado; se guarda)
+constexpr std::uint32_t termino = 74u;  // std::uint8_t (1 tras el ultimo capitulo)
+constexpr std::uint32_t creditos = 76u;  // puntero (ENDROLL)
+constexpr std::uint32_t archivos_mapa = 88u;  // puntero al paquete de archivos del mapa
+constexpr std::uint32_t menu_mapa = 104u;  // lista_menu * (opciones del mapa)
+constexpr std::uint32_t ventana_texto = 108u;  // ventana_texto * (00142380 muestra las lineas 14, 15 y 16; la arma 00350890)
+constexpr std::uint32_t textos_mapa = 112u;  // puntero a los textos del idioma actual
+constexpr std::uint32_t textura_mapa = 140u;  // puntero
+constexpr std::uint32_t camara_mapa = 152u;  // puntero
+constexpr std::uint32_t decorado_mapa = 156u;  // puntero (lo arma 002240F0 con el paquete de +88)
+constexpr std::uint32_t voz_mapa = 160u;  // std::int32_t: voz del reproductor, -1 si no hay
+constexpr std::uint32_t participantes = 224u;  // configuracion_partida incrustada (32 de 448 bytes)
+constexpr std::uint32_t tutorial = 14580u;  // tutorial * (00376CE0, 164 bytes; solo en el capitulo 1)
+constexpr std::uint32_t reproductor = 14588u;  // reproductor_escena * (001BED40; solo mientras hay escena)
+constexpr std::uint32_t resultado = 14632u;  // puntero a la pantalla de resultado
+constexpr std::uint32_t paso_mapa = 14636u;  // std::uint16_t (subestado de entrada y salida del mapa)
+}  // namespace modo_historia
+namespace configuracion_partida {
+constexpr std::uint32_t personaje = 0u;  // std::uint16_t del participante 0: 0 a 28 (255 = libre; paso 448)
+constexpr std::uint32_t presente = 2u;  // std::uint16_t (1)
+constexpr std::uint32_t equipo = 8u;  // std::uint16_t (0 o 1)
+constexpr std::uint32_t vida_inicial = 408u;  // float (100) del participante 0
+constexpr std::uint32_t vida_maxima = 412u;  // float (100) del participante 0
+constexpr std::uint32_t escenario = 14336u;  // std::uint16_t (65535 = sin elegir; indice de la fabrica 00166320)
+constexpr std::uint32_t tiempo = 14338u;  // std::uint16_t: segundos del reloj (0 = sin limite)
+}  // namespace configuracion_partida
+namespace partida {
+constexpr std::uint32_t estado = 0u;  // std::uint16_t (0 a 14: ver valores)
+constexpr std::uint32_t tipo_fin = 68u;  // std::uint32_t (1 o 2: hay ganador; 3 y 4: suena un aviso)
+constexpr std::uint32_t tipo_partida = 128u;  // std::uint32_t: 0 duelo (00221EF0), 1 historia (0034E7C0), 2 Demon Fist (0039CEA0), 3 demostracion (00352A00), 4 tutorial (00376670; nadie muere, la vida vuelve a 1; visto entero, F-0155), 5 carrera entre casas (00333E70; termina por el estado 10)
+constexpr std::uint32_t combate = 140u;  // combate *
+constexpr std::uint32_t continuar = 156u;  // puntero a la pantalla de continuar (003352E0)
+constexpr std::uint32_t paso = 420u;  // std::uint16_t
+constexpr std::uint32_t admite_pausa = 425u;  // std::uint8_t
+constexpr std::uint32_t mando_pausa = 426u;  // std::int16_t (-1 si nadie pauso)
+constexpr std::uint32_t participantes = 448u;  // configuracion_partida incrustada
+constexpr std::uint32_t escenario = 14784u;  // std::uint16_t
+constexpr std::uint32_t tiempo = 14786u;  // std::uint16_t: segundos del reloj (002783C0 lo pone en el hud)
+constexpr std::uint32_t espera = 14804u;  // float (segundos o fotogramas acumulados con combate+88)
+constexpr std::uint32_t espera_fin = 14808u;  // float (90 fotogramas)
+constexpr std::uint32_t recorrido = 14816u;  // puntero a la curva de entrada del luchador (accion 0x0C00)
+}  // namespace partida
+namespace reproductor_escena {
+constexpr std::uint32_t paso = 0u;  // std::uint16_t
+constexpr std::uint32_t activo = 108u;  // std::uint8_t (0 = termino: el modo historia lo destruye)
+constexpr std::uint32_t linea_visual = 124u;  // puntero a la linea de tiempo de imagenes y sonido (ordenadas por instante)
+constexpr std::uint32_t linea_mensajes = 128u;  // puntero a la linea de tiempo de los textos
+constexpr std::uint32_t archivo = 220u;  // peticion_archivo incrustada
+constexpr std::uint32_t guion = 240u;  // puntero al guion leido (DEMOxx.bin del idioma)
+constexpr std::uint32_t textos = 276u;  // puntero a comic\text\*.bin (orden 0x0F)
+constexpr std::uint32_t efectos = 732u;  // 8 voces de efecto que estan sonando (orden 0x14)
+constexpr std::uint32_t volumen_musica = 856u;  // volumen de la musica (orden 0x22)
+constexpr std::uint32_t volumen_voz = 860u;  // volumen de la voz (orden 0x23)
+constexpr std::uint32_t capas = 1024u;  // puntero a la lista de imagenes por profundidad
+constexpr std::uint32_t sin_saltar = 1032u;  // std::uint8_t
+constexpr std::uint32_t imagenes = 1056u;  // 64 punteros a imagen de 400 bytes que se estan cargando (orden 0x07)
+constexpr std::uint32_t imagenes_listas = 1312u;  // 64 punteros a imagen
+constexpr std::uint32_t paginas = 1616u;  // 48 punteros a pagina del comic (orden 0x00)
+constexpr std::uint32_t pagina_actual = 1808u;  // puntero a la pagina que se muestra (orden 0x02)
+}  // namespace reproductor_escena
+namespace lista_menu {
+constexpr std::uint32_t mando = 160u;  // std::int16_t (puerto)
+constexpr std::uint32_t recibe_mando = 163u;  // std::uint8_t
+constexpr std::uint32_t opcion = 168u;  // std::uint16_t: renglon marcado
+constexpr std::uint32_t elegida = 176u;  // std::uint8_t (1 cuando se confirmo o cancelo)
+constexpr std::uint32_t no_confirma = 177u;  // std::uint8_t
+constexpr std::uint32_t no_cancela = 178u;  // std::uint8_t
+constexpr std::uint32_t resultado = 180u;  // std::int16_t (renglon elegido, -1 si se cancelo)
+constexpr std::uint32_t habilitadas = 184u;  // puntero a un byte por renglon (0 = apagada)
+}  // namespace lista_menu
+namespace ventana_lista {
+constexpr std::uint32_t total = 0u;  // std::int16_t
+constexpr std::uint32_t visibles = 2u;  // std::int16_t
+constexpr std::uint32_t actual = 4u;  // std::int16_t
+constexpr std::uint32_t primera_visible = 6u;  // std::int16_t
+constexpr std::uint32_t da_la_vuelta = 8u;  // std::uint8_t
+}  // namespace ventana_lista
+namespace ia_luchador {
+constexpr std::uint32_t luchador = 60u;  // luchador * (lo devuelve 002B15F0)
+constexpr std::uint32_t anulado = 64u;  // std::uint8_t
+constexpr std::uint32_t ya_decidio = 65u;  // std::uint8_t (otra decision de este turno ya gano)
+constexpr std::uint32_t objetivo = 84u;  // luchador *
+constexpr std::uint32_t parametros = 120u;  // 14 float: mezcla de dos filas de la tabla segun la vida (0033A6E0); +120 es la distancia del Big Bang Attack, +132 acorta la espera
+constexpr std::uint32_t nivel = 180u;  // std::uint16_t: fila de parametros (0033F290)
+constexpr std::uint32_t dificultad = 184u;  // float (0,5 fijo para los personajes 29 a 37)
+constexpr std::uint32_t espera_decision = 196u;  // float: baja con combate+88; al decidir vuelve a (10 + 50 * azar) * (1 - parametro de +132)
+}  // namespace ia_luchador
+namespace progreso {
+constexpr std::uint32_t firma = 0u;  // std::uint32_t 0x47584D43 (CMXG)
+constexpr std::uint32_t historia_terminada = 116u;  // std::uint8_t (cambia el titulo y la pelea de demostracion)
+constexpr std::uint32_t historia_bandera = 117u;  // std::uint8_t: copia de modo_historia+72
+constexpr std::uint32_t con_carrera = 118u;  // std::uint8_t: copia de modo_historia+73
+constexpr std::uint32_t capitulo = 122u;  // std::uint16_t: capitulo con el que sigue Continue (00350030)
+constexpr std::uint32_t lista_0 = 124u;  // 56 bytes; en las seis listas: bit 0 desbloqueado, bit 1 visto
+constexpr std::uint32_t lista_1 = 180u;  // 59 bytes
+constexpr std::uint32_t lista_2 = 239u;  // 126 bytes
+constexpr std::uint32_t lista_3 = 365u;  // 40 bytes
+constexpr std::uint32_t lista_4 = 405u;  // 43 bytes
+constexpr std::uint32_t lista_5 = 448u;  // 244 bytes
+constexpr std::uint32_t demon_fist = 692u;  // bloque que valida FUN_00377F20
+constexpr std::uint32_t version_bloque_final = 828u;  // std::uint8_t (menor que 3)
+}  // namespace progreso
+namespace ventana_texto {
+constexpr std::uint32_t banderas = 504u;  // std::uint8_t (00142380 apaga el bit 0)
+constexpr std::uint32_t cursor_texto = 508u;  // puntero a 8 bytes: +0 texto de la linea, +4 posicion (std::uint16_t)
+constexpr std::uint32_t tabla_lineas = 512u;  // puntero a la tabla de textos: +2 + 2 * N es el desplazamiento de la linea N, en unidades de 2 bytes (00142400)
+constexpr std::uint32_t estado = 604u;  // std::uint16_t: 0 a 9001, en saltos de 50 (00140D50); 00140900 pone 6000
+constexpr std::uint32_t tiempo = 632u;  // float: 00142380 lo pone en 0 al cambiar de linea
+constexpr std::uint32_t tabla_virtual = 768u;  // puntero
+constexpr std::uint32_t activa = 772u;  // std::uint8_t (00140CE0 pone 1, 00140D10 pone 0)
+}  // namespace ventana_texto
+namespace mandos {
+constexpr std::uint32_t puerto_0 = 60u;  // std::uint16_t (+0 de cada puerto; el puerto 1 esta 336 bytes despues)
+constexpr std::uint32_t apretados = 66u;  // std::uint16_t: botones apretados
+constexpr std::uint32_t recien_apretados = 68u;  // std::uint16_t: apretados & (apretados ^ anteriores)
+constexpr std::uint32_t recien_soltados = 70u;  // std::uint16_t: ~apretados & (apretados ^ anteriores)
+constexpr std::uint32_t con_repeticion = 72u;  // std::uint16_t: recien apretados, mas los que siguen apretados cuando vence la repeticion
+constexpr std::uint32_t apretados_1 = 402u;  // std::uint16_t: lo mismo del puerto 1
+constexpr std::uint32_t recien_apretados_1 = 404u;  // std::uint16_t
+constexpr std::uint32_t recien_soltados_1 = 406u;  // std::uint16_t
+constexpr std::uint32_t con_repeticion_1 = 408u;  // std::uint16_t
+}  // namespace mandos
+namespace tutorial {
+constexpr std::uint32_t paso = 60u;  // std::uint16_t (subestado)
+constexpr std::uint32_t participantes = 64u;  // puntero a la configuracion de la partida
+constexpr std::uint32_t partida = 68u;  // partida *
+constexpr std::uint32_t ventana_texto = 84u;  // ventana_texto *
+constexpr std::uint32_t leccion_superada = 120u;  // std::uint8_t
+constexpr std::uint32_t leccion = 158u;  // std::uint16_t (0 a 13: tabla 0x47A6E0)
+constexpr std::uint32_t paso_leccion = 160u;  // std::uint16_t
+}  // namespace tutorial
+namespace tareas_base {
+constexpr std::uint32_t mandos = 0u;  // mandos * (lo devuelve 00135C90)
+constexpr std::uint32_t secuenciador = 4u;  // secuenciador *
+constexpr std::uint32_t cargador = 8u;  // puntero al cargador de archivos (80 bytes)
+}  // namespace tareas_base
+// STRUCTS-END
+
 #include "overrides_auto.inc"
+#include "overrides_manual.cpp"
 
 bool run(Cpu &c, std::uint32_t pc, std::uint32_t depth) {
     switch (pc) {
@@ -3311,8 +3644,8 @@ bool run(Cpu &c, std::uint32_t pc, std::uint32_t depth) {
     case 0x00353170u: return start(c, depth, 48, destroy_glow_task);
     case 0x00353300u: return start(c, depth, 64, show_highlight);
     case 0x00353720u: return start(c, depth, 16, query_child);
-    case 0x003539C0u: return start(c, depth, 48, destroy_language_screen);
-    case 0x00353DA0u: return start(c, depth, 32, construct_language_screen);
+    case 0x003539C0u: return start(c, depth, 48, demo_story_destroy_003539C0);
+    case 0x00353DA0u: return start(c, depth, 32, demo_story_construct_00353DA0);
     case 0x00356340u: return start(c, depth, 48, release_language_assets);
     case 0x00356770u: return start(c, depth, 32, release_menu_members);
     case 0x00356E40u: return start(c, depth, 112, attach_new_node);
@@ -3333,8 +3666,8 @@ bool run(Cpu &c, std::uint32_t pc, std::uint32_t depth) {
     case 0x00357A00u: return start(c, depth, 48, destroy_node<0x004CE640u, 0x00357A30u, 0x00357A4Cu>);
     case 0x00357A70u: return start(c, depth, 48, destroy_node<0x004CE650u, 0x00357AA0u, 0x00357ABCu>);
     case 0x00357DB0u: return start(c, depth, 32, release_held_object);
-    case 0x00357E00u: return start(c, depth, 32, construct_holder_task);
-    case 0x00357DF0u: return reset_record(c);
+    case 0x00357E00u: return start(c, depth, 32, opening_movie_construct_00357E00);
+    case 0x00357DF0u: return opening_movie_reset_00357DF0(c);
     case 0x00353AD0u: return start(c, depth, 48, update_two_task_screen);
     case 0x00356880u: return start(c, depth, 112, create_menu_resources);
     case 0x00354530u: return start(c, depth, 32, bob_selected_cell);
@@ -3364,9 +3697,9 @@ bool run(Cpu &c, std::uint32_t pc, std::uint32_t depth) {
     case 0x00315E70u: return stream_buffer_size(c);
     case 0x00316040u: return construct_cursor_object(c);
     case 0x00353080u: return nothing(c);
-    case 0x00353D90u: return reset_language_screen(c);
+    case 0x00353D90u: return demo_story_reset_00353D90(c);
     case 0x00356E20u: return child_flag_or_one(c);
-    default: return run_auto(c, pc, depth);
+    default: return run_manual(c, pc, depth) || run_auto(c, pc, depth);
     }
 }
 
@@ -3429,7 +3762,46 @@ struct CallTrace {
     }
 };
 
+// PS2_A0_TRACE=<archivo>: por cada direccion enganchada que entra a correr, los valores distintos de a0 (hasta 8) con su cuenta.
+// Sirve para comprobar en RAM que tipo de puntero recibe una funcion (tools/re/propagate_structs.py). Solo lectura.
+struct A0Trace {
+    const char *path = std::getenv("PS2_A0_TRACE");
+    struct Row { unsigned long long n = 0; std::vector<std::pair<std::uint32_t, unsigned long long>> a0; unsigned long long other = 0; };
+    std::map<std::uint32_t, Row> rows;
+    unsigned long long total = 0;
+    void hit(std::uint32_t pc, std::uint32_t a0) {
+        Row &r = rows[pc];
+        ++r.n;
+        bool found = false;
+        for (auto &[v, k] : r.a0) if (v == a0) { ++k; found = true; break; }
+        if (!found) { if (r.a0.size() < 8) r.a0.emplace_back(a0, 1ull); else ++r.other; }
+        if (!(++total & 0xFFFFu)) write();
+    }
+    void write() const {
+        std::FILE *f = path ? std::fopen(path, "w") : nullptr;
+        if (!f) return;
+        for (const auto &[pc, r] : rows) {
+            std::fprintf(f, "%06X %llu %llu", pc, r.n, r.other);
+            for (const auto &[v, k] : r.a0) std::fprintf(f, " %08X:%llu", v, k);
+            std::fputc('\n', f);
+        }
+        std::fclose(f);
+    }
+};
+
+namespace {
+#include "aspect.inc"
+#include "online_menu.inc"
+#include "team_battle.inc"
+#include "voice_latino.inc"
+}  // namespace
+
 bool override_run(Cpu &c, std::uint32_t pc, std::uint32_t depth) {
+    if (g_picture_aspect.load(std::memory_order_relaxed) > 0.0f) aspect::entry(c, pc);  // pantalla ancha
+    if (ps2online::Panel *panel = ps2online::g_panel.load(std::memory_order_relaxed); panel && online_menu::entry(c, pc, *panel)) return true;  // opcion ONLINE
+    team_battle::entry(c, pc);
+    voice_latino::entry(c, pc);
+    if (ps2online::g_plain.load(std::memory_order_relaxed)) return false;
     static CallTrace trace;
     if (trace.path) trace.hit(pc);
     static const bool count = std::getenv("PS2_OVERRIDE_COUNT") != nullptr;
@@ -3439,7 +3811,10 @@ bool override_run(Cpu &c, std::uint32_t pc, std::uint32_t depth) {
         const unsigned long long k = ++counts[pc];
         if (!(k & (k - 1))) std::fprintf(stderr, "[override-count] %06X %llu\n", pc, k);
     }
-    if (!pending.empty() && resume(c, pc, depth)) return true;
+    if (!pending.empty() && resume(c, pc, depth)) {
+        drain(c, depth);
+        return true;
+    }
     // Entrada por un retorno de funcion limpia sin corrutina que lo espere (estado guardado a mitad): no se puede seguir.
     if (is_clean_return(pc) && ld32(reg(c, sp)) == kCleanMark) {
         stop(c, pc, "reemplazo limpio sin continuacion");
@@ -3448,6 +3823,8 @@ bool override_run(Cpu &c, std::uint32_t pc, std::uint32_t depth) {
     // --latino enciende por si solo los dos reemplazos que necesita.
     const bool needed = latino::enabled() && (pc == 0x002B5720u || pc == 0x00355780u);
     if (!needed && !selected.all && !selected.some.count(pc)) return false;
+    static A0Trace a0trace;
+    if (a0trace.path) a0trace.hit(pc, c.r[a0].w[0]);
     static std::set<std::uint32_t> seen;
     if (!run(c, pc, depth)) return false;
     if (seen.insert(pc).second) std::fprintf(stderr, "[override] activo %06X\n", pc);

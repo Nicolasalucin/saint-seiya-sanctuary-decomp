@@ -1,253 +1,13 @@
 #include "core.h"
 
+#include <algorithm>
 #include <cctype>
-#include <cstdlib>
-#include <filesystem>
-#include <fstream>
-#include <system_error>
-
-namespace fs = std::filesystem;
+#include <sstream>
 
 namespace launcher {
 
-namespace {
-
-bool is_file(const std::string &p) {
-    std::error_code e;
-    return !p.empty() && fs::is_regular_file(fs::u8path(p), e);
-}
-bool is_dir(const std::string &p) {
-    std::error_code e;
-    return !p.empty() && fs::is_directory(fs::u8path(p), e);
-}
-
-// Ruta absoluta (el programa se lanza con otra carpeta de trabajo, y una ruta relativa cambiaria de significado). Vacia queda vacia.
-std::string absolute_path(const std::string &p) {
-    if (p.empty()) return p;
-    std::error_code e;
-    const fs::path a = fs::absolute(fs::u8path(p), e).lexically_normal();
-    return e ? p : a.generic_string();
-}
-
-std::string join(const std::string &dir, const std::string &name) { return (fs::u8path(dir) / fs::u8path(name)).generic_string(); }
-
-std::string find_repo(const std::string &start) {
-    std::error_code e;
-    fs::path p = fs::absolute(fs::u8path(start.empty() ? "." : start), e).lexically_normal();
-    if (!p.empty() && !p.has_filename()) p = p.parent_path();  // sin la barra final
-    for (int i = 0; i < 8 && !p.empty(); ++i) {
-        if (fs::is_regular_file(p / "tools" / "iso" / "extract.py", e)) return p.generic_string();
-        if (p == p.parent_path()) break;
-        p = p.parent_path();
-    }
-    return {};
-}
-
-bool int_in(const std::string &text, int count, int &out) {
-    if (text.empty() || text.size() > 3) return false;
-    int v = 0;
-    for (char c : text) {
-        if (c < '0' || c > '9') return false;
-        v = v * 10 + (c - '0');
-    }
-    if (v >= count) return false;
-    out = v;
-    return true;
-}
-
-bool clean(const std::string &v) { return v.find('\n') == std::string::npos && v.find('\r') == std::string::npos; }
-
-std::string trim(const std::string &s) {
-    size_t a = 0, b = s.size();
-    while (a < b && std::isspace(static_cast<unsigned char>(s[a]))) ++a;
-    while (b > a && std::isspace(static_cast<unsigned char>(s[b - 1]))) --b;
-    return s.substr(a, b - a);
-}
-
-std::string lower(std::string s) {
-    for (auto &c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-    return s;
-}
-
-std::vector<std::string> split(const std::string &s, char sep) {
-    std::vector<std::string> out;
-    size_t pos = 0;
-    for (;;) {
-        const size_t next = s.find(sep, pos);
-        out.push_back(s.substr(pos, next == std::string::npos ? std::string::npos : next - pos));
-        if (next == std::string::npos) break;
-        pos = next + 1;
-    }
-    return out;
-}
-
-const char *env_or_empty(const char *name) {
-    const char *v = std::getenv(name);
-    return v ? v : "";
-}
-
-bool known_action(const std::string &name) {
-    for (const auto &a : kActions)
-        if (name == a.name) return true;
-    return false;
-}
-
-// Escribe a un temporal y mueve al final: un fallo no deja el archivo a medias.
-bool write_atomic(const std::string &path, const std::string &text) {
-    std::error_code e;
-    const fs::path target = fs::u8path(path);
-    if (target.has_parent_path()) fs::create_directories(target.parent_path(), e);
-    const fs::path tmp = fs::u8path(path + ".tmp");
-    {
-        std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
-        if (!f) return false;
-        f << text;
-        if (!f) return false;
-    }
-    fs::rename(tmp, target, e);
-    return !e;
-}
-
-std::string read_all(const std::string &path) {
-    std::ifstream f(fs::u8path(path), std::ios::binary);
-    if (!f) return {};
-    return std::string((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
-}
-
-std::string find_llvm_mingw_clang() {
-#ifdef _WIN32
-    const std::string local = env_or_empty("LOCALAPPDATA");
-    if (local.empty()) return {};
-    std::error_code e;
-    const fs::path packages = fs::u8path(local) / "Microsoft" / "WinGet" / "Packages";
-    for (const auto &pkg : fs::directory_iterator(packages, e)) {
-        if (pkg.path().filename().string().rfind("MartinStorsjo.LLVM-MinGW.UCRT_", 0) != 0) continue;
-        for (const auto &sub : fs::directory_iterator(pkg.path(), e)) {
-            const fs::path exe = sub.path() / "bin" / "clang++.exe";
-            if (fs::is_regular_file(exe, e)) return exe.generic_string();
-        }
-    }
-#endif
-    return {};
-}
-
-bool is_builtin_name(const std::string &name) {
-    for (const auto &p : builtin_profiles())
-        if (lower(p.name) == lower(name)) return true;
-    return false;
-}
-
-}  // namespace
-
-std::string find_in_path(const std::string &name) {
-    const std::string path = env_or_empty("PATH");
-#ifdef _WIN32
-    const char sep = ';';
-    const std::string file = name + ".exe";
-#else
-    const char sep = ':';
-    const std::string file = name;
-#endif
-    for (const auto &dir : split(path, sep)) {
-        if (dir.empty()) continue;
-        const std::string candidate = join(dir, file);
-        if (is_file(candidate)) return candidate;
-    }
-    return {};
-}
-
-std::string find_bash(const Settings &s) {
-    if (is_file(s.bash)) return s.bash;
-#ifdef _WIN32
-    // El bash del PATH de Windows suele ser el de WSL (System32), que no sirve: se prefiere Git for Windows.
-    for (const char *var : {"ProgramFiles", "ProgramW6432", "ProgramFiles(x86)", "LOCALAPPDATA"}) {
-        const std::string base = env_or_empty(var);
-        if (base.empty()) continue;
-        for (const char *rel : {"Git/bin/bash.exe", "Programs/Git/bin/bash.exe"}) {
-            const std::string candidate = join(base, rel);
-            if (is_file(candidate)) return candidate;
-        }
-    }
-    const std::string any = find_in_path("bash");
-    if (!any.empty() && lower(any).find("system32") == std::string::npos) return any;
-    return {};
-#else
-    return find_in_path("bash");
-#endif
-}
-
-std::string to_bash_path(const std::string &path) {
-    if (path.size() >= 3 && std::isalpha(static_cast<unsigned char>(path[0])) && path[1] == ':' && (path[2] == '/' || path[2] == '\\')) {
-        std::string out = "/";
-        out.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(path[0]))));
-        for (size_t i = 2; i < path.size(); ++i) out.push_back(path[i] == '\\' ? '/' : path[i]);
-        return out;
-    }
-    return path;
-}
-
-void autodetect_paths(Settings &s) {
-    if (s.runtime_dir.empty()) return;
-#ifdef _WIN32
-    const char *exe = "ps2run.exe";
-#else
-    const char *exe = "ps2run";
-#endif
-    if (!is_file(s.ps2run)) {
-        const std::string candidates[] = {join(join(s.runtime_dir, "build-sse42"), exe), join(join(join(s.runtime_dir, "build"), "native-saintseiya"), exe)};
-        s.ps2run = candidates[1];
-        for (const auto &c : candidates)
-            if (is_file(c)) {
-                s.ps2run = c;
-                break;
-            }
-    }
-    if (!is_dir(s.game_dir)) s.game_dir = join(join(s.runtime_dir, "games"), "saintseiya");
-}
-
-void set_runtime_dir(Settings &s, const std::string &dir) {
-    if (dir == s.runtime_dir) return;
-    s.runtime_dir = dir;
-    s.ps2run.clear();
-    s.game_dir.clear();
-    autodetect_paths(s);
-}
-
-void adopt_prepared_runtime(Settings &s) {
-    if (s.runtime_dir.empty()) return;
-#ifdef _WIN32
-    const char *exe = "ps2run.exe";
-#else
-    const char *exe = "ps2run";
-#endif
-    const std::string built = join(join(join(s.runtime_dir, "build"), "native-saintseiya"), exe);  // el que deja prepare-game.sh
-    s.ps2run = is_file(built) ? built : std::string();
-    s.game_dir.clear();
-    autodetect_paths(s);
-}
-
-Settings default_settings(const std::string &start_dir) {
-    Settings s;
-#ifndef _WIN32
-    s.python = "python3";  // en Linux y macOS suele existir solo python3
-#endif
-    s.repo_dir = find_repo(start_dir);
-    if (const char *root = std::getenv("SS_ROOT"); root && *root) s.runtime_dir = root;
-    else if (is_dir("C:/ss-exp/ps2-native-recomp")) s.runtime_dir = "C:/ss-exp/ps2-native-recomp";
-#ifdef _WIN32
-    else s.runtime_dir = "C:/ss-port/ps2-native-recomp";  // corto a proposito: la compilacion genera rutas muy largas
-#else
-    else if (const char *home = std::getenv("HOME"); home && *home) s.runtime_dir = join(home, ".local/share/ss-port/ps2-native-recomp");
-#endif
-    autodetect_paths(s);
-    if (!s.runtime_dir.empty() && s.iso.empty() && is_file(join(s.game_dir, "disc.iso"))) s.iso = join(s.game_dir, "disc.iso");
-    if (!s.repo_dir.empty()) s.elf = join(join(s.repo_dir, "extracted"), "SLES_532.01");
-    s.memcard = join(join(s.repo_dir.empty() ? "." : s.repo_dir, "saves"), "memcard.ps2");
-    return s;
-}
-
 std::string quote_windows(const std::string &arg) {
-    // Reglas de CommandLineToArgvW: comillas si hay espacio, tab o comillas o esta vacio; las barras antes de una comilla se duplican.
+    // Reglas de CommandLineToArgvW: comillas si hay espacio, tab o comillas o está vacío; las barras antes de una comilla se duplican.
     if (!arg.empty() && arg.find_first_of(" \t\"") == std::string::npos) return arg;
     std::string out = "\"";
     size_t slashes = 0;
@@ -273,439 +33,216 @@ std::string quote_posix(const std::string &arg) {
         if (c == '\'') out += "'\\''";
         else out.push_back(c);
     }
-    out.push_back('\'');
-    return out;
+    return out + "'";
 }
 
-std::string display_line(const Command &c) {
-#ifdef _WIN32
-    auto q = quote_windows;
+std::string utf8(const fs::path &p) {
+    const auto s = p.u8string();
+    return std::string(s.begin(), s.end());
+}
+
+fs::path from_utf8(const std::string &s) {
+#if defined(__cpp_char8_t)
+    return fs::path(std::u8string(s.begin(), s.end()));
 #else
-    auto q = quote_posix;
+    return fs::u8path(s);
 #endif
-    std::string line;
-    for (const auto &e : c.env) line += e.first + "=" + (e.second.find('\n') == std::string::npos ? q(e.second) : std::string("<varias lineas>")) + " ";
-    line += q(c.exe);
-    for (const auto &a : c.args) line += " " + q(a);
-    return line;
 }
 
-void set_fps(Settings &s, int fps) {
-    s.fps = fps;
-    if (fps_speeds_up_game(fps)) s.smooth_fps = true;
+fs::path game_exe(const fs::path &home) {
+#ifdef _WIN32
+    return home / "saintseiya.exe";
+#else
+    return home / "saintseiya";
+#endif
 }
 
-Command play_command(const Settings &s) {
-    Command c;
-    c.exe = absolute_path(s.ps2run);
-    c.cwd = fs::u8path(c.exe).parent_path().generic_string();  // las DLL (SDL2) estan junto al programa
-    c.args = {absolute_path(s.elf), "--disc", absolute_path(s.iso), "--game-dir", absolute_path(s.game_dir), "--memcard", absolute_path(s.memcard)};
-    c.args.push_back("--mode");
-    c.args.push_back(kModes[s.mode >= 0 && s.mode < kModeCount ? s.mode : 0]);
-    c.args.push_back("--fps");
-    c.args.push_back(kFps[s.fps >= 0 && s.fps < kFpsCount ? s.fps : 0]);
-    if (s.language > 0 && s.language < kLanguageCount) {
-        c.args.push_back("--language");
-        c.args.push_back(kLanguageCodes[s.language]);
-    }
-    c.args.push_back(s.fullscreen ? "--fullscreen" : "--window");
-    if (s.widescreen) c.args.push_back("--widescreen");
-    if (s.res_scale > 0 && s.res_scale < kResScaleCount) {
-        c.args.push_back("--res-scale");
-        c.args.push_back(std::to_string(s.res_scale + 1));
-    }
-    if (s.audio_hd) c.args.push_back("--audio-hd");
-    if (s.fps_counter) c.args.push_back("--fps-counter");
-    if (s.sharp_upscale) c.args.push_back("--sharp-upscale");
-    if (s.smooth_fps) c.args.push_back("--smooth-fps");
-    if (s.light_particles) c.args.push_back("--light-particles");
-    if (s.dump_textures && !textures_dir(s).empty()) c.args.insert(c.args.end(), {"--dump-textures", absolute_path(textures_dir(s))});
-    if (s.load_textures && !textures_dir(s).empty()) c.args.insert(c.args.end(), {"--load-textures", absolute_path(textures_dir(s))});
-    if (s.custom_audio && !audio_dir(s).empty()) c.args.insert(c.args.end(), {"--custom-audio", absolute_path(audio_dir(s))});
-    if (s.latino && latino_ready(s)) c.args.insert(c.args.end(), {"--latino", latino_dir(s)});
-    const std::string pads = pad_config_env(s);
-    if (!pads.empty()) c.env.emplace_back("SDL_GAMECONTROLLERCONFIG", pads);
-    return c;
-}
+fs::path ini_path(const fs::path &home) { return home / "saves" / "saintseiya.ini"; }
 
-Command verify_command(const Settings &s) {
-    return Command{s.python, {join(join(absolute_path(s.repo_dir), "tools"), "iso/verify.py"), "--iso", absolute_path(s.iso)}, absolute_path(s.repo_dir), {}};
-}
-
-Command extract_command(const Settings &s) {
-    return Command{s.python, {join(join(absolute_path(s.repo_dir), "tools"), "iso/extract.py"), "--iso", absolute_path(s.iso)}, absolute_path(s.repo_dir), {}};
-}
-
-Command prepare_command(const Settings &s) {
-    Command c;
-    const std::string bash = find_bash(s);
-    c.exe = bash.empty() ? "bash" : bash;
-    const std::string repo = absolute_path(s.repo_dir);
-    c.args = {to_bash_path(join(join(join(repo, "tools"), "run"), "prepare-game.sh"))};
-    c.cwd = repo;
-    c.env.emplace_back("SS_ISO", to_bash_path(absolute_path(s.iso)));
-    c.env.emplace_back("SS_ROOT", to_bash_path(absolute_path(s.runtime_dir)));
-    return c;
-}
-
-// ---------------------------------------------------------------- perfiles
-
-std::vector<Profile> builtin_profiles() {
-    return {
-        {"Clásico / Exacto", 0, 0, 0, false, false},     // fiel a la PS2, a su velocidad original, en ventana
-        {"Rápido (PC modesta)", 1, 0, 0, false, false},  // perfil rapido de ps2run: NO exacto
-        {"Competitivo", 0, 0, 0, true, false},           // exacto y a velocidad original (los combos dependen del ritmo), en pantalla completa
-        {"HD (GPU potente)", 0, 0, 0, false, true, 1, true},  // 2x de resolucion interna, 16:9 y audio HD: NO es identico a la PS2 (el audio y la imagen cambian)
-    };
-}
-
-bool valid_profile_name(const std::string &name) {
-    if (name.empty() || name.size() > 32 || name.front() == ' ' || name.back() == ' ') return false;
-    for (unsigned char c : name)
-        if (!(std::isalnum(c) && c < 128) && c != ' ' && c != '_' && c != '-') return false;
-    return true;
-}
-
-Profile profile_from(const Settings &s, const std::string &name) {
-    for (const auto &p : builtin_profiles())
-        if (p.name == name) return p;
-    for (const auto &p : s.profiles)
-        if (p.name == name) return p;
-    return {};
-}
-
-void apply_profile(Settings &s, const Profile &p) {
-    s.mode = p.mode;
-    set_fps(s, p.fps);
-    s.language = p.language;
-    s.fullscreen = p.fullscreen;
-    s.widescreen = p.widescreen;
-    s.res_scale = p.res_scale;
-    s.audio_hd = p.audio_hd;
-    s.profile = p.name;
-}
-
-bool save_user_profile(Settings &s, const std::string &name) {
-    if (!valid_profile_name(name) || is_builtin_name(name)) return false;
-    const Profile p{name, s.mode, s.fps, s.language, s.fullscreen, s.widescreen, s.res_scale, s.audio_hd};
-    for (auto &e : s.profiles)
-        if (e.name == name) {
-            e = p;
-            s.profile = name;
-            return true;
-        }
-    s.profiles.push_back(p);
-    s.profile = name;
-    return true;
-}
-
-bool delete_user_profile(Settings &s, const std::string &name) {
-    for (size_t i = 0; i < s.profiles.size(); ++i)
-        if (s.profiles[i].name == name) {
-            s.profiles.erase(s.profiles.begin() + static_cast<std::ptrdiff_t>(i));
-            if (s.profile == name) s.profile.clear();
-            return true;
-        }
-    return false;
-}
-
-// ---------------------------------------------------------------- teclado (keys.ini)
-
-std::string merge_keys_ini(const std::string &text, const std::map<std::string, std::string> &values) {
-    const bool crlf = text.find("\r\n") != std::string::npos;
-    const std::string eol = crlf ? "\r\n" : "\n";
-    std::string out;
-    std::map<std::string, bool> done;
-    size_t pos = 0;
-    while (pos < text.size()) {
-        const size_t nl = text.find('\n', pos);
-        const bool has_nl = nl != std::string::npos;
-        std::string body = text.substr(pos, has_nl ? nl - pos : std::string::npos);
-        pos = has_nl ? nl + 1 : text.size();
-        if (!body.empty() && body.back() == '\r') body.pop_back();
-        const std::string t = trim(body);
-        bool replaced = false;
-        if (!t.empty() && t[0] != '#') {
-            const size_t eq = t.find('=');
-            if (eq != std::string::npos) {
-                const std::string name = lower(trim(t.substr(0, eq)));
-                auto it = values.find(name);
-                if (it != values.end() && !done[name]) {
-                    out += name + " = " + it->second + eol;
-                    done[name] = true;
-                    replaced = true;
-                }
-            }
-        }
-        if (!replaced) out += body + (has_nl ? eol : "");
-    }
-    if (!out.empty() && out.back() != '\n') out += eol;
-    for (const auto &kv : values)
-        if (!done[kv.first]) out += kv.first + " = " + kv.second + eol;
-    return out;
-}
-
-std::string keys_ini_value(const std::string &text, const std::string &name) {
-    size_t pos = 0;
-    while (pos < text.size()) {
-        const size_t nl = text.find('\n', pos);
-        const std::string line = trim(text.substr(pos, nl == std::string::npos ? std::string::npos : nl - pos));
-        pos = nl == std::string::npos ? text.size() : nl + 1;
-        if (line.empty() || line[0] == '#') continue;
-        const size_t eq = line.find('=');
-        if (eq != std::string::npos && lower(trim(line.substr(0, eq))) == name) return trim(line.substr(eq + 1));
-    }
-    return {};
-}
-
-std::string textures_dir(const Settings &s) {
-    if (s.memcard.empty()) return {};
-    return (fs::u8path(absolute_path(s.memcard)).parent_path() / "textures").generic_string();
-}
-
-std::string audio_dir(const Settings &s) {
-    if (s.memcard.empty()) return {};
-    return (fs::u8path(absolute_path(s.memcard)).parent_path() / "audio").generic_string();
-}
-
-std::string latino_dir(const Settings &s) {
-    if (s.memcard.empty()) return {};
-    return (fs::u8path(absolute_path(s.memcard)).parent_path() / "latino").generic_string();
-}
-
-bool latino_ready(const Settings &s) {
+bool installed(const fs::path &home) {
     std::error_code error;
-    const std::string dir = latino_dir(s);
-    return !dir.empty() && fs::is_regular_file(fs::u8path(dir) / "siempre" / "8288.bin", error);
+    return fs::is_regular_file(home / "assets" / "disc_manifest.tsv", error);
 }
 
-Command latino_command(const Settings &s) {
-    const std::string repo = absolute_path(s.repo_dir);
-    return Command{s.python, {join(join(repo, "tools"), "latino/build.py"), "--iso", absolute_path(s.iso), "--out", latino_dir(s)}, repo, {}};
+bool Options::operator==(const Options &o) const {
+    return fullscreen == o.fullscreen && wide == o.wide && scale == o.scale && sixty == o.sixty && fps_counter == o.fps_counter && audio_hd == o.audio_hd &&
+           textures == o.textures && mods == o.mods && keyboard_p2 == o.keyboard_p2 && keys == o.keys;
 }
 
-std::string keys_ini_path(const Settings &s) {
-    if (s.memcard.empty()) return {};
-    return (fs::u8path(absolute_path(s.memcard)).parent_path() / "keys.ini").generic_string();
+namespace {
+
+std::string trim(const std::string &t) {
+    const auto a = t.find_first_not_of(" \t\r"), b = t.find_last_not_of(" \t\r");
+    return a == std::string::npos ? std::string() : t.substr(a, b - a + 1);
 }
 
-bool apply_keys_file(const Settings &s, std::string &message) {
-    if (s.keys.empty()) {
-        message = "teclado: sin cambios del launcher (se usa el keys.ini del juego tal cual)";
-        return true;
+std::string lower(std::string s) {
+    for (char &c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return s;
+}
+
+// Las líneas "clave = valor" del ini, en orden (las repetidas: vale la última, como en el juego).
+std::vector<std::pair<std::string, std::string>> entries(const std::string &ini) {
+    std::vector<std::pair<std::string, std::string>> out;
+    std::istringstream in(ini);
+    for (std::string line; std::getline(in, line);) {
+        line = trim(line);
+        if (line.empty() || line[0] == '#') continue;
+        const auto equal = line.find('=');
+        if (equal != std::string::npos) out.emplace_back(trim(line.substr(0, equal)), trim(line.substr(equal + 1)));
     }
-    const std::string path = keys_ini_path(s);
-    if (path.empty()) {
-        message = "teclado: falta la ruta de la memory card (el keys.ini va a su lado)";
-        return false;
-    }
-    const std::string before = read_all(path);
-    std::string text = before;
-    if (text.empty()) text = "# keys.ini escrito por el launcher: solo las teclas que cambiaste (el resto son las de siempre).\n";
-    const std::string merged = merge_keys_ini(text, s.keys);
-    if (merged == before) {
-        message = "teclado: keys.ini ya tenia esas teclas";
-        return true;
-    }
-    if (!write_atomic(path, merged)) {
-        message = "teclado: no pude escribir " + path;
-        return false;
-    }
-    message = "teclado: " + std::to_string(s.keys.size()) + " accion(es) escritas en " + path;
-    return true;
-}
-
-// ---------------------------------------------------------------- mando (mapeo de SDL)
-
-std::string mapping_guid(const std::string &mapping) { return mapping.substr(0, mapping.find(',')); }
-
-std::string mapping_get(const std::string &mapping, const std::string &field) {
-    const auto parts = split(mapping, ',');
-    for (size_t i = 2; i < parts.size(); ++i) {
-        const size_t colon = parts[i].find(':');
-        if (colon != std::string::npos && parts[i].substr(0, colon) == field) return parts[i].substr(colon + 1);
-    }
-    return {};
-}
-
-std::string mapping_set(const std::string &mapping, const std::string &field, const std::string &element) {
-    const auto parts = split(mapping, ',');
-    if (parts.size() < 2) return mapping;
-    std::vector<std::string> out(parts.begin(), parts.begin() + 2);
-    std::string platform;
-    bool done = false;
-    for (size_t i = 2; i < parts.size(); ++i) {
-        if (parts[i].empty()) continue;
-        const size_t colon = parts[i].find(':');
-        const std::string key = colon == std::string::npos ? parts[i] : parts[i].substr(0, colon);
-        if (key == "platform") {
-            platform = parts[i];
-            continue;
-        }
-        if (key == field) {
-            if (!element.empty() && !done) out.push_back(field + ":" + element);
-            done = true;
-            continue;
-        }
-        out.push_back(parts[i]);
-    }
-    if (!done && !element.empty()) out.push_back(field + ":" + element);
-    if (!platform.empty()) out.push_back(platform);
-    std::string text;
-    for (size_t i = 0; i < out.size(); ++i) text += (i ? "," : "") + out[i];
-    return text + ",";  // SDL escribe sus cadenas con una coma al final
-}
-
-void set_padmap(Settings &s, const std::string &mapping) {
-    const std::string guid = mapping_guid(mapping);
-    for (auto &m : s.padmaps)
-        if (mapping_guid(m) == guid) {
-            m = mapping;
-            return;
-        }
-    s.padmaps.push_back(mapping);
-}
-
-std::string pad_config_env(const Settings &s) {
-    std::string out;
-    for (const auto &m : s.padmaps) out += (out.empty() ? "" : "\n") + m;
     return out;
 }
 
-// ---------------------------------------------------------------- ajustes
-
-bool save_settings(const std::string &path, const Settings &s) {
-    const std::pair<const char *, const std::string *> text[] = {{"repo_dir", &s.repo_dir}, {"runtime_dir", &s.runtime_dir}, {"ps2run", &s.ps2run}, {"game_dir", &s.game_dir},
-                                                                 {"elf", &s.elf},           {"iso", &s.iso},                 {"memcard", &s.memcard}, {"python", &s.python},
-                                                                 {"bash", &s.bash},         {"profile_selected", &s.profile}};
-    for (const auto &t : text)
-        if (!clean(*t.second)) return false;
-    for (const auto &m : s.padmaps)
-        if (!clean(m)) return false;
-    for (const auto &kv : s.keys)
-        if (!known_action(kv.first) || !clean(kv.second)) return false;
-    std::string out;
-    for (const auto &t : text) out += std::string(t.first) + '=' + *t.second + '\n';
-    out += "mode=" + std::to_string(s.mode) + "\nfps=" + std::to_string(s.fps) + "\nlanguage=" + std::to_string(s.language) + "\nfullscreen=" + (s.fullscreen ? "1" : "0") +
-           "\nwidescreen=" + (s.widescreen ? "1" : "0") + "\nres_scale=" + std::to_string(s.res_scale) + "\naudio_hd=" + (s.audio_hd ? "1" : "0") + "\nfps_counter=" + (s.fps_counter ? "1" : "0") + "\nsharp_upscale=" + (s.sharp_upscale ? "1" : "0") + "\nsmooth_fps=" + (s.smooth_fps ? "1" : "0") + "\nsmooth_choice=1" + "\ndump_textures=" + (s.dump_textures ? "1" : "0") + "\nload_textures=" + (s.load_textures ? "1" : "0") + "\ncustom_audio=" + (s.custom_audio ? "1" : "0") + "\nlight_particles=" + (s.light_particles ? "1" : "0") + "\nlatino=" + (s.latino ? "1" : "0") + "\n";
-    for (const auto &p : s.profiles) {
-        if (!valid_profile_name(p.name)) return false;
-        out += "profile." + p.name + "=" + std::to_string(p.mode) + "," + std::to_string(p.fps) + "," + std::to_string(p.language) + "," + (p.fullscreen ? "1" : "0") + "," +
-               (p.widescreen ? "1" : "0") + "," + std::to_string(p.res_scale) + "," + (p.audio_hd ? "1" : "0") + "\n";
-    }
-    for (const auto &kv : s.keys) out += "key." + kv.first + "=" + kv.second + "\n";
-    for (const auto &m : s.padmaps) out += "padmap=" + m + "\n";
-    return write_atomic(path, out);
+std::vector<std::string> split_list(const std::string &list) {
+    std::vector<std::string> out;
+    std::istringstream in(list);
+    for (std::string name; std::getline(in, name, ',');)
+        if (!(name = trim(name)).empty()) out.push_back(name);
+    return out;
 }
 
-bool load_settings(const std::string &path, Settings &s) {
-    std::ifstream f(fs::u8path(path), std::ios::binary);
-    if (!f) return false;
-    std::string line;
-    bool smooth_choice = false;
-    while (std::getline(f, line)) {
+const KeyButton *find_button(const std::string &id) {
+    for (const KeyButton &b : kButtons)
+        if (id == b.id) return &b;
+    return nullptr;
+}
+
+std::string yes_no(bool b) { return b ? "si" : "no"; }
+
+}  // namespace
+
+Options read_options(const std::string &ini) {
+    Options o;
+    for (const auto &[key, value] : entries(ini)) {
+        if (key == "pantalla" && (value == "completa" || value == "ventana")) o.fullscreen = value == "completa";
+        else if (key == "aspecto" && (value == "16:9" || value == "4:3")) o.wide = value == "16:9";
+        else if (key == "escala" && (value == "1x" || value == "1.5x" || value == "2x" || value == "3x" || value == "4x")) o.scale = value;
+        else if (key == "interpolacion" && (value == "si" || value == "no")) o.sixty = value == "si";
+        else if ((key == "contador_fps" || key == "audio_hd" || key == "teclado_2p") && (value == "si" || value == "no"))
+            (key == "contador_fps" ? o.fps_counter : key == "audio_hd" ? o.audio_hd : o.keyboard_p2) = value == "si";
+        else if (key.rfind("tecla_", 0) == 0 && find_button(key.substr(6)) && !value.empty()) o.keys[key.substr(6)] = value;
+        else if (key == "mods") {
+            o.textures = o.mods = false;
+            for (const std::string &name : split_list(value)) (lower(name) == kTexturesMod ? o.textures : o.mods) = true;
+        }
+    }
+    // Sin lista (primera vez) quedan las dos en sí. Las teclas iguales a las de fábrica no cuentan como cambio.
+    for (auto it = o.keys.begin(); it != o.keys.end();) it = it->second == find_button(it->first)->key ? o.keys.erase(it) : std::next(it);
+    return o;
+}
+
+std::vector<std::string> mod_folders(const fs::path &home) {
+    std::vector<std::string> out;
+    std::error_code error;
+    for (fs::directory_iterator it(home / "mods", error), end; !error && it != end; it.increment(error)) {
+        std::error_code bad;
+        const std::string name = utf8(it->path().filename());
+        if (it->is_directory(bad) && !name.empty() && name[0] != '.' && name.find(',') == std::string::npos) out.push_back(name);
+    }
+    std::sort(out.begin(), out.end(), [](const std::string &a, const std::string &b) { return lower(a) < lower(b); });
+    return out;
+}
+
+std::vector<std::string> active_mods(const Options &o, const std::vector<std::string> &folders) {
+    std::vector<std::string> out;
+    for (const std::string &name : folders)
+        if (lower(name) != kTexturesMod && o.mods) out.push_back(name);
+    for (const std::string &name : folders)
+        if (lower(name) == kTexturesMod && o.textures) out.push_back(name);
+    return out;
+}
+
+std::string write_options(const std::string &ini, const Options &o, const std::vector<std::string> &folders) {
+    const Options was = read_options(ini);
+    std::vector<std::pair<std::string, std::string>> set;  // lo que se escribe, en el orden en que va al final si falta
+    if (o.fullscreen != was.fullscreen) set.emplace_back("pantalla", o.fullscreen ? "completa" : "ventana");
+    if (o.wide != was.wide) set.emplace_back("aspecto", o.wide ? "16:9" : "4:3");
+    if (o.scale != was.scale) set.emplace_back("escala", o.scale);
+    if (o.sixty != was.sixty) {
+        set.emplace_back("interpolacion", yes_no(o.sixty));
+        if (o.sixty) set.emplace_back("limite_fps", "60");
+    }
+    if (o.fps_counter != was.fps_counter) set.emplace_back("contador_fps", yes_no(o.fps_counter));
+    if (o.audio_hd != was.audio_hd) set.emplace_back("audio_hd", yes_no(o.audio_hd));
+    if (o.keyboard_p2 != was.keyboard_p2) set.emplace_back("teclado_2p", yes_no(o.keyboard_p2));
+    std::string names;
+    for (const std::string &name : active_mods(o, folders)) names += (names.empty() ? "" : ", ") + name;
+    set.emplace_back("mods", names);
+
+    std::string out;
+    std::vector<bool> done(set.size());
+    std::istringstream in(ini);
+    for (std::string line; std::getline(in, line);) {
         if (!line.empty() && line.back() == '\r') line.pop_back();
-        const size_t eq = line.find('=');
-        if (eq == std::string::npos) continue;
-        const std::string key = line.substr(0, eq), val = line.substr(eq + 1);
-        int n = 0;
-        if (key == "repo_dir") s.repo_dir = val;
-        else if (key == "runtime_dir") s.runtime_dir = val;
-        else if (key == "ps2run") s.ps2run = val;
-        else if (key == "game_dir") s.game_dir = val;
-        else if (key == "elf") s.elf = val;
-        else if (key == "iso") s.iso = val;
-        else if (key == "memcard") s.memcard = val;
-        else if (key == "python" && !val.empty()) s.python = val;
-        else if (key == "bash") s.bash = val;
-        else if (key == "profile_selected") s.profile = val;
-        else if (key == "mode" && int_in(val, kModeCount, n)) s.mode = n;
-        else if (key == "fps" && int_in(val, kFpsCount, n)) s.fps = n;
-        else if (key == "language" && int_in(val, kLanguageCount, n)) s.language = n;
-        else if (key == "fullscreen") s.fullscreen = val == "1";
-        else if (key == "widescreen") s.widescreen = val == "1";
-        else if (key == "res_scale" && int_in(val, kResScaleCount, n)) s.res_scale = n;
-        else if (key == "audio_hd") s.audio_hd = val == "1";
-        else if (key == "fps_counter") s.fps_counter = val == "1";
-        else if (key == "sharp_upscale") s.sharp_upscale = val == "1";
-        else if (key == "smooth_fps") s.smooth_fps = val == "1";
-        else if (key == "light_particles") s.light_particles = val == "1";
-        else if (key == "smooth_choice") smooth_choice = val == "1";
-        else if (key == "dump_textures") s.dump_textures = val == "1";
-        else if (key == "load_textures") s.load_textures = val == "1";
-        else if (key == "custom_audio") s.custom_audio = val == "1";
-        else if (key == "latino") s.latino = val == "1";
-        else if (key.rfind("key.", 0) == 0) {
-            const std::string name = key.substr(4);
-            if (known_action(name) && !val.empty()) s.keys[name] = val;
-        } else if (key == "padmap") {
-            if (val.find(',') != std::string::npos) set_padmap(s, val);
-        } else if (key.rfind("profile.", 0) == 0) {
-            const std::string name = key.substr(8);
-            const auto v = split(val, ',');
-            int a = 0, b = 0, c = 0, d = 0;
-            if (valid_profile_name(name) && !is_builtin_name(name) && (v.size() == 5 || v.size() == 7) && int_in(v[0], kModeCount, a) && int_in(v[1], kFpsCount, b) && int_in(v[2], kLanguageCount, c) &&
-                (v.size() == 5 || int_in(v[5], kResScaleCount, d))) {
-                // los perfiles de antes (5 campos) no tenian resolucion ni audio HD: quedan en 1x y sin HD
-                const Profile p{name, a, b, c, v[3] == "1", v[4] == "1", d, v.size() == 7 && v[6] == "1"};
-                bool replaced = false;
-                for (auto &e : s.profiles)
-                    if (e.name == name) {
-                        e = p;
-                        replaced = true;
-                    }
-                if (!replaced) s.profiles.push_back(p);
+        const std::string t = trim(line);
+        const auto equal = t.find('=');
+        if (!t.empty() && t[0] != '#' && equal != std::string::npos) {
+            const std::string key = trim(t.substr(0, equal));
+            if (key.rfind("tecla_", 0) == 0) continue;  // las teclas se escriben todas al final
+            const auto it = std::find_if(set.begin(), set.end(), [&](const auto &kv) { return kv.first == key; });
+            if (it != set.end()) {
+                const size_t i = static_cast<size_t>(it - set.begin());
+                if (!done[i]) out += key + " = " + it->second + "\n";
+                done[i] = true;
+                continue;
             }
         }
+        out += line + "\n";
     }
-    // Ajustes guardados antes de que la casilla se marcara sola (sin smooth_choice): con 60 FPS o mas se marca una vez.
-    if (!smooth_choice && fps_speeds_up_game(s.fps)) s.smooth_fps = true;
+    for (size_t i = 0; i < set.size(); ++i)
+        if (!done[i]) out += set[i].first + " = " + set[i].second + "\n";
+    for (const KeyButton &b : kButtons)
+        if (const auto it = o.keys.find(b.id); it != o.keys.end() && it->second != b.key) out += std::string("tecla_") + b.id + " = " + it->second + "\n";
+    return out;
+}
+
+std::string key_of(const Options &o, const std::string &button) {
+    const KeyButton *b = find_button(button);
+    if (!b) return {};
+    const auto it = o.keys.find(button);
+    return it != o.keys.end() ? it->second : b->key;
+}
+
+bool reserved_key(const std::string &name) {
+    static const char *const kReserved[] = {"f6", "f7", "f8", "f9", "f10", "f11", "left alt", "right alt", "escape", "w", "a", "s", "d"};
+    const std::string n = lower(name);
+    return n.empty() || std::any_of(std::begin(kReserved), std::end(kReserved), [&](const char *r) { return n == r; });
+}
+
+bool assign_key(Options &o, const std::string &button, const std::string &name) {
+    if (!find_button(button) || reserved_key(name)) return false;
+    const std::string old = key_of(o, button);
+    for (const KeyButton &b : kButtons)
+        if (button != b.id && lower(key_of(o, b.id)) == lower(name)) o.keys[b.id] = old;  // la tenía otro botón: se cambian
+    o.keys[button] = name;
+    for (auto it = o.keys.begin(); it != o.keys.end();) it = it->second == find_button(it->first)->key ? o.keys.erase(it) : std::next(it);
     return true;
 }
 
-// ---------------------------------------------------------------- comprobaciones
-
-Readiness check(const Settings &s) {
-    Readiness r;
-    r.runtime_ready = is_file(join(join(s.runtime_dir, "scripts"), "port.sh"));
-    r.game_ready = is_file(join(s.game_dir, "entries.txt"));
-    if (!is_file(s.ps2run)) r.play_problems.push_back("Falta ps2run: " + (s.ps2run.empty() ? std::string("sin ruta") : s.ps2run) + " (pestaña Preparación)");
-    r.elf_extracted = is_file(s.elf);
-    if (!r.elf_extracted) r.play_problems.push_back("Falta el ejecutable del juego extraido (SLES_532.01): extraelo desde la ISO");
-    if (!is_file(s.iso)) r.play_problems.push_back("Falta la imagen ISO");
-    if (!r.game_ready) r.play_problems.push_back("Falta preparar el juego (traducirlo y compilarlo): pestaña Preparación");
-    if (s.memcard.empty()) r.play_problems.push_back("Falta la ruta de la memory card");
-    r.can_play = r.play_problems.empty();
-
-    const std::string extract_py = join(join(s.repo_dir, "tools"), "iso/extract.py");
-    if (s.repo_dir.empty() || !is_file(extract_py)) r.extract_problems.push_back("No encuentro tools/iso/extract.py del repo del port");
-    if (!is_file(s.iso)) r.extract_problems.push_back("Falta la imagen ISO");
-    if (s.python.empty()) r.extract_problems.push_back("Falta el ejecutable de Python");
-    r.can_extract = r.extract_problems.empty();
-
-    if (s.repo_dir.empty() || !is_file(join(join(join(s.repo_dir, "tools"), "run"), "prepare-game.sh"))) r.prepare_problems.push_back("No encuentro tools/run/prepare-game.sh del repo del port");
-    if (!is_file(s.iso)) r.prepare_problems.push_back("Falta la imagen ISO");
-    if (s.runtime_dir.empty()) r.prepare_problems.push_back("Falta la carpeta del runtime");
-    if (find_bash(s).empty()) r.prepare_problems.push_back("No encuentro bash (instala Git for Windows)");
-    r.can_prepare = r.prepare_problems.empty();
-    return r;
+Command install_command(const fs::path &home, const fs::path &iso) {
+    return Command{utf8(game_exe(home)), {"--headless", "--install-only", "--iso", utf8(iso)}, utf8(home), {}};
 }
 
-std::vector<Prereq> check_prereqs(const Settings &s) {
-    std::vector<Prereq> out;
-    const std::string hint = "Instalalo con tools/setup/install-deps-windows.ps1 -Install";
-    for (const char *tool : {"git", "cmake", "ninja"}) {
-        const std::string p = find_in_path(tool);
-        out.push_back({tool, !p.empty(), p.empty() ? hint : p});
-    }
-    std::string clang = find_in_path("clang++");
-    if (clang.empty()) clang = find_llvm_mingw_clang();
-    out.push_back({"clang++", !clang.empty(), clang.empty() ? hint : clang});
-    const std::string bash = find_bash(s);
-    out.push_back({"bash", !bash.empty(), bash.empty() ? std::string("Instala Git for Windows") : bash});
-    const std::string py = find_in_path(s.python.empty() ? "python" : s.python);
-    out.push_back({"python", !py.empty(), py.empty() ? hint : py});
-    return out;
+Command play_command(const fs::path &home) { return Command{utf8(game_exe(home)), {}, utf8(home), {}}; }
+
+std::optional<int> install_percent(const std::string &line) {
+    static const std::string kPrefix = "[assets] instalando: ";
+    if (line.rfind(kPrefix, 0) != 0) return std::nullopt;
+    int n = 0, digits = 0;
+    for (size_t i = kPrefix.size(); i < line.size() && std::isdigit(static_cast<unsigned char>(line[i])) && digits < 4; ++i, ++digits) n = n * 10 + (line[i] - '0');
+    if (!digits || n > 100) return std::nullopt;
+    return n;
 }
+
+std::string install_problem(const std::string &line) {
+    static const std::string kPrefix = "[assets] ";
+    if (line.rfind(kPrefix, 0) != 0 || install_percent(line)) return {};
+    std::string what = trim(line.substr(kPrefix.size()));
+    if (what.find("coinciden") != std::string::npos || what.rfind("falta ", 0) == 0) return {};  // avisos de que todo va bien
+    return what;
+}
+
+bool looks_like_iso(const fs::path &file) { return lower(utf8(file.extension())) == ".iso"; }
 
 }  // namespace launcher

@@ -6,7 +6,8 @@ Uso:
 
 Orden de trabajo (nada se escribe en extracted/ hasta que todo lo anterior pasó):
   1. Hashea TODOS los archivos de la imagen (sha256).
-  2. Comprueba el ejecutable principal contra config/reference.json y el resultado contra el manifiesto.
+  2. Comprueba el ejecutable principal (SLES_532.01: sha256, y sha1 y md5 si la referencia los trae) contra config/reference.json
+     y el resultado contra el manifiesto.
   3. Recién entonces copia a extracted/, verificando de nuevo el hash de cada archivo copiado.
 
 - Por defecto copia solo los archivos de hasta --max-mb (64 MB): el ELF, los IRX, SYSTEM.CNF, etc.
@@ -33,7 +34,7 @@ def find_iso(explicit: str | None) -> Path:
         return Path(explicit)
     found = sorted((ROOT / "iso").glob("*.iso"))
     if len(found) != 1:
-        sys.exit(f"Indicá la imagen con --iso (en iso/ hay {len(found)} archivos .iso).")
+        sys.exit(f"ERROR: no encuentro la imagen del juego. Indicala con --iso (en iso/ hay {len(found)} archivos .iso).")
     return found[0]
 
 
@@ -63,7 +64,13 @@ def main(argv: list[str] | None = None) -> int:
     limit = args.max_mb * 1024 * 1024
     hashes: dict[str, str] = {}
 
-    with Iso(find_iso(args.iso)) as iso:
+    image = find_iso(args.iso)
+    if not image.is_file():
+        print(f"ERROR: no existe la imagen {image}. Hace falta tu copia de Saint Seiya: The Sanctuary (Europa, SLES-53201).", file=sys.stderr)
+        return 1
+    boot = ref["boot_file"]
+    extra = {name: hashlib.new(name) for name in ("sha1", "md5") if f"boot_file_{name}" in ref}
+    with Iso(image) as iso:
         if iso.volume_id != ref["volume_id"]:
             print(f"ERROR: volumen {iso.volume_id!r}, esperado {ref['volume_id']!r}. No es el disco correcto.", file=sys.stderr)
             return 1
@@ -74,15 +81,24 @@ def main(argv: list[str] | None = None) -> int:
             h = hashlib.sha256()
             for chunk in iso.read_chunks(e):
                 h.update(chunk)
+                if e.path == boot:
+                    for x in extra.values():
+                        x.update(chunk)
             hashes[e.path] = h.hexdigest()
             print(f"  hasheado {e.path} ({e.size} B)")
 
         # 2) comprobaciones antes de escribir nada
-        boot, want = ref["boot_file"], ref["boot_file_sha256"]["value"]
-        if hashes.get(boot) != want:
-            print(f"ERROR: sha256 de {boot} = {hashes.get(boot)}, esperado {want}. No se extrajo nada.", file=sys.stderr)
+        want = ref["boot_file_sha256"]["value"]
+        if boot not in hashes:
+            print(f"ERROR: la imagen no tiene {boot}: no es Saint Seiya: The Sanctuary europeo (SLES-53201). No se extrajo nada.", file=sys.stderr)
             return 1
-        print(f"OK: {boot} coincide con la referencia.")
+        got = {"sha256": (hashes[boot], want)} | {n: (x.hexdigest(), ref[f"boot_file_{n}"]) for n, x in extra.items()}
+        for name, (have, expected) in got.items():
+            if have != expected:
+                print(f"ERROR: {name} de {boot} = {have}, esperado {expected}. La imagen no es la europea SLES-53201 original "
+                      "(o esta danada o modificada). No se extrajo nada.", file=sys.stderr)
+                return 1
+        print(f"OK: {boot} coincide con la referencia ({', '.join(got)}).")
 
         text = "".join(f"{hashes[e.path]}  {e.path}\n" for e in entries)
         if args.update:

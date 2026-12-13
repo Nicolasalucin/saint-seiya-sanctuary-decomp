@@ -42,3 +42,9 @@ light-particles.patch
 function-overrides.patch
 custom-scn.patch
 latino.patch
+picture-aspect.patch
+motion.patch
+res-scale-wide.patch
+netplay.patch
+texture-mods.patch
+poke.patch

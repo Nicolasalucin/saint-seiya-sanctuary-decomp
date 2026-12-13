@@ -1,0 +1,339 @@
+#include "mods/cascade.hpp"
+
+#include "assets/cmps.hpp"
+#include "assets/iso9660.hpp"
+#include "mods/adx.hpp"
+#include "mods/image.hpp"
+
+#include <algorithm>
+#include <atomic>
+#include <bit>
+#include <cstring>
+#include <exception>
+#include <fstream>
+#include <mutex>
+#include <string_view>
+#include <thread>
+#include <unordered_map>
+
+namespace mods {
+namespace {
+
+namespace fs = std::filesystem;
+using assets::lower;
+using assets::path_of;
+using assets::utf8;
+
+constexpr std::size_t kMostNotes = 40;
+constexpr std::uintmax_t kMostScanned = 64u << 20;  // los archivos mas grandes son video: no traen imagenes sueltas
+
+struct Name {
+    std::string stem, ext;  // en minusculas; ext con su punto
+};
+Name split(const std::string &key) {
+    const std::size_t slash = key.rfind('/'), dot = key.rfind('.');
+    if (dot == std::string::npos || (slash != std::string::npos && dot < slash)) return {key, ""};
+    return {key.substr(0, dot), key.substr(dot)};
+}
+
+bool picture_file(const std::string &ext) { return ext == ".tpl" || ext == ".tm2"; }
+
+void write_file(const fs::path &to, const std::vector<std::uint8_t> &bytes) {
+    fs::create_directories(to.parent_path());
+    fs::path part = to;
+    part += ".part";
+    {
+        std::ofstream out(part, std::ios::binary);
+        out.write(reinterpret_cast<const char *>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+        if (!out.flush()) throw assets::Error("no se puede escribir " + utf8(to));
+    }
+    fs::rename(part, to);
+}
+
+constexpr const char *kReadme =
+    "Plantilla para armar un mod de Saint Seiya: The Sanctuary\r\n"
+    "=========================================================\r\n\r\n"
+    "Estos archivos salieron de TU copia del juego: usalos como base, no los publiques.\r\n\r\n"
+    "1. Crea una carpeta mods/<NombreDelMod>/ al lado del juego.\r\n"
+    "2. Copia ahi, con la misma ruta, SOLO los archivos que vas a cambiar.\r\n"
+    "3. Sonidos: WAV (16, 24 o 32 bits) u OGG Vorbis, con el mismo nombre.\r\n"
+    "4. Imagenes: PNG con el mismo nombre, al tamano original o a 2x, 4x u 8x. Conserva la transparencia del original.\r\n"
+    "   Los textos de los menus tambien son imagenes (TITLE/SELECTLANGUAGE, por ejemplo): a 2x o 4x quedan nitidos.\r\n"
+    "5. En saves/saintseiya.ini escribi: mods = NombreDelMod\r\n"
+    "   Con varios, separados por comas, el primero tiene prioridad.\r\n\r\n"
+    "Limites: PNG de hasta 8192 x 8192, sin entrelazar. No estan las imagenes sin colores propios (las fuentes, por\r\n"
+    "ejemplo). La musica repite desde el mismo punto que la original: conserva su largo y su compas.\r\n"
+    "Para jugar online, los dos jugadores necesitan los mismos mods de sonido.\r\n";
+
+}  // namespace
+
+std::vector<std::uint8_t> read_file(const fs::path &file, std::size_t most) {
+    std::ifstream in(file, std::ios::binary | std::ios::ate);
+    const std::streamoff size = in ? static_cast<std::streamoff>(in.tellg()) : -1;
+    if (size < 0) throw assets::Error("no se puede leer " + utf8(file));
+    if (static_cast<std::uintmax_t>(size) > most) throw assets::Error(utf8(file) + ": demasiado grande");
+    std::vector<std::uint8_t> out(static_cast<std::size_t>(size));
+    in.seekg(0);
+    if (!in.read(reinterpret_cast<char *>(out.data()), size)) throw assets::Error("no se puede leer " + utf8(file));
+    return out;
+}
+
+std::uint64_t file_sum(const fs::path &file) {
+    std::ifstream in(file, std::ios::binary);
+    if (!in) throw assets::Error("no se puede leer " + utf8(file));
+    std::vector<char> block(1u << 20);
+    std::error_code error;
+    const auto expected = fs::file_size(file, error);
+    if (error) throw assets::Error("no se puede leer " + utf8(file));  // un error a mitad de archivo puede verse como el final: se compara con el largo
+    std::uint64_t h = 0xCBF29CE484222325ull, size = 0;
+    for (;;) {
+        in.read(block.data(), static_cast<std::streamsize>(block.size()));
+        const std::size_t got = static_cast<std::size_t>(in.gcount());
+        std::size_t at = 0;
+        for (; at + 8 <= got; at += 8) {
+            std::uint64_t word;
+            std::memcpy(&word, block.data() + at, 8);
+            // Como una vuelta de xxHash64: la palabra se multiplica y se rota antes de entrar, asi cualquier bit cambiado llega a todos los demas.
+            h ^= std::rotl(word * 0xC2B2AE3D27D4EB4Full, 31) * 0x9E3779B185EBCA87ull;
+            h = std::rotl(h, 27) * 0x9E3779B185EBCA87ull + 0x85EBCA77C2B2AE63ull;
+        }
+        for (; at < got; ++at) h = std::rotl(h ^ static_cast<std::uint8_t>(block[at]) * 0x27D4EB2F165667C5ull, 11) * 0x9E3779B185EBCA87ull;
+        size += got;
+        if (got < block.size()) break;
+    }
+    if (in.bad() || size != expected) throw assets::Error("no se puede leer " + utf8(file));
+    h ^= size * 0x9E3779B97F4A7C15ull;
+    h = (h ^ (h >> 33)) * 0xC2B2AE3D27D4EB4Full;  // mezcla final
+    return h ^ (h >> 29);
+}
+
+void in_parallel(std::size_t count, unsigned threads, const std::function<void(std::size_t)> &what) {
+    std::atomic<std::size_t> next{0};
+    std::exception_ptr error;
+    std::mutex lock;
+    const auto work = [&] {
+        for (std::size_t i; (i = next++) < count;) {
+            try {
+                what(i);
+            } catch (...) {
+                const std::lock_guard guard(lock);
+                if (!error) error = std::current_exception();
+                next = count;
+            }
+        }
+    };
+    std::vector<std::thread> pool;
+    for (std::size_t t = 1; t < std::min<std::size_t>(threads, count); ++t) pool.emplace_back(work);
+    work();
+    for (std::thread &t : pool) t.join();
+    if (error) std::rethrow_exception(error);
+}
+
+bool good_name(const std::string &name) {
+    if (name.empty() || name.size() > 100 || name.front() == '.' || name.back() == '.') return false;
+    return std::ranges::none_of(name, [](char c) { return static_cast<unsigned char>(c) < 32 || std::string_view("/\\:*?\"<>|,").find(c) != std::string_view::npos; });
+}
+
+std::vector<std::string> split_names(const std::string &list, std::vector<std::string> *bad) {
+    std::vector<std::string> out;
+    for (std::size_t at = 0; at <= list.size();) {
+        const std::size_t end = std::min(list.find(',', at), list.size());
+        std::size_t a = at, b = end;
+        while (a < b && (list[a] == ' ' || list[a] == '\t')) ++a;
+        while (b > a && (list[b - 1] == ' ' || list[b - 1] == '\t' || list[b - 1] == '\r')) --b;
+        const std::string name = list.substr(a, b - a);
+        if (good_name(name)) {
+            if (std::ranges::none_of(out, [&](const std::string &o) { return lower(o) == lower(name); })) out.push_back(name);
+        } else if (!name.empty() && bad) {
+            bad->push_back(name);
+        }
+        at = end + 1;
+    }
+    return out;
+}
+
+std::string picture_name(const std::string &key, std::size_t index) {
+    const Name n = split(key);
+    if (!picture_file(lower(n.ext))) return key + "." + std::to_string(index) + ".png";
+    return n.stem + (index ? "." + std::to_string(index) : "") + ".png";
+}
+
+namespace {
+// Grupo de tomas intercambiables (START/NN, VOICE/THOUSAND/JP/SELNN, VOICE/WIN/WINNN): la ruta sin el «_XX» final.
+// Vacio para cualquier otro sonido.
+std::string take_group(const std::string &stem) {
+    if (stem.find("/start/") == std::string::npos && stem.find("/voice/thousand/jp/") == std::string::npos &&
+        stem.find("/voice/win/") == std::string::npos)
+        return {};
+    const std::size_t cut = stem.rfind('_');
+    return cut == std::string::npos ? std::string{} : stem.substr(0, cut);
+}
+
+// Mod de doblaje (VOZ_LATINA): el juego elige al azar un indice de START/SEL/WIN; uno que el mod no trae sonaria en
+// japones (o mudo) entre los latinos. Se completa con las tomas del mismo grupo que el mod si trae, por turno (F-0174).
+std::size_t fill_dub(const std::unordered_map<std::string, const GameFile *> &by_sound, std::unordered_map<std::string, bool> &sounds,
+                     const std::unordered_map<std::string, std::size_t> &from, std::vector<Plan::Sound> &list, std::size_t first) {
+    std::map<std::string, std::vector<fs::path>> mine;
+    for (std::size_t i = first; i < list.size(); ++i)
+        if (const std::string g = take_group(split(lower(list[i].key)).stem); !g.empty()) mine[g].push_back(list[i].file);
+    if (mine.empty()) return 0;
+    std::map<std::string, const GameFile *> slots(by_sound.begin(), by_sound.end());  // en orden: la corrida no depende del hash
+    std::map<std::string, std::size_t> turn;
+    std::size_t added = 0;
+    for (const auto &[stem, file] : slots) {
+        const std::string g = take_group(stem);
+        const auto it = mine.find(g);
+        const std::string key = lower(file->key);
+        if (it == mine.end() || from.contains(key) || sounds.contains(key)) continue;
+        sounds.emplace(key, true);
+        list.push_back({file->key, file->path, it->second[turn[g]++ % it->second.size()]}), ++added;
+    }
+    return added;
+}
+}  // namespace
+
+Plan plan(const std::vector<GameFile> &game, const fs::path &folder, const std::vector<std::string> &names) {
+    Plan out;
+    std::size_t silent = 0;
+    const auto note = [&](std::string text) {
+        if (out.notes.size() < kMostNotes) out.notes.push_back(std::move(text));
+        else ++silent;
+    };
+    std::unordered_map<std::string, const GameFile *> by_key, by_picture, by_sound;
+    for (const GameFile &f : game) {
+        const std::string key = lower(f.key);
+        const Name n = split(key);
+        by_key[key] = &f;
+        if (picture_file(n.ext)) by_picture[n.stem] = &f;
+        if (n.ext == ".adx") by_sound[n.stem] = &f;
+    }
+    std::unordered_map<std::string, bool> sounds;             // claves ya decididas
+    std::unordered_map<std::string, std::size_t> from;        // clave -> puesto del mod que la reemplaza entera
+    std::map<std::pair<std::string, std::size_t>, bool> pictures;
+    struct Seen {
+        Plan::Picture picture;
+        std::size_t rank;
+    };
+    std::vector<Seen> seen;
+    for (std::size_t rank = 0; rank < names.size(); ++rank) {
+        const fs::path root = folder / path_of(names[rank]);
+        std::error_code error;
+        if (!good_name(names[rank]) || !fs::is_directory(root, error)) {
+            note(names[rank] + ": no existe la carpeta " + utf8(root));
+            continue;
+        }
+        std::map<std::string, fs::path> have;  // en orden, para que la corrida no dependa del disco
+        for (fs::recursive_directory_iterator it(root, error), end; !error && it != end; it.increment(error)) {
+            std::error_code bad;
+            // Un enlace no: podría traer al mod (y a la suma de ONLINE) un archivo de afuera de su carpeta.
+            if (!it->is_symlink(bad) && it->is_regular_file(bad)) have[lower(utf8(it->path().lexically_relative(root)))] = it->path();
+        }
+        if (error) note(names[rank] + ": no se puede leer la carpeta entera (" + error.message() + ")");
+        std::size_t used = 0;
+        const auto whole = [&](const std::string &key, const fs::path &path) {  // el archivo tal cual
+            if (from.contains(key) || sounds.contains(key)) return;
+            out.files[key] = path, from[key] = rank, ++used;
+        };
+        std::vector<std::pair<std::string, fs::path>> rest;
+        const std::size_t first = out.sounds.size();  // los sonidos de este mod empiezan aca
+        for (const auto &[found, path] : have) {
+            std::string key = found;
+            for (const char *prefix : {"data/afsdata/", "assets/data/afsdata/"})
+                if (key.starts_with(prefix) && !by_key.contains(key)) key.erase(0, std::string_view(prefix).size());
+            if (by_key.contains(key)) whole(key, path);
+            else rest.emplace_back(key, path);
+        }
+        for (const auto &[key, path] : rest) {
+            const Name n = split(key);
+            if (n.ext == ".wav" || n.ext == ".ogg") {
+                auto it = by_sound.find(n.stem);
+                if (it == by_sound.end()) it = by_sound.find(split(n.stem).ext == ".adx" ? split(n.stem).stem : "");
+                if (it != by_sound.end()) {
+                    const std::string game_key = lower(it->second->key);
+                    if (from.contains(game_key)) continue;
+                    if (!sounds.emplace(game_key, true).second) continue;  // con .ogg y .wav a la vez vale el .ogg
+                    out.sounds.push_back({it->second->key, it->second->path, path}), ++used;
+                    continue;
+                }
+            } else if (n.ext == ".png") {
+                const GameFile *file = nullptr;
+                std::size_t index = 0;
+                if (const auto it = by_picture.find(n.stem); it != by_picture.end()) {
+                    file = it->second;
+                } else if (const Name m = split(n.stem); m.ext.size() > 1 && m.ext.size() < 7 && std::all_of(m.ext.begin() + 1, m.ext.end(), [](char c) { return c >= '0' && c <= '9'; })) {
+                    index = static_cast<std::size_t>(std::stoul(m.ext.substr(1)));
+                    if (const auto tpl = by_picture.find(m.stem); tpl != by_picture.end()) file = tpl->second;
+                    else if (const auto any = by_key.find(m.stem); any != by_key.end()) file = any->second;
+                }
+                if (file) {
+                    if (pictures.emplace(std::pair{lower(file->key), index}, true).second) seen.push_back({{file->key, index, file->path, path}, rank}), ++used;
+                    continue;
+                }
+            } else if (n.ext == ".txt" || n.ext == ".md" || n.ext == ".ini" || n.ext == ".url" || n.ext == ".jpg") {
+                continue;  // lo que suele acompañar a un mod
+            }
+            note(names[rank] + "/" + key + ": el juego no tiene un archivo con esa ruta; no se usa");
+        }
+        if (std::error_code bad; fs::is_regular_file(root / "VOZ_LATINA", bad)) used += fill_dub(by_sound, sounds, from, out.sounds, first);
+        note(names[rank] + ": " + std::to_string(used) + " archivos en uso");
+    }
+    for (Seen &s : seen) {
+        const auto it = from.find(lower(s.picture.key));
+        if (it != from.end()) {
+            if (it->second < s.rank) continue;  // un mod con mas prioridad ya cambio el archivo entero
+            s.picture.source = out.files.at(it->first);
+        }
+        out.pictures.push_back(std::move(s.picture));
+    }
+    if (silent) out.notes.push_back("y " + std::to_string(silent) + " avisos mas");
+    return out;
+}
+
+Exported export_base(const std::vector<GameFile> &game, const fs::path &folder, unsigned threads, const std::function<void(std::size_t, std::size_t)> &progress) {
+    fs::create_directories(folder);
+    std::uintmax_t need = 2048ull << 20;  // las imagenes, con margen
+    for (const GameFile &f : game)
+        if (split(lower(f.key)).ext == ".adx") need += fs::file_size(f.path) * 64 / 18;
+    std::error_code error;
+    if (const fs::space_info room = fs::space(folder, error); !error && room.available < need)
+        throw assets::Error("hacen falta unos " + std::to_string((need >> 30) + 1) + " GB libres en " + utf8(folder));
+    write_file(folder / "LEEME.txt", {kReadme, kReadme + std::string_view(kReadme).size()});
+    std::atomic<std::size_t> sounds{0}, pictures{0}, kept{0}, failed{0}, done{0};
+    std::mutex lock;
+    in_parallel(game.size(), threads, [&](std::size_t i) {
+        const GameFile &f = game[i];
+        const Name n = split(f.key);
+        const std::string ext = lower(n.ext);
+        std::vector<std::uint8_t> bytes;
+        if (ext == ".adx") {
+            const fs::path to = folder / path_of(n.stem + ".wav");
+            if (fs::exists(to)) {
+                ++kept;
+            } else if (Sound s; adx_decode(read_file(f.path), s)) {
+                write_file(to, wav(s)), ++sounds;
+            } else {
+                ++failed;
+            }
+        } else if (fs::file_size(f.path) <= kMostScanned) {
+            try {
+                bytes = assets::unpack(read_file(f.path));
+            } catch (const assets::Error &) {
+                ++failed;
+            }
+            const std::vector<Image> found = images(bytes);
+            for (std::size_t k = 0; k < found.size(); ++k) {
+                const fs::path to = folder / path_of(picture_name(f.key, k));
+                if (fs::exists(to)) ++kept;
+                else write_file(to, png(found[k].rgba(), found[k].width, found[k].height)), ++pictures;
+            }
+        }
+        const std::size_t now = ++done;
+        if (progress && now % 100 == 0) {
+            const std::lock_guard guard(lock);
+            progress(now, game.size());
+        }
+    });
+    return {sounds, pictures, kept, failed};
+}
+
+}  // namespace mods

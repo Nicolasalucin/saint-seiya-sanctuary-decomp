@@ -1,4 +1,4 @@
-# Saint Seiya: The Sanctuary — port nativo para PC (v0.6.0, versión preliminar, Windows x64)
+# Saint Seiya: The Sanctuary — port nativo para PC (v0.8, Beta Pública, Windows x64)
 
 > **Avance de la decompilación a C++20:** [saint-seiya-sanctuary-decomp](https://github.com/Nicolasalucin/saint-seiya-sanctuary-decomp)
 
@@ -7,15 +7,26 @@ de Windows, construida sobre [`ps2-native-recomp`](https://github.com/exoteric33
 
 Código fuente y descargas: <https://github.com/Nicolasalucin/saint-seiya-sanctuary-recomp>
 
-**Es una versión preliminar: falta bastante.** Ver el [roadmap](#roadmap).
+**Es una beta pública: se puede jugar, pero falta probarla en muchos equipos.** Notas de esta versión, paso a paso y problemas
+conocidos: [`docs/RELEASE_v0.8.md`](docs/RELEASE_v0.8.md). Ver también el [roadmap](#roadmap).
+
+## Modos de juego
+
+| Modo | Dónde | Notas |
+|---|---|---|
+| **Historia** | Menú principal | La campaña del disco, con sus escenas. |
+| **Versus** | Batalla de los 1000 Días | 1P vs CPU, 1P vs 2P y CPU vs CPU. Para 1P vs 2P con un solo mando, `saintseiya.exe --teclado-2p`. |
+| **3v3 Team Battle** | ONLINE, regla **BATTLE 3V3** | Cada jugador elige tres personajes; el caído deja paso al siguiente sin recargar el escenario. Regla **REVIVES** OFF/1/2/3. |
+| **Online** | Batalla de los 1000 Días → **ONLINE** | QUICK MATCH (red local), LOBBY y JOIN con código, sin servidor. Ver [ONLINE](#online). |
 
 ## Aviso legal
 
-- Este repositorio y sus paquetes **no incluyen ni distribuyen el juego**: ni la imagen del disco, ni su ejecutable, ni módulos, texturas,
-  audio, video o capturas.
-- **Tampoco se distribuye el programa que corre el juego (`ps2run.exe`)**: contiene el código del juego traducido a tu procesador. Se
-  genera en tu PC, a partir de tu propia copia original, y no se debe compartir.
-- Necesitás tu propio disco original y la imagen que saques de él.
+- Este repositorio y sus paquetes **no incluyen los datos del juego**: ni la imagen del disco, ni sus módulos, texturas, audio, video o
+  capturas. Necesitás tu propio disco original y la imagen que saques de él; el launcher copia esos datos a `assets/` desde **tu** imagen.
+- **Desde la v0.8 el paquete trae `saintseiya.exe` ya compilado.** Ese programa contiene el código de máquina del ejecutable del disco
+  (`SLES_532.01`) traducido a tu procesador: es una obra derivada del juego. No trae ningún dato del disco y no arranca sin tu imagen
+  verificada (SHA-256, SHA-1 y MD5), pero tenelo en cuenta antes de volver a compartirlo. `ps2run.exe` no se distribuye.
+- Las carpetas `assets/` y `mod_templates/` son material de tu disco: no las compartas.
 - *Saint Seiya: The Sanctuary* pertenece a sus titulares. Este proyecto no está afiliado a ellos ni respaldado por ellos.
 
 ## La imagen que hace falta
@@ -32,35 +43,144 @@ Los valores de referencia están en `config/reference.json`. Otras versiones del
 
 ## Requisitos
 
-- Windows 10 u 11 de 64 bits y un procesador con SSE4.2. Si tu procesador tiene AVX2, la compilación lo usa sola (probado así; la
-  compilación en una PC sin AVX2 no se probó).
-- Cuatro herramientas, que podés instalar con `winget` desde PowerShell (después cerrá y abrí la terminal y el launcher):
+- Windows 10 u 11 de 64 bits y un procesador con **AVX2** (Intel desde 2013, AMD desde 2015): `saintseiya.exe` viene compilado así.
+- Una placa de video con Direct3D 12 o Vulkan.
+- Unos 2 GB libres para los archivos del juego que se copian de tu imagen (`assets/`, una sola vez).
+- Nada más: ni Git, ni Python, ni compiladores, ni conexión a internet (solo ONLINE la usa).
 
-  ```powershell
-  winget install --id Git.Git
-  winget install --id Python.Python.3.13
-  winget install --id Kitware.CMake
-  winget install --id Ninja-build.Ninja
-  winget install --id MartinStorsjo.LLVM-MinGW.UCRT
-  ```
+Probado en la PC de desarrollo (i7-7500U, GeForce 940MX, Windows 10/11).
 
-  Son Git para Windows (trae Git Bash), Python 3, CMake, Ninja y llvm-mingw (`clang++`). No se probó una instalación en una PC limpia.
-  El script `tools/setup/install-deps-windows.ps1` es para desarrollo: **no instala llvm-mingw ni Python**.
-- Conexión a internet para la primera preparación (se descargan `ps2-native-recomp` y sus bibliotecas).
-- Al menos 5 GB libres (la carpeta de trabajo ocupa unos 2 GB, más una copia de tu imagen si está en otra unidad) y paciencia: la
-  primera preparación tardó unos 19 minutos en la PC de pruebas.
+## Cómo jugar
 
-La preparación solo se probó en la PC de desarrollo (i7-7500U, GeForce 940MX, Windows 10).
+1. Descomprimí el paquete en una carpeta con permisos de escritura (por ejemplo `D:\SaintSeiya`).
+2. Abrí **`launcher.exe`**.
+3. La primera vez: arrastrá tu imagen `.iso` a la ventana o pulsá **«Seleccionar ISO (SLES_532.01)»**. El launcher comprueba que sea la
+   correcta, copia sus archivos con una barra de avance y pasa solo a la pantalla principal. Después ya no necesita la imagen.
+4. Pulsá **Jugar**. El launcher se oculta mientras jugás y vuelve al cerrar el juego.
 
-## Cómo jugar con el launcher
+Las opciones se guardan en `saves/saintseiya.ini` en cuanto las cambiás, y el juego las usa también si lo abrís directamente:
 
-1. Descomprimí el paquete en una carpeta de ruta corta y con permisos de escritura (por ejemplo `D:\SaintSeiya`).
-2. Abrí `launcher.exe`.
-3. Pestaña **Jugar**: elegí tu imagen `.iso`, verificala y extraé el ejecutable.
-4. Pestaña **Preparación**: «Preparar el juego». El launcher descarga el runtime, aplica los parches, traduce el ejecutable de tu disco y
-   compila `ps2run.exe` en tu PC. La carpeta de trabajo por defecto es `C:\ss-port\ps2-native-recomp`. Si ahí quedó la de una versión
-   anterior, la preparación se detiene y lo avisa: elegí otra carpeta o renombrá esa.
-5. Pestaña **Jugar**: elegí un perfil y las opciones, y lanzá el juego.
+| Pestaña | Opciones |
+|---|---|
+| **Video** | Modo (Ventana / Pantalla completa), relación de aspecto (4:3 Original / 16:9 Panorámico), resolución interna (1x Nativa / 2x / 3x / 4x), velocidad (50 FPS Original / 60 FPS), mostrar contador de FPS |
+| **Audio y Mods** | Audio HD, texturas personalizadas (`mods/textures`), audio y subtítulos personalizados (las demás carpetas de `mods/`) |
+| **Controles** | Indica si hay un mando conectado, la tabla de teclas del jugador 1 (pulsá una fila y después la tecla nueva) y «Jugador 2 en teclado» |
+
+Con «Jugador 2 en teclado» y un mando conectado, el mando es el jugador 1 y el teclado el jugador 2 (para 1P vs 2P en una sola PC). `W` `A`
+`S` `D` son siempre la palanca izquierda y `F6`–`F11` las teclas del juego, así que no se pueden asignar a botones.
+
+Si el juego se cierra con un error, el launcher lo avisa; el registro queda en `saves/saintseiya.log`.
+
+## `saintseiya.exe`
+
+La primera vez busca tu imagen `.iso` al lado del programa (o te pregunta dónde está), comprueba que sea la correcta y copia sus archivos a
+`assets/` (1,7 GB, una sola vez). Después ya no necesita la imagen. La memory card y las opciones quedan en `saves/`.
+
+| Tecla | Qué hace |
+|---|---|
+| Flechas | Cruceta |
+| `W` `A` `S` `D` | Palanca izquierda |
+| `K` / `L` / `J` / `I` | Cruz / Círculo / Cuadrado / Triángulo |
+| `Q` / `E` / `1` / `3` | L1 / R1 / L2 / R2 |
+| `Z` / `C` | L3 / R3 |
+| `Intro` / `Retroceso` | Start / Select |
+| `F6` | Imagen: nítida (por omisión), píxeles o suave |
+| `F7` | Límite de FPS: vsync, 50, 60, 120, 144 o ilimitado |
+| `F8` | Interpolación: imágenes intermedias entre las del juego |
+| `F9` | Menús en 16:9 completo o en 4:3 clásico |
+| `F10` | Aspecto 16:9 o 4:3 |
+| `F11` o `Alt+Intro` | Pantalla completa o ventana |
+
+Con `--teclado-2p` el jugador 2 queda siempre enchufado: con un mando conectado, el mando es el jugador 1 y el teclado el jugador 2
+(sin mando, el jugador 2 queda quieto).
+
+También reconoce mandos, aunque con mandos físicos se probó poco. Todo lo de `F6` a `F11` se guarda en `saves/saintseiya.ini` (lo escribe también el launcher), junto con:
+
+| Clave | Valores |
+|---|---|
+| `escala` | `1x` (por omisión), `1.5x`, `2x`, `3x`, `4x`: resolución interna. Es para placas con margen: no acelera a las modestas |
+| `imagen` | `nitida` (por omisión: agranda con una cúbica y afila bordes y letras), `pixeles`, `suave`. Con `escala = 2x` los textos de los menús salen nítidos |
+| `mods` | Carpetas de `mods/` en uso, separadas por comas; ver [Mods](#mods) |
+| `contador_fps`, `audio_hd`, `teclado_2p` | `si` / `no`: contador de FPS arriba a la izquierda, Audio HD, jugador 2 en teclado |
+| `tecla_<boton>` | Tecla del jugador 1 con el nombre de SDL (`tecla_cruz = K`); botones: `arriba`, `abajo`, `izquierda`, `derecha`, `cruz`, `circulo`, `cuadrado`, `triangulo`, `l1`, `r1`, `l2`, `r2`, `l3`, `r3`, `start`, `select` |
+| `online_puerto`, `online_direccion`, `online_retraso` | Ver [ONLINE](#online) |
+
+`saintseiya.exe --help` muestra las mismas opciones por línea de comandos.
+
+La interpolación no cambia la velocidad del juego, los golpes ni el reloj. En las peleas el juego dibuja 25 imágenes por segundo; en la PC de
+pruebas (Ryzen 5 6600U con gráficos integrados, pantalla de 60 Hz) con ella se ven entre 45 y 59. No se midió en una placa modesta.
+
+El teclado del jugador 1 se reasigna desde la pestaña **Controles** del launcher. El idioma Latino de textos sigue siendo cosa de `ps2run`.
+
+### ONLINE
+
+En **Batalla de los 1000 Días**, debajo de `CPU vs CPU`, está la opción **ONLINE**:
+
+- **QUICK MATCH**: busca una sala en la **red local** y entra; si no hay ninguna, abre una y espera (si dos abren a la vez, una se pasa a la
+  otra). Empieza sola cuando llega el otro.
+- **LOBBY**: abre una sala y muestra su **código** de 11 caracteres (por ejemplo `5ZAM-CFQE-31H`), que se copia con Equis (o Intro).
+- **JOIN**: se escribe el código del otro, o su dirección (`192.168.0.10` o `IP:puerto`). Con el teclado se escribe y se pega (Ctrl+V);
+  con el mando, izquierda y derecha eligen la letra y arriba y abajo la cambian.
+
+En la sala se ven los dos jugadores con su ping, el código y las reglas que elige el que la abrió: **TIME LIMIT** (sin límite, 5, 10, 15 o
+30 minutos de sesión, contados desde la selección de personaje; al cumplirse, el juego corta en las dos PC en el mismo cuadro y vuelve
+al menú ONLINE) e **INPUT DELAY** (`AUTO` según el ping, o de 0 a 8 cuadros). El que se une marca
+**READY** y el que abrió la sala aprieta **START**.
+
+**No hay servidor:** el código es la dirección pública de la sala (IP y puerto) escrita en letras. Para conocerla, el juego pregunta a dos
+servidores STUN públicos (`stun.l.google.com` y `stun.cloudflare.com`), que solo ven esa consulta. Si el router del que abre la sala no deja
+pasar al otro, el anfitrión escribe en el renglón de los jugadores el código que le muestra el otro (**YOUR CODE**) y las dos PC se abren paso
+(*hole punching*). Si aun así no conectan, el que abre la sala tiene que abrir el puerto UDP `47201` en su router. No hay contraseña: **entra el
+primero que llegue con el mismo juego**, así que pasale el código solo a quien corresponda. Los dos necesitan la misma versión del programa, la
+misma edición del disco y los mismos mods de sonido o de archivos (las texturas pueden ser distintas).
+
+Por la red viajan solo los botones y sumas de control. El juego aplica los botones unos cuadros después para que las dos PC calculen lo mismo.
+**Se probó con dos copias en una misma PC; entre dos PC y por Internet, todavía no.**
+
+**Idioma:** en ONLINE la voz es siempre la de fábrica del juego (`French`) y los textos van en inglés, aunque hayas elegido otra cosa en las
+opciones. Cada PC reproduce su propio sonido desde sus archivos. Un mod de doblaje se usa también ahí si los dos tienen activo el mismo; tiene que
+reemplazar los sonidos que se usan con la voz francesa.
+
+### Mods
+
+Packs de doblaje y de texturas, sin tocar `assets/` ni la imagen. Son para `saintseiya.exe`.
+
+**Instalar uno:**
+
+1. Descomprimilo en `mods/`, al lado del programa: `mods/DoblajeLatino/...`.
+2. En el launcher, pestaña **Audio y Mods**, activá «Texturas personalizadas» (carpeta `mods/textures`) o «Audio y subtítulos
+   personalizados» (las demás carpetas). A mano: en `saves/saintseiya.ini` escribí su nombre. Con varios, separados por comas, el primero tiene prioridad:
+
+   ```ini
+   mods = DoblajeLatino, TexturasHD
+   ```
+
+Cada archivo del juego se busca primero en esos mods y, si no está, se usa el de `assets/`. Para sacar un mod alcanza con borrar su nombre.
+
+**Hacer uno:** `saintseiya.exe --export-mod-base` escribe en `mod_templates/` los sonidos de tu copia en `.wav` y las imágenes en `.png` (unos
+4 GB). Poné en `mods/<TuMod>/`, **con la misma ruta y el mismo nombre**, solo lo que hayas hecho vos:
+
+| Original | En el mod |
+|---|---|
+| Sonido `.ADX` (voces, música, efectos) | `.wav` (16, 24 o 32 bits) u `.ogg` (Vorbis) |
+| Imagen | `.png`, al tamaño original o a 2x, 4x u 8x (hasta 8192 x 8192, sin entrelazar) |
+| Cualquier otro archivo del juego | Con su nombre original |
+
+La plantilla es material del juego: usala para trabajar, **no la publiques**.
+
+**Límites:**
+
+- Las imágenes que no traen sus propios colores (las fuentes del texto y algunas más) no se pueden reemplazar con un `.png`.
+- Dos imágenes idénticas en el disco comparten el reemplazo.
+- Las texturas se suavizan donde el juego lo pide (filtro bilineal); no hay filtro anisotrópico ni mipmaps. La primera vez que aparece una imagen puede
+  verse la original por un instante. Se usan hasta 256 MB de memoria de video.
+- Los sonidos se convierten a los canales y la frecuencia del original y pasan por el mezclador del juego, así respetan volumen, pausa y online.
+  La música repite desde el mismo punto que la original.
+
+## Solo con `ps2run` (desarrollo, no viene en el paquete)
+
+`ps2run.exe` es el programa de pruebas del port: se compila desde el código fuente con `tools/run/prepare-game.sh` y tu imagen. El launcher
+de la v0.8 ya no lo usa. Lo que sigue es solo para él.
 
 ### Español Latino (v0.6)
 
@@ -83,51 +203,41 @@ modifica y este proyecto no distribuye ningún audio.
 1. Sacá la lista de audios de **tu** disco (necesita Python): `python tools/re/audio_map.py --iso <tu-imagen.iso>`. Escribe
    `build/audio_map.csv` con el número (`id`), el idioma según la carpeta, canales, duración y ruta de cada audio.
 2. Poné tus archivos en una carpeta `audio` junto a la memory card, con el **id como nombre**: `3312.wav`, `61.ogg` (también `.adx`).
-3. En el launcher marcá «Audio propio» (o `ps2run ... --custom-audio <carpeta>`).
+3. `ps2run ... --custom-audio <carpeta>`.
 
 Lo que no tenga archivo suena como en el disco. Los `.wav` y `.ogg` se convierten al arrancar a los canales y la frecuencia del
 original. La voz francesa y la japonesa de una misma escena tienen id distintos: reemplazá la del idioma que tengas elegido en el juego. Detalles y
 límites en [`docs/OPCIONES-DE-JUEGO.md`](docs/OPCIONES-DE-JUEGO.md).
 
-### Controles
+### Opciones de `ps2run`
 
-La pestaña **Controles** reasigna el teclado (se guarda en `keys.ini`, junto a la memory card) y el mando (formato de SDL). Los mandos
-físicos se probaron poco: contá con tener que ajustar la asignación.
-
-### Opciones principales
-
-| Opción | Qué hace |
-|---|---|
-| Modo `normal` | Imagen idéntica bit a bit a la referencia del port. Es el valor por defecto. |
-| Modo `fast` | Perfil rápido: **no es exacto** (texturas sin mipmaps ni filtro, entre otras cosas). |
-| Audio HD | Mezcla en coma flotante con mejor interpolación y limitador. No es idéntico a la PS2. |
-| Pantalla ancha 16:9 | El propio juego dibuja en ancho. |
-| Resolución interna 2x–4x | Para GPU potentes; ver limitaciones. |
-| Volcar / cargar texturas | `--dump-textures` y `--load-textures`: guarda las texturas como PNG y carga las que edites (2x, 4x u 8x). Se pueden agrandar con herramientas como Upscayl o chaiNNer (no probadas con este port). No sirven los packs de PCSX2. |
-| FPS suavizados (`--smooth-fps`) | Con `--fps 60` o más, el juego, los QTE y el audio siguen a la velocidad original (50 fotogramas por segundo en PAL). Sin esta opción, esos topes **aceleran el juego**; el launcher la marca solo al elegirlos. No agrega cuadros en pantalla. |
-| Contador de FPS | El launcher lo trae encendido; se dibuja encima de la imagen. |
-
-En un monitor de 120 Hz o más se puede intentar combinar `--smooth-fps` con la generación de cuadros de una herramienta externa (por
-ejemplo *Lossless Scaling*). Es software de terceros y **no lo probamos**.
-
-Guía completa: [`docs/OPCIONES-DE-JUEGO.md`](docs/OPCIONES-DE-JUEGO.md).
+Modo `normal` (idéntico bit a bit a la referencia del port) o `fast` (no exacto), Audio HD, 16:9, resolución interna, volcado y carga de
+texturas (`--dump-textures`, `--load-textures`), `--smooth-fps`. Guía completa: [`docs/OPCIONES-DE-JUEGO.md`](docs/OPCIONES-DE-JUEGO.md).
 
 ## Equipos de gama baja / Intel HD
 
-La casilla «Partículas livianas» (`--light-particles`) viene apagada y no es exacta. En tandas con muchas partículas translúcidas sueltas (el polvo de una ruptura, y también la transición previa a la pelea) dibuja una de
+En `ps2run`, `--light-particles` viene apagada y no es exacta. En tandas con muchas partículas translúcidas sueltas (el polvo de una ruptura, y también la transición previa a la pelea) dibuja una de
 cada dos. La mejora es chica. Medido solo en una i7-7500U, en ventana y con entrada automática, en el mapa de Tauro: una ruptura de pilar pasó
 de 31 a 34 cuadros por segundo en la GeForce 940MX (dos corridas) y de 12,5 a 14 en la Intel HD 620 (una corrida); en otra ruptura no mejoró.
 En la HD 620 los menús 3D siguen en unos 17. Detalle en [docs/OPCIONES-DE-JUEGO.md](docs/OPCIONES-DE-JUEGO.md).
 
-## Alcance y limitaciones de la v0.6.0
+## Problemas conocidos (v0.8)
 
-- **Las pruebas manuales de la 0.6 (`docs/PRUEBAS-MANUALES.md`) todavía no se hicieron**: es una versión preliminar.
+- **Micro-tirones al romperse los pilares del escenario.** Están diagnosticados: los provocan los 39 microprogramas de VU1 que el juego
+  usa para el polvo y los trozos, que hoy se ejecutan en el procesador. Se corrigen en la **v0.9** (los microprogramas pasan a la GPU).
+  Mientras tanto, en `ps2run` y en placas de entrada ayuda el modo `fast` o `--light-particles` (ver arriba).
+- Lista completa en [`docs/RELEASE_v0.8.md`](docs/RELEASE_v0.8.md#problemas-conocidos-known-issues).
 
+## Alcance y limitaciones
+
+- Las pruebas manuales (`docs/PRUEBAS-MANUALES.md`) se hicieron solo en parte.
+
+- Lo que sigue se midió con `ps2run`, salvo donde dice otra cosa.
 - Solo **Windows x64**.
 - Probado casi siempre con entrada automática (guiones). Hay muy poco juego de una persona registrado (dos corridas, unos 15 minutos en total). No está probado el
   juego completo.
-- La preparación se probó desde el paquete descomprimido ejecutando su script; el botón «Preparar el juego» de ese paquete no se pulsó.
-  Guardar partida desde el launcher no se probó a mano.
+- La instalación desde el paquete (ISO → `assets/`) se probó en la PC de desarrollo, con el modo de prueba del launcher y sin
+  herramientas de desarrollo en el PATH; en otras PC no. Los clics en la ventana nueva del launcher no se probaron a mano.
 - El registro del juego muestra `Ssd-IOP: Function error -19`, de causa desconocida. El audio y las voces no se compararon con la consola.
 - **Resolución interna 2x y 3x:** en la GeForce 940MX de pruebas se perdió el dispositivo gráfico durante las peleas y la imagen quedó
   negra. La causa no se investigó y no se probó en otra GPU. 4x tampoco está probado en una pelea.
@@ -144,6 +254,13 @@ En la HD 620 los menús 3D siguen en unos 17. Detalle en [docs/OPCIONES-DE-JUEGO
 ## Roadmap
 
 El orden puede cambiar y no hay fechas comprometidas.
+
+**Hecho (v0.8)**
+- [x] Modo Historia jugable, Versus con 1P vs 2P (`--teclado-2p`), ONLINE con sala por código y 3v3 Team Battle.
+- [x] Extractor que comprueba SHA-256, SHA-1 y MD5 de `SLES_532.01` antes de copiar nada.
+
+**Próxima (v0.9)**
+- [ ] Los 39 microprogramas de VU1 en la GPU: sin micro-tirones al romperse los pilares.
 
 **Hecho (v0.5.0)**
 - [x] El juego corre en Windows x64 desde tu propia copia, con launcher y preparación desde la ISO.
@@ -166,12 +283,14 @@ El orden puede cambiar y no hay fechas comprometidas.
 - [ ] Linux.
 - [ ] macOS.
 - [ ] Android.
-- [ ] Juego en línea (al final).
+- [x] Juego en línea 1 contra 1 (`saintseiya.exe`), probado en una sola PC.
+- [ ] Probar el juego en línea entre dos PC y por Internet.
+- [x] Interpolación, 16:9 completo y mods de doblaje y texturas (`saintseiya.exe`).
 
 ## Código fuente, compilar y probar (desarrollo)
 
-El paquete incluye el código fuente del launcher (`launcher/`, `scripts/build-windows.ps1`, `tools/launcher/fetch_imgui.py`) y los parches
-del runtime. El proyecto completo, con pruebas, `docs/STATUS.md` y los hallazgos de ingeniería inversa (`docs/re/FINDINGS.md`), está en el
+El paquete incluye el código fuente del launcher (`launcher/`, `scripts/build-windows.ps1`, `tools/launcher/fetch_imgui.py`), el de
+`saintseiya.exe` (`src/`, `CMakeLists.txt`) y los parches del runtime. El proyecto completo, con pruebas, `docs/STATUS.md` y los hallazgos de ingeniería inversa (`docs/re/FINDINGS.md`), está en el
 repositorio <https://github.com/Nicolasalucin/saint-seiya-sanctuary-recomp>. En el repositorio (el script de compilación
 corre las pruebas, que no van en el paquete; desde el paquete agregá `-SkipPython`):
 
@@ -186,6 +305,8 @@ python -m unittest discover -s tests -p "test_*.py"
 - Este repositorio: **GPL-3.0** (ver `LICENSE` y `NOTICE`).
 - Base del runtime: **`ps2-native-recomp`**, licencia **MIT** (exoteric33; copyright original de Samir Nuri). Los parches de
   `patches/` se aplican sobre ese proyecto.
+- `saintseiya.exe` lleva enlazados el runtime de `ps2-native-recomp` (MIT), **wgpu-native** (MIT/Apache-2.0) y **stb_vorbis** (MIT/dominio
+  público), y usa **SDL3** (zlib) y `dxcompiler.dll`/`dxil.dll` de Microsoft (LLVM/MIT y licencia de Microsoft); todos van en el paquete.
 - El launcher usa **Dear ImGui** (MIT) y **SDL2** (zlib), y el paquete lleva `libc++`/`libunwind` (LLVM) y el runtime MinGW-w64. Los
   textos de esas licencias van en `THIRD-PARTY-LICENSES.txt` del paquete. Créditos en `docs/CONTRIBUTORS.md`.
 
@@ -194,9 +315,13 @@ python -m unittest discover -s tests -p "test_*.py"
 ## English summary
 
 Native Windows x64 port of the European (PAL) release of *Saint Seiya: The Sanctuary* (PS2, `SLES-53201`) by static recompilation, built on
-`ps2-native-recomp` (MIT). **No game files are included or distributed.** The game executable (`ps2run.exe`) is not shipped either, because
-it contains translated game code: the launcher builds it on your own machine from your own disc image (PCSX2 CRC `BE2213F9`). Features: a
-graphical launcher (setup from ISO, keyboard and gamepad remapping), a `normal` mode that is bit-exact against this port's own reference captures (comparison with PCSX2 is only partial) and a non-exact `fast` mode, HD audio,
+`ps2-native-recomp` (MIT). **No game data is included or distributed.** Since v0.8 the package ships a prebuilt `saintseiya.exe`, which contains the disc's executable
+translated to x86-64 (a derivative of the game); it needs your own verified disc image (PCSX2 CRC `BE2213F9`), from which `launcher.exe`
+copies the game data in one step. Requires a CPU with AVX2; no developer tools are needed.
+`saintseiya.exe` adds frame interpolation (`F8`, frame cap `F7`), 16:9 everywhere (`F9` menus, `F10` aspect, `F11` fullscreen), 1v1 **ONLINE** inside
+the Thousand Days Battle menu (direct connection, UDP port 47201, no room password; tested only between two copies on one PC) and a `mods/` folder for
+voice packs (`.wav`, `.ogg`) and HD textures (`.png`); `--export-mod-base` writes templates from your own copy. The launcher has three tabs (Video, Audio & Mods, Controls with keyboard remapping).
+`ps2run.exe` (developer build, not shipped) has a `normal` mode that is bit-exact against this port's own reference captures (comparison with PCSX2 is only partial) and a non-exact `fast` mode, HD audio,
 16:9, texture dump/replacement, custom audio, an optional Latin American Spanish text option, and `--smooth-fps`, which keeps gameplay and audio at original speed with frame caps of 60 or higher
-(it does not add displayed frames). v0.6.0 is a preliminary release: Windows only (no Linux, macOS or Android builds yet) and lightly tested; known slowdowns on low-end GPUs. See the roadmap above. Licensed under GPL-3.0.
+(it does not add displayed frames). v0.8 is a public beta (Story, Versus with `--teclado-2p` for 1P vs 2P on one gamepad, 3v3 Team Battle and Online); known issue: micro-stutters when stage pillars break, caused by 39 VU1 microprograms, fixed in v0.9. Windows only (no Linux, macOS or Android builds yet) and lightly tested; known slowdowns on low-end GPUs. See the roadmap above. Licensed under GPL-3.0.
 The documentation is written in Spanish.

@@ -1,0 +1,1708 @@
+diff -ruN a/CMakeLists.txt b/CMakeLists.txt
+--- a/CMakeLists.txt	2026-12-11 03:17:21.569904800 -0300
++++ b/CMakeLists.txt	2026-12-11 03:17:21.540540200 -0300
+@@ -219,6 +219,9 @@
+     # the picture pace's hold (runtime/include/ps2/pace.hpp) with made-up games, no game and no runtime needed: ninja ps2pacetest
+     add_executable(ps2pacetest EXCLUDE_FROM_ALL tests/pace.cpp)
+     target_include_directories(ps2pacetest PRIVATE runtime/include)
++    # the pictures between the game's own (runtime/src/gs/gpu/motion_match.hpp) on made-up geometry, no game and no graphics: ninja ps2motionmatchtest
++    add_executable(ps2motionmatchtest EXCLUDE_FROM_ALL tests/motion_match.cpp)
++    target_include_directories(ps2motionmatchtest PRIVATE runtime/src runtime/include)
+     # --custom-audio (runtime/src/custom_audio.cpp) on a made-up disc, no game needed: ninja ps2audiofilestest
+     add_executable(ps2audiofilestest EXCLUDE_FROM_ALL tests/audio_files.cpp)
+     # --light-particles (runtime/src/gs/gpu/light.hpp) on made-up shape records: ninja ps2lighttest
+@@ -265,7 +268,7 @@
+         list(APPEND PS2_HW_SOURCES "${PS2_HW_WGSL}" "${PS2_HW_SYNC_WGSL}" "${PS2_CACHE_WGSL}")
+     endif()
+     if(NOT PS2_PREBUILT)
+-        target_sources(ps2runtime PRIVATE runtime/src/gs/gpu/gpu.cpp runtime/src/gs/gpu/tiles.cpp "${PS2_GS_WGSL}" "${PS2_BLIT_WGSL}" ${PS2_HW_SOURCES})
++        target_sources(ps2runtime PRIVATE runtime/src/gs/gpu/gpu.cpp runtime/src/gs/gpu/tiles.cpp runtime/src/gs/gpu/motion.cpp "${PS2_GS_WGSL}" "${PS2_BLIT_WGSL}" ${PS2_HW_SOURCES})
+     endif()
+     target_compile_definitions(ps2runtime ${PS2_API} PS2_GPU)
+     if(EMSCRIPTEN)
+diff -ruN a/runtime/include/ps2/system.hpp b/runtime/include/ps2/system.hpp
+--- a/runtime/include/ps2/system.hpp	2026-12-11 03:17:28.962644700 -0300
++++ b/runtime/include/ps2/system.hpp	2026-12-11 03:17:28.931666100 -0300
+@@ -162,6 +162,17 @@
+ Rendered render_pending(bool surface, const std::function<void(const std::uint32_t *rgba, std::uint32_t width, std::uint32_t height)> &copy,
+                         const std::function<void()> &before_present, double budget_ms);
+ void wait_render_work(int timeout_ms);
++// Pictures between the game's own (gs/gpu/motion.hpp): the window thread calls motion_tick() between its render_pending(), and sleeps
++// no longer than what it returns (seconds). The emulation is not touched. All of these belong to the window thread.
++struct MotionStats {
++    std::uint64_t pictures, pairs, still, cuts, late, unsupported, replays, skipped;
++    double match_ms, replay_ms, rate;
++};
++void set_motion(bool on);
++void set_motion_rate(double hz);  // the most pictures a second; 0: no limit
++double motion_tick();
++void set_tear_free(bool on);      // false: pictures go to the screen at once, whatever its refresh
++MotionStats motion_stats();
+ void wake_render_thread();
+ bool copy_frame(std::vector<std::uint32_t> &rgba, std::uint32_t &width, std::uint32_t &height);
+ bool parse_press(const std::string &spec, Press &press);
+diff -ruN a/runtime/src/gs/gpu/gpu.cpp b/runtime/src/gs/gpu/gpu.cpp
+--- a/runtime/src/gs/gpu/gpu.cpp	2026-12-11 03:17:31.131361900 -0300
++++ b/runtime/src/gs/gpu/gpu.cpp	2026-12-11 03:17:31.097370400 -0300
+@@ -85,6 +85,7 @@
+ WGPUSurface g_surface = nullptr;
+ WGPUTextureFormat g_surface_format = WGPUTextureFormat_Undefined;
+ WGPUPresentMode g_present_mode = WGPUPresentMode_Fifo;
++std::vector<WGPUPresentMode> g_offered_modes;  // what the surface can do (set_pace)
+ std::uint32_t g_frame_latency = 0;  // pictures the swap chain may keep in flight; 0 = the library's default (2)
+ std::uint32_t g_surface_width = 0, g_surface_height = 0;
+ WGPURenderPipeline g_blit = nullptr;
+@@ -6000,6 +6001,132 @@
+ }
+ }
+ 
++// --- Saint Seiya port: the scenes of motion.cpp ---
++void configure_surface();  // below, with the rest of the window
++namespace {
++struct Scene {
++    WGPUBuffer buffer = nullptr;
++    std::uint64_t size = 0;
++    std::uint32_t scale = 0;
++    bool valid = false;
++    bool rendered[512] = {};
++    std::uint64_t block[16384], block_seq[16384], page[512], page_seq[512], touched[512], block_write[512];
++    bool page_drawn[512];
++    std::array<std::uint64_t, 32> palette;
++};
++std::unique_ptr<Scene> g_scenes[3];
++std::atomic<int> g_replays{0};
++std::atomic<double> g_replay_ms{0};
++
++// graphics memory and the current palette, between the GS and a scene
++void scene_copy(Scene &s, bool save) {
++    flush_all();
++    submit();
++    post::drain();
++    const std::uint64_t memory = static_cast<std::uint64_t>(kMemorySize) * g_scale * g_scale, palette = kClutEntries * 4ull, at = g_clut_slot * palette;
++    WGPUCommandEncoder enc = wgpuDeviceCreateCommandEncoder(g_device, nullptr);
++    if (save) {
++        wgpuCommandEncoderCopyBufferToBuffer(enc, g_vram, 0, s.buffer, 0, memory);
++        wgpuCommandEncoderCopyBufferToBuffer(enc, g_clut, at, s.buffer, memory, palette);
++    } else {
++        wgpuCommandEncoderCopyBufferToBuffer(enc, s.buffer, 0, g_vram, 0, memory);
++        wgpuCommandEncoderCopyBufferToBuffer(enc, s.buffer, memory, g_clut, at, palette);
++    }
++    WGPUCommandBuffer cmd = wgpuCommandEncoderFinish(enc, nullptr);
++    wgpuQueueSubmit(g_queue, 1, &cmd);
++    wgpuCommandBufferRelease(cmd);
++    wgpuCommandEncoderRelease(enc);
++}
++}
++
++bool scene_supported() { return g_mode == Mode::primary && g_device && g_surface && !g_live && !hwcache::g_on && !g_tex_overrides_enabled && !g_tex_dump_enabled && !g_bench.configured; }
++bool scene_ready() { return !g_image.active && g_image.pending.empty() && !open_batch_snapshot_risk(); }
++
++void scene_save(int slot) {
++    if (!g_scenes[slot]) g_scenes[slot] = std::make_unique<Scene>();
++    Scene &s = *g_scenes[slot];
++    const std::uint64_t size = static_cast<std::uint64_t>(kMemorySize) * g_scale * g_scale + kClutEntries * 4ull;
++    if (s.size != size) {
++        if (s.buffer) wgpuBufferRelease(s.buffer);
++        s.buffer = make_buffer(size, WGPUBufferUsage_CopySrc | WGPUBufferUsage_CopyDst);
++        s.size = size;
++    }
++    scene_copy(s, true);
++    s.scale = g_scale;
++    s.valid = true;
++    std::memcpy(s.rendered, g_rendered, sizeof s.rendered);
++    std::memcpy(s.block, g_id.block, sizeof s.block);
++    std::memcpy(s.block_seq, g_id.block_seq, sizeof s.block_seq);
++    std::memcpy(s.page, g_id.page, sizeof s.page);
++    std::memcpy(s.page_seq, g_id.page_seq, sizeof s.page_seq);
++    std::memcpy(s.touched, g_id.touched, sizeof s.touched);
++    std::memcpy(s.block_write, g_id.block_write, sizeof s.block_write);
++    std::memcpy(s.page_drawn, g_id.page_drawn, sizeof s.page_drawn);
++    if (!g_id.slot.empty()) s.palette = g_id.slot[g_clut_slot % kClutSlots];
++}
++
++// The numbers of what memory holds go back with it. The counters that make them (seq, fresh) never do: a number is used once, so what was
++// decoded on one side of the switch is never taken for the other's.
++bool scene_load(int slot) {
++    if (!g_scenes[slot] || !g_scenes[slot]->valid || g_scenes[slot]->scale != g_scale) return false;
++    Scene &s = *g_scenes[slot];
++    scene_copy(s, false);
++    std::memcpy(g_rendered, s.rendered, sizeof s.rendered);
++    std::memcpy(g_id.block, s.block, sizeof s.block);
++    std::memcpy(g_id.block_seq, s.block_seq, sizeof s.block_seq);
++    std::memcpy(g_id.page, s.page, sizeof s.page);
++    std::memcpy(g_id.page_seq, s.page_seq, sizeof s.page_seq);
++    std::memcpy(g_id.touched, s.touched, sizeof s.touched);
++    std::memcpy(g_id.block_write, s.block_write, sizeof s.block_write);
++    std::memcpy(g_id.page_drawn, s.page_drawn, sizeof s.page_drawn);
++    if (!g_id.slot.empty()) g_id.slot[g_clut_slot % kClutSlots] = s.palette;
++    g_tex_memo.clear();
++    ++g_setup_generation;
++    return true;
++}
++
++void scene_drop() {
++    for (auto &s : g_scenes) {
++        if (s && s->buffer) wgpuBufferRelease(s->buffer);
++        s.reset();
++    }
++}
++
++void replay_sent() {
++    post::drain();
++    struct Sent { std::chrono::steady_clock::time_point at; };
++    WGPUQueueWorkDoneCallbackInfo cb = WGPU_QUEUE_WORK_DONE_CALLBACK_INFO_INIT;
++    cb.mode = WGPUCallbackMode_AllowProcessEvents;
++    cb.callback = [](WGPUQueueWorkDoneStatus, WGPUStringView, void *data, void *) {
++        Sent *sent = static_cast<Sent *>(data);
++        g_replay_ms.store(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - sent->at).count());
++        delete sent;
++        g_replays.fetch_sub(1);
++    };
++    cb.userdata1 = new Sent{std::chrono::steady_clock::now()};
++    g_replays.fetch_add(1);
++    wgpuQueueOnSubmittedWorkDone(g_queue, cb);
++}
++
++int replays_under_way() {
++#ifndef __EMSCRIPTEN__
++    if (g_replays.load() && g_device) wgpuDevicePoll(g_device, false, nullptr);
++#endif
++    return g_replays.load();
++}
++double replay_ms() { return g_replay_ms.load(); }
++
++void set_pace(Pace pace) {
++    if (!g_surface) return;
++    const auto offered = [](WGPUPresentMode m) { return std::find(g_offered_modes.begin(), g_offered_modes.end(), m) != g_offered_modes.end(); };
++    const WGPUPresentMode calm = offered(WGPUPresentMode_Mailbox) ? WGPUPresentMode_Mailbox : WGPUPresentMode_Fifo;
++    const WGPUPresentMode wanted = pace == Pace::immediate && offered(WGPUPresentMode_Immediate) ? WGPUPresentMode_Immediate : calm;
++    if (wanted == g_present_mode) return;
++    g_present_mode = wanted;
++    post::drain();
++    configure_surface();
++}
++
+ bool trip_supported() { return g_mode == Mode::primary && g_device && !g_live && !hwcache::g_on; }
+ 
+ void trip_save(std::uint32_t slot, std::uint32_t offset, std::uint32_t bytes) {
+@@ -6293,6 +6420,7 @@
+         std::fprintf(stderr, "[gpu] presenting with %s (the surface offers %s), frame latency %s\n", present_mode_name(g_present_mode), offers.c_str(),
+                      g_frame_latency ? std::to_string(g_frame_latency).c_str() : "default");
+     }
++    g_offered_modes.assign(caps.presentModes, caps.presentModes + caps.presentModeCount);
+     wgpuSurfaceCapabilitiesFreeMembers(caps);
+     g_surface_width = target.width;
+     g_surface_height = target.height;
+diff -ruN a/runtime/src/gs/gpu/gpu.hpp b/runtime/src/gs/gpu/gpu.hpp
+--- a/runtime/src/gs/gpu/gpu.hpp	2026-12-11 03:17:31.367470400 -0300
++++ b/runtime/src/gs/gpu/gpu.hpp	2026-12-11 03:17:31.338101400 -0300
+@@ -59,6 +59,20 @@
+ void resize_surface(std::uint32_t width, std::uint32_t height);
+ bool has_surface();
+ bool present(const DisplaySource &src);
++// Saint Seiya port (motion.cpp): keep the GS as it is now in one of three scenes and put it back later. scene_ready says whether that can be done
++// at this point: nothing half uploaded and no open batch that must not be cut. A scene of another resolution is refused by scene_load.
++bool scene_supported();
++bool scene_ready();
++void scene_save(int slot);
++bool scene_load(int slot);
++void scene_drop();
++// The replays sent to the card and not finished yet, and how long the last finished one took from the hand-over (ms).
++void replay_sent();
++int replays_under_way();
++double replay_ms();
++// How pictures reach the screen: without waiting for its refresh (tears), or never torn. Nothing happens where the surface has one mode only.
++enum class Pace { tear_free, immediate };
++void set_pace(Pace pace);
+ std::uint64_t pictures_shown();  // the game's pictures shown so far (not the unchanged ones)
+ std::uint32_t scale();
+ void set_scale(std::uint32_t s);
+diff -ruN a/runtime/src/gs/gpu/motion.cpp b/runtime/src/gs/gpu/motion.cpp
+--- a/runtime/src/gs/gpu/motion.cpp	1969-12-31 21:00:00.000000000 -0300
++++ b/runtime/src/gs/gpu/motion.cpp	2026-12-11 03:17:32.617525000 -0300
+@@ -0,0 +1,501 @@
++// motion.cpp (Saint Seiya port): more pictures a second than the game draws, without touching its clock.
++//
++// The fight draws 25 pictures a second, each into the buffer that is not on the screen. When the game shows picture A, the next one, B,
++// is already drawn. While A's turn lasts this file draws B again with every vertex moved part of the way back to where A had it, shows
++// that, and puts the GS back as it was. The camera and the fighters' matrices are already in the projected vertices, so blending those moves both.
++// The game's pictures keep their turn: A is shown when the game shows it and B when the game would have shown it.
++#include "motion.hpp"
++
++#include "gpu.hpp"
++#include "motion_match.hpp"
++#include "ps2/os.hpp"
++#include "ps2/system.hpp"
++#include "ps2/video.hpp"
++
++#include <algorithm>
++#include <chrono>
++#include <cmath>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++
++namespace ps2::gs::motion {
++
++bool g_recording = false;
++
++namespace {
++
++using Clock = std::chrono::steady_clock;
++double seconds() { return std::chrono::duration<double>(Clock::now().time_since_epoch()).count(); }
++
++struct Op {
++    enum Kind : std::uint32_t { draws, image_begin, image_data, copy, clut, texflush } kind;
++    std::uint32_t first, count;  // draws: primitives; image_data: bytes; image_begin and copy: first is the set-up
++    std::uint64_t tex0, texclut;
++};
++
++struct Picture {
++    Geometry shapes;
++    std::vector<Op> ops;
++    std::vector<std::uint8_t> bytes;
++    std::uint64_t number = 0;  // 0: nothing here
++    std::uint32_t fbp = 0;
++    bool usable = false;
++    int scene() const { return static_cast<int>(number & 1u); }
++};
++
++constexpr int kLive = 2;                        // the scene that holds the GS during a replay
++constexpr double kField = 0.02;                 // PAL
++constexpr std::size_t kMostBytes = 24u << 20;   // a picture that uploads more than this is not recorded
++constexpr std::size_t kMostPrims = 200000;
++
++Picture g_pictures[3];
++std::uint64_t g_number = 0;  // of the picture being recorded; 0: none yet
++std::uint32_t g_setup_seen = 0;
++bool g_setup_known = false;
++Displays g_displays;
++int g_display_next = 0;
++
++struct Pair {
++    bool on = false, matched = false, still = false, cut = false, first_shown = false, last_shown = false;
++    std::uint64_t a = 0, b = 0;
++    DisplayRegs show_a{}, show_b{};
++    std::uint32_t frame = 0, fields = 2;
++    int slot = -1;  // the last of the places in time already shown, when the rate is a multiple of the game's
++} g_pair;
++Match g_match;
++Matcher g_matcher;
++
++std::uint32_t g_shown = ~0u, g_change = 0, g_fields = 2;
++int g_rest = 0;  // pictures to leave alone after one that was still being drawn when it was paired
++
++struct {
++    bool known = false;
++    std::uint32_t frame = 0;
++    double at = 0, field = kField;
++    void arrive(std::uint32_t f, double now) {
++        const std::uint32_t n = f - frame;
++        if (!known || n == 0 || n > 25) {
++            if (n == 0 && known) return;
++            known = true, frame = f, at = now, field = kField;
++            return;
++        }
++        const double guess = at + field * n, off = now - guess;
++        frame = f;
++        if (std::abs(off) > 0.06) {
++            at = now;
++            return;
++        }
++        field = std::clamp(field + 0.02 * off / n, 0.004, 0.08);
++        at = guess + 0.15 * off;
++    }
++    double of(std::uint32_t f) const { return at - field * static_cast<std::int32_t>(frame - f); }
++} g_clock;
++
++bool g_on = false;
++double g_rate = 60.0, g_allowed = 1000.0, g_next = 0;
++std::uint32_t g_pace_frame = 0;
++double g_pace_at = 0, g_hold = 2.0, g_held_until = 0;  // after the pace was lost: how long the extra pictures wait to come back
++Stats g_stats{};
++
++const char *const kCheck = std::getenv("PS2_MOTION_CHECK");
++const char *const kDump = std::getenv("PS2_MOTION_DUMP");
++const bool kLog = std::getenv("PS2_MOTION_LOG") != nullptr;
++
++Picture &picture(std::uint64_t number) { return g_pictures[number % 3]; }
++Picture *recorded(std::uint64_t number) {
++    Picture &p = picture(number);
++    return number && p.number == number ? &p : nullptr;
++}
++
++void drop_pair() { g_pair.on = false; }
++
++std::uint32_t setup_of(Picture &p, const State &s) {
++    auto &setups = p.shapes.setups;
++    if (g_setup_known && g_setup_seen == g_setup_generation) return static_cast<std::uint32_t>(setups.size() - 1);
++    static Setup wanted;
++    std::memcpy(wanted.bytes, &s, kSetupBytes);
++    for (const std::size_t at : {offsetof(State, rgbaq), offsetof(State, st), offsetof(State, uv)}) std::memset(wanted.bytes + at, 0, 8);  // the vertices carry these
++    if (setups.empty() || std::memcmp(setups.back().bytes, wanted.bytes, kSetupBytes) != 0) setups.push_back(wanted);
++    g_setup_known = true;
++    g_setup_seen = g_setup_generation;
++    return static_cast<std::uint32_t>(setups.size() - 1);
++}
++
++void begin(std::uint32_t fbp) {
++    ++g_number;
++    if (g_pair.on && g_number > g_pair.b + 1) drop_pair();
++    Picture &p = picture(g_number);
++    p.shapes.clear();
++    p.ops.clear();
++    p.bytes.clear();
++    p.number = g_number;
++    p.fbp = fbp;
++    p.usable = gpu::scene_ready();
++    if (p.usable) gpu::scene_save(p.scene());
++    g_setup_known = false;
++    ++g_stats.pictures;
++}
++
++Picture *recording() {
++    Picture *p = recorded(g_number);
++    if (!p || !p->usable) return nullptr;
++    if (g_pair.on && g_pair.b == g_number) {  // it was taken for finished, and it was not
++        drop_pair();
++        g_rest = 25;
++        ++g_stats.late;
++    }
++    return p;
++}
++
++DisplayRegs showing(DisplayRegs r, std::uint32_t from, std::uint32_t to) {
++    for (std::uint64_t &fb : r.dispfb)
++        if ((fb & 0x1FFu) == from) fb = (fb & ~0x1FFull) | to;
++    return r;
++}
++
++void replay(const Picture &b, const Picture &a, float alpha) {
++    static State s;
++    static std::uint32_t at;
++    at = ~0u;
++    const auto use = [&](std::uint32_t setup) {
++        if (setup == at) return;
++        at = setup;
++        std::memcpy(static_cast<void *>(&s), b.shapes.setups[setup].bytes, kSetupBytes);
++        ++g_setup_generation;
++    };
++    for (const Op &op : b.ops) {
++        switch (op.kind) {
++        case Op::draws:
++            for (std::uint32_t i = op.first; i < op.first + op.count; ++i) {
++                const Prim &p = b.shapes.prims[i];
++                use(p.setup);
++                const Vertex *v = &b.shapes.vertices[p.first];
++                Vertex moved[3];
++                if (alpha < 1.0f) {
++                    for (int k = 0; k < p.count; ++k) {
++                        const Match::Back &back = g_match.back[p.first + k];
++                        moved[k] = blend(v[k], back, back.from >= 0 ? &a.shapes.vertices[back.from] : nullptr, alpha);
++                    }
++                    v = moved;
++                }
++                gpu::draw(s, v, p.count);
++            }
++            break;
++        case Op::image_begin: use(op.first); gpu::image_begin(s); break;
++        case Op::image_data: gpu::image_data(&b.bytes[op.first], op.count); break;
++        case Op::copy: use(op.first); gpu::local_copy(s); break;
++        case Op::clut: gpu::load_clut(op.tex0, op.texclut); break;
++        case Op::texflush: gpu::texflush(); break;
++        }
++    }
++}
++
++void write_picture(const char *what, const std::vector<std::uint32_t> &pixels, std::uint32_t w, std::uint32_t h) {
++    char name[512];
++    std::snprintf(name, sizeof name, "%s/m%05u_%s.ppm", kDump, g_pair.frame, what);
++    std::FILE *f = os::open(name, "wb");
++    if (!f) return;
++    std::fprintf(f, "P6 %u %u 255\n", w, h);
++    std::vector<std::uint8_t> rgb;
++    for (const std::uint32_t p : pixels)
++        for (int c = 0; c < 3; ++c) rgb.push_back(static_cast<std::uint8_t>(p >> (8 * c)));
++    std::fwrite(rgb.data(), 1, rgb.size(), f);
++    std::fclose(f);
++}
++
++void write_shapes(const char *what, const Geometry &g) {  // what tests/motion_match.cpp reads with a file name
++    char name[512];
++    std::snprintf(name, sizeof name, "%s/m%05u_%s.geo", kDump, g_pair.frame, what);
++    std::FILE *f = os::open(name, "wb");
++    if (!f) return;
++    const std::uint64_t n[3] = {g.setups.size(), g.prims.size(), g.vertices.size()};
++    std::fwrite(n, sizeof n, 1, f);
++    std::fwrite(g.setups.data(), sizeof(Setup), n[0], f);
++    std::fwrite(g.prims.data(), sizeof(Prim), n[1], f);
++    std::fwrite(g.vertices.data(), sizeof(Vertex), n[2], f);
++    std::fwrite(g_displays.fbp, sizeof g_displays.fbp, 1, f);
++    std::fclose(f);
++}
++
++// PS2_MOTION_CHECK=<n>: every n-th pair, B drawn again unmoved must give B's picture, and the GS must come back as it was.
++// PS2_MOTION_DUMP=<folder> writes those pictures as well: A, the ones between at 1/4, 1/2 and 3/4, and B.
++void check(const Picture &a, const Picture &b) {
++    static std::uint64_t seen = 0, looked = 0, wrong = 0, spoilt = 0;
++    if (seen++ % std::max(1, std::atoi(kCheck))) return;
++    std::vector<std::uint32_t> real, again, before, after, palette, palette_after;
++    std::uint32_t w = 0, h = 0, scale = 0;
++    display(g_pair.show_b, real, w, h);
++    gpu::read_state(before, scale, palette);
++    gpu::scene_save(kLive);
++    gpu::scene_load(b.scene());
++    replay(b, a, 1.0f);
++    display(g_pair.show_b, again, w, h);
++    if (kDump) {
++        std::vector<std::uint32_t> shot;
++        write_shapes("a", a.shapes);
++        write_shapes("b", b.shapes);
++        write_picture("4b", real, w, h);
++        display(g_pair.show_a, shot, w, h);
++        write_picture("0a", shot, w, h);
++        for (int quarter = 1; quarter < 4; ++quarter) {
++            gpu::scene_load(b.scene());
++            replay(b, a, 0.25f * static_cast<float>(quarter));
++            display(g_pair.show_b, shot, w, h);
++            write_picture(quarter == 1 ? "1" : quarter == 2 ? "2" : "3", shot, w, h);
++        }
++    }
++    gpu::scene_load(kLive);
++    gpu::read_state(after, scale, palette_after);
++    ++looked;
++    std::size_t differ = 0;
++    for (std::size_t i = 0; i < real.size() && i < again.size(); ++i) differ += real[i] != again[i];
++    if (differ || real.size() != again.size()) ++wrong;
++    if (before != after || palette != palette_after) ++spoilt;
++    std::fprintf(stderr, "[motion-check] picture %llu (field %u, %zu shapes): %zu of %zu pixels differ, matched %u of %u | %llu looked at, %llu differ, %llu not put back\n",
++                 static_cast<unsigned long long>(b.number), g_pair.frame, b.shapes.prims.size(), differ, real.size(), g_match.matched, g_match.total,
++                 static_cast<unsigned long long>(looked), static_cast<unsigned long long>(wrong), static_cast<unsigned long long>(spoilt));
++}
++
++// The game's own pace comes first: when its pictures arrive late the extra ones get fewer, and come back slowly.
++void mind_the_pace(std::uint32_t frame, double now) {
++    if (g_pace_at == 0 || frame < g_pace_frame || frame - g_pace_frame > 200) {
++        g_pace_frame = frame, g_pace_at = now;
++        return;
++    }
++    const std::uint32_t n = frame - g_pace_frame;
++    if (n < 25) return;
++    const double pace = n * kField / (now - g_pace_at);
++    const double top = g_rate > 0 ? g_rate : 1000.0;
++    if (pace < 0.97) {
++        g_allowed = std::min(g_allowed, top) * (pace < 0.85 ? 0.6 : 0.85);
++        g_hold = now - g_held_until < 10.0 ? std::min(g_hold * 2.0, 16.0) : 2.0;  // lost again soon after the last time: wait longer
++        g_held_until = now + g_hold;
++    } else if (now >= g_held_until) {
++        g_allowed = std::min(top, std::max(g_allowed, 25.0) * 1.08);
++    }
++    g_allowed = std::max(g_allowed, 20.0);
++    g_pace_frame = frame;
++    g_pace_at = now;
++}
++
++}  // namespace
++
++void note_draw(const State &s, int count) {
++    const std::uint32_t generation = g_setup_generation;
++    if (!g_setup_known || g_setup_seen != generation) {
++        const std::uint32_t fbp = static_cast<std::uint32_t>(context(s).frame) & 0x1FFu;
++        const Picture *now = recorded(g_number);
++        if (g_displays.has(fbp) && (!now || now->fbp != fbp)) begin(fbp);
++    }
++    Picture *p = recording();
++    if (!p) return;
++    if (p->shapes.prims.size() >= kMostPrims) {
++        p->usable = false;
++        return;
++    }
++    const std::uint32_t setup = setup_of(*p, s), at = static_cast<std::uint32_t>(p->shapes.prims.size());
++    p->shapes.prims.push_back({setup, static_cast<std::uint32_t>(p->shapes.vertices.size()), static_cast<std::uint8_t>(count)});
++    p->shapes.vertices.insert(p->shapes.vertices.end(), s.queue, s.queue + count);
++    if (!p->ops.empty() && p->ops.back().kind == Op::draws) ++p->ops.back().count;
++    else p->ops.push_back({Op::draws, at, 1, 0, 0});
++}
++
++void note_image_begin(const State &s) {
++    if (Picture *p = recording()) p->ops.push_back({Op::image_begin, setup_of(*p, s), 0, 0, 0});
++}
++void note_image_data(const std::uint8_t *data, std::size_t bytes) {
++    Picture *p = recording();
++    if (!p || !bytes) return;
++    if (p->bytes.size() + bytes > kMostBytes) {
++        p->usable = false;
++        return;
++    }
++    p->ops.push_back({Op::image_data, static_cast<std::uint32_t>(p->bytes.size()), static_cast<std::uint32_t>(bytes), 0, 0});
++    p->bytes.insert(p->bytes.end(), data, data + bytes);
++}
++void note_copy(const State &s) {
++    if (Picture *p = recording()) p->ops.push_back({Op::copy, setup_of(*p, s), 0, 0, 0});
++}
++void note_clut(std::uint64_t tex0, std::uint64_t texclut) {
++    if (Picture *p = recording()) p->ops.push_back({Op::clut, 0, 0, tex0, texclut});
++}
++void note_texflush() {
++    if (Picture *p = recording()) p->ops.push_back({Op::texflush, 0, 0, 0, 0});
++}
++void note_unsupported() {
++    if (Picture *p = recorded(g_number); p && p->usable) {
++        p->usable = false;
++        ++g_stats.unsupported;
++        if (g_pair.on && g_pair.b == g_number) drop_pair();
++    }
++}
++
++void reset() {
++    drop_pair();
++    for (Picture &p : g_pictures) p.number = 0, p.usable = false;
++    g_displays = Displays{};
++    g_setup_known = false;
++    g_shown = ~0u;
++    g_clock.known = false;
++    g_rest = 0;
++}
++
++void set_on(bool on) {
++    if (on == g_on) return;
++    g_on = on;
++    g_recording = on && gpu::mode() == gpu::Mode::primary;
++    g_allowed = 1000.0;
++    g_held_until = 0;
++    g_pace_at = 0;
++    reset();
++    if (!on) {
++        for (Picture &p : g_pictures) p = Picture{};
++        gpu::scene_drop();
++    }
++}
++
++void set_rate(double hz) {
++    g_rate = hz;
++    g_allowed = 1000.0;
++}
++
++bool on_present(const DisplayRegs &r, std::uint32_t frame) {
++    if (!g_recording) return false;
++    if (!gpu::scene_supported()) {
++        reset();
++        return false;
++    }
++    const double now = seconds();
++    g_clock.arrive(frame, now);
++    mind_the_pace(frame, now);
++    const int circuit = (r.pmode & 2u) ? 1 : (r.pmode & 1u) ? 0 : -1;
++    if (circuit < 0) {
++        drop_pair();
++        return false;
++    }
++    const std::uint32_t fbp = static_cast<std::uint32_t>(r.dispfb[circuit]) & 0x1FFu;
++    if (!g_displays.has(fbp)) {
++        g_displays.fbp[g_display_next] = fbp;
++        g_display_next = (g_display_next + 1) % 3;
++        g_setup_known = false;
++    }
++    if (fbp == g_shown) {
++        if (g_pair.on && frame - g_pair.frame > g_pair.fields + 2) drop_pair();  // the game stopped: its own picture stays
++        return g_pair.on;
++    }
++    const std::uint32_t fields = std::clamp<std::uint32_t>(frame - g_change, 1u, 4u);
++    if (fields > g_fields) g_held_until = 0;  // another kind of screen, with more room between its pictures
++    g_fields = fields;
++    g_change = frame;
++    g_shown = fbp;
++    drop_pair();
++    if (g_rest) --g_rest;
++    const Picture *b = recorded(g_number), *a = recorded(g_number - 1);
++    if (g_rest || g_fields > 3 || !a || !b || !a->usable || !b->usable || a->fbp != fbp || b->fbp == fbp || a->shapes.prims.empty() || b->shapes.prims.empty()) return false;
++    g_pair = Pair{};
++    g_pair.on = true;
++    g_pair.a = a->number;
++    g_pair.b = b->number;
++    g_pair.show_a = r;
++    g_pair.show_b = showing(r, fbp, b->fbp);
++    g_pair.frame = frame;
++    g_pair.fields = g_fields;
++    ++g_stats.pairs;
++    return true;
++}
++
++double tick() {
++    constexpr double kIdle = 0.02;
++    if (!g_recording || !g_pair.on) return kIdle;
++    const double now = seconds();
++    const double rate = std::min(g_rate > 0 ? g_rate : 1000.0, g_allowed);
++    const double period = g_clock.field * g_pair.fields, room = rate * period;  // room: how many pictures fit between two of the game's
++    if (room < 1.15) {  // none of ours: the game's pictures alone, every one of them
++        if (!g_pair.first_shown && g_number == g_pair.b) present(g_pair.show_a);
++        g_pair.first_shown = true;
++        return kIdle;
++    }
++    // A rate that is a multiple of the game's (50 with a fight's 25) gets fixed places in time; any other runs on its own clock.
++    const int slots = static_cast<int>(std::lround(room));
++    const bool fixed = std::abs(room - slots) < 0.06 * slots && slots <= 8;
++    int slot = 0;
++    if (fixed) {
++        const double passed = (now - g_clock.of(g_pair.frame)) / period * slots;
++        slot = std::max(0, static_cast<int>(std::floor(passed + 0.1)));
++        if (slot >= slots) return kIdle;  // the game's own next picture is due
++        if (slot <= g_pair.slot) return std::clamp((g_pair.slot + 1 - passed) / slots * period, 0.0005, kIdle);
++    } else if (now < g_next) {
++        return std::min(g_next - now, kIdle);
++    }
++    if (ps2::video_scale() != gpu::scale()) {  // the next picture of the game changes the resolution
++        reset();
++        return kIdle;
++    }
++    if (gpu::replays_under_way() >= 2 || presents_waiting() >= 2) {
++        ++g_stats.skipped;
++        return 0.001;
++    }
++    if (fixed) {
++        g_pair.slot = slot;
++        g_next = now + period / slots;
++    } else {
++        g_next = std::max(g_next + 1.0 / rate, now - 0.5 / rate);
++        if (g_next < now) g_next = now;
++    }
++    const Picture *a = recorded(g_pair.a), *b = recorded(g_pair.b);
++    if (!a || !b) {
++        drop_pair();
++        return kIdle;
++    }
++    if (!g_pair.matched) {
++        const double from = seconds();
++        g_matcher.run(a->shapes, b->shapes, g_displays, g_match);
++        g_stats.match_ms = (seconds() - from) * 1000.0;
++        g_pair.matched = true;
++        g_pair.still = !g_match.moved;
++        g_pair.cut = g_match.share() < 0.5;
++        g_stats.still += g_pair.still;
++        g_stats.cuts += !g_pair.still && g_pair.cut;
++        if (kCheck && gpu::scene_ready()) check(*a, *b);
++    }
++    const double alpha = fixed ? static_cast<double>(slot) / slots : (seconds() - g_clock.of(g_pair.frame)) / period;
++    const bool untouched = g_number == g_pair.b;  // A's buffer is still A
++    if (g_pair.still || g_pair.cut || (alpha <= 0.02 && untouched)) {
++        if (!g_pair.first_shown && untouched) present(g_pair.show_a);
++        g_pair.first_shown = true;
++        return std::max(0.0, std::min(g_next - seconds(), kIdle));
++    }
++    if (alpha >= 0.98) {
++        if (!g_pair.last_shown) present(g_pair.show_b);
++        g_pair.last_shown = true;
++        return std::max(0.0, std::min(g_next - seconds(), kIdle));
++    }
++    if (!gpu::scene_ready()) return 0.001;
++    const double from = seconds();
++    gpu::scene_save(kLive);
++    if (!gpu::scene_load(b->scene())) {
++        drop_pair();
++        return kIdle;
++    }
++    replay(*b, *a, static_cast<float>(std::max(alpha, 0.0)));
++    present(g_pair.show_b);
++    gpu::scene_load(kLive);
++    gpu::replay_sent();
++    ++g_stats.replays;
++    g_stats.replay_ms = (seconds() - from) * 1000.0;
++    if (kLog && g_stats.replays % 200 == 0)
++        std::fprintf(stderr, "[motion] %llu pictures, %llu pairs (%llu still, %llu cuts), %llu late, %llu not repeatable, %llu drawn between, %llu put off | pairing %.1f ms, drawing again %.1f ms, card %.1f ms, at most %.0f a second, matched %u of %u\n",
++                     static_cast<unsigned long long>(g_stats.pictures), static_cast<unsigned long long>(g_stats.pairs), static_cast<unsigned long long>(g_stats.still),
++                     static_cast<unsigned long long>(g_stats.cuts), static_cast<unsigned long long>(g_stats.late), static_cast<unsigned long long>(g_stats.unsupported),
++                     static_cast<unsigned long long>(g_stats.replays), static_cast<unsigned long long>(g_stats.skipped), g_stats.match_ms, g_stats.replay_ms, gpu::replay_ms(),
++                     std::min(g_rate > 0 ? g_rate : 1000.0, g_allowed), g_match.matched, g_match.total);
++    return std::max(0.0, std::min(g_next - seconds(), kIdle));
++}
++
++Stats stats() {
++    g_stats.rate = std::min(g_rate > 0 ? g_rate : 1000.0, g_allowed);
++    return g_stats;
++}
++
++}  // namespace ps2::gs::motion
+diff -ruN a/runtime/src/gs/gpu/motion.hpp b/runtime/src/gs/gpu/motion.hpp
+--- a/runtime/src/gs/gpu/motion.hpp	1969-12-31 21:00:00.000000000 -0300
++++ b/runtime/src/gs/gpu/motion.hpp	2026-12-11 03:17:32.804017600 -0300
+@@ -0,0 +1,35 @@
++// motion.hpp (Saint Seiya port): pictures between the game's own, drawn again by the card with blended vertices (motion.cpp).
++// Everything runs on the thread that draws; the emulation knows nothing of it.
++#pragma once
++
++#include "../gs.hpp"
++
++#include <cstddef>
++#include <cstdint>
++
++namespace ps2::gs::motion {
++
++extern bool g_recording;  // the one test the drawing path makes; false while interpolation is off
++
++// What the GS is told to do, noted in order just before the card gets it.
++void note_draw(const State &s, int count);
++void note_image_begin(const State &s);
++void note_image_data(const std::uint8_t *data, std::size_t bytes);
++void note_copy(const State &s);
++void note_clut(std::uint64_t tex0, std::uint64_t texclut);
++void note_texflush();
++void note_unsupported();  // something a second drawing cannot repeat: the picture gets none
++void reset();             // the GS was reset or loaded from a state
++
++void set_on(bool on);
++void set_rate(double hz);  // the most pictures a second; 0: no limit
++bool on_present(const DisplayRegs &regs, std::uint32_t frame);  // true: tick() shows this picture
++double tick();             // shows a picture if one is due; the seconds until the next one is (at most 0.02)
++
++struct Stats {
++    std::uint64_t pictures, pairs, still, cuts, late, unsupported, replays, skipped;
++    double match_ms, replay_ms, rate;  // the processor's time for the last pairing and the last replay; the rate the controller allows
++};
++Stats stats();
++
++}  // namespace ps2::gs::motion
+diff -ruN a/runtime/src/gs/gpu/motion_match.hpp b/runtime/src/gs/gpu/motion_match.hpp
+--- a/runtime/src/gs/gpu/motion_match.hpp	1969-12-31 21:00:00.000000000 -0300
++++ b/runtime/src/gs/gpu/motion_match.hpp	2026-12-11 03:17:32.981206900 -0300
+@@ -0,0 +1,522 @@
++// motion_match.hpp (Saint Seiya port): pairs the primitives of two pictures of the game and blends their vertices. No GPU and no
++// globals here: motion.cpp records the pictures and draws the blended one, tests/motion_match.cpp checks this file alone.
++//
++// A vertex that reaches the GS is already projected: the camera (eye, target), the fighter's world matrix and its bones are all in it,
++// so blending the vertices of a primitive found in both pictures moves the camera and the fighters at once.
++#pragma once
++
++#include "../gs.hpp"
++
++#include <algorithm>
++#include <cmath>
++#include <cstddef>
++#include <cstdint>
++#include <cstring>
++#include <utility>
++#include <vector>
++
++namespace ps2::gs::motion {
++
++inline constexpr std::size_t kSetupBytes = offsetof(State, q);  // the registers of a State, without the vertex queue and the palette
++
++struct Setup {
++    alignas(8) std::uint8_t bytes[kSetupBytes];
++    const State &state() const { return *reinterpret_cast<const State *>(bytes); }  // only the registers may be read
++};
++
++struct Prim {
++    std::uint32_t setup, first;  // first: its first vertex in Picture::vertices
++    std::uint8_t count;
++};
++
++struct Geometry {
++    std::vector<Setup> setups;
++    std::vector<Prim> prims;
++    std::vector<Vertex> vertices;
++    void clear() {
++        setups.clear();
++        prims.clear();
++        vertices.clear();
++    }
++};
++
++// For each vertex of the later picture: how far back (in 1/16 pixel, XYOFFSET taken off) the earlier one has it, and which vertex of
++// the earlier picture gives its colour and texture coordinates (-1: none, its own stay).
++struct Match {
++    struct Back {
++        std::int32_t dx = 0, dy = 0;
++        double dz = 0;
++        std::int32_t from = -1;
++    };
++    std::vector<Back> back;
++    std::uint32_t matched = 0, total = 0;
++    bool moved = false;  // something differs between the two pictures
++    double share() const { return total ? static_cast<double>(matched) / total : 0.0; }
++};
++
++struct Displays {  // the base pages of the game's display buffers: they alternate, so they count as one
++    std::uint32_t fbp[3] = {~0u, ~0u, ~0u};
++    bool has(std::uint32_t page) const { return page == fbp[0] || page == fbp[1] || page == fbp[2]; }
++};
++
++inline std::uint64_t mix(std::uint64_t a, std::uint64_t b) {
++    std::uint64_t z = a ^ (b + 0x9E3779B97F4A7C15ull + (a << 6) + (a >> 2));
++    z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ull;
++    return z ^ (z >> 29);
++}
++
++inline std::uint64_t attributes(const State &s) { return (s.prmodecont & 1u) ? s.prim : (s.prim & 7u) | (s.prmode & ~7ull); }
++inline const Context &context(const State &s) { return s.ctx[(attributes(s) >> 9) & 1u]; }
++
++// What a set-up looks like, the same in two pictures for the same material. `weak` leaves out the texture's address (textures that are
++// uploaded each picture may land elsewhere).
++inline std::uint64_t setup_key(const State &s, const Displays &shown, bool weak) {
++    const std::uint64_t attr = attributes(s);
++    const Context &c = context(s);
++    std::uint64_t h = mix(0x5A17, attr & 0x1FFu);
++    const std::uint32_t page = static_cast<std::uint32_t>(c.frame) & 0x1FFu;
++    h = mix(h, shown.has(page) ? 0xFFFFu : page);
++    h = mix(h, (c.frame >> 16) & 0xFF3Full);
++    h = mix(h, c.alpha);
++    h = mix(h, c.test);
++    if (attr & 16u) {
++        const std::uint32_t base = static_cast<std::uint32_t>(c.tex0) & 0x3FFFu;
++        h = mix(h, (c.tex0 >> 14) & 0x3FFFFFull);  // width, format, size (2^n)
++        h = mix(h, weak ? 0u : (base % 32 == 0 && shown.has(base / 32)) ? 0xFFFFFu : base);
++        if (!weak) h = mix(h, c.clamp);
++    }
++    return h;
++}
++
++inline std::uint64_t texel_key(const Vertex &v, bool fst) {
++    if (fst) return (static_cast<std::uint64_t>(v.u) << 32) | v.v;
++    const float q = v.q != 0.0f ? v.q : 1.0f;
++    const auto quant = [](float x) {
++        const double k = std::floor(static_cast<double>(x) * 1024.0 + 0.37);
++        return static_cast<std::uint64_t>(static_cast<std::int64_t>(std::clamp(k, -1.0e9, 1.0e9)));
++    };
++    return (quant(v.s / q) << 32) ^ (quant(v.t / q) & 0xFFFFFFFFull);
++}
++
++class Matcher {
++public:
++    static constexpr std::int64_t kReach = 16;      // candidates looked at on each side of the expected one
++    static constexpr std::int32_t kFar = 160 * 16;  // a vertex that moved more than this is another one
++    static constexpr int kAround = 6;               // neighbours on each side, in drawing order, whose way decides between candidates
++    static constexpr float kPixel = 16.0f;
++
++    void run(const Geometry &a, const Geometry &b, const Displays &shown, Match &out) {
++        out.back.assign(b.vertices.size(), Match::Back{});
++        out.matched = 0;
++        out.total = static_cast<std::uint32_t>(b.prims.size());
++        out.moved = a.prims.size() != b.prims.size();
++        partner_.assign(b.prims.size(), -1);
++        loose_.assign(b.prims.size(), 0);
++        used_.assign(a.prims.size(), 0);
++        way_.assign(b.prims.size(), Pace{});
++        pass(a, b, shown, 0);
++        pass(a, b, shown, 1);
++        pass(a, b, shown, 2);
++        spread(a, b, out);
++    }
++
++private:
++    struct Pace {
++        float x = 0, y = 0;
++    };
++    typedef float Two __attribute__((vector_size(8)));
++    struct Entry {
++        std::uint64_t key;
++        std::uint32_t prim;
++    };
++    struct Choice {  // one earlier primitive that could be this one
++        std::int32_t prim;
++        Pace way;
++        float cost;  // what does not depend on the neighbours
++    };
++    std::vector<Entry> order_, order_b_, spare_;
++    std::vector<Choice> choices_;
++    std::vector<std::uint32_t> first_choice_, taken_by_;
++    std::vector<std::uint8_t> swarm_;
++    std::vector<std::int32_t> pick_;
++    std::vector<std::uint64_t> setup_a_, setup_b_;
++    std::vector<std::int32_t> partner_;
++    std::vector<std::uint8_t> used_, loose_;  // loose_: paired by material alone (pass 2)
++    std::vector<Pace> way_;                   // of each paired primitive
++
++    // pass 0: material and texture coordinates; 1: the same without the texture's address; 2: material alone, only where both pictures
++    // have as many left of it (moving texture coordinates: water, scrolling light)
++    static std::uint64_t key(const Geometry &g, const Prim &p, std::uint64_t setup, int kind) {
++        std::uint64_t h = mix(setup, p.count);
++        if (kind == 2) return h;
++        const std::uint64_t attr = attributes(g.setups[p.setup].state());
++        if (attr & 16u)
++            for (int k = 0; k < p.count; ++k) h = mix(h, texel_key(g.vertices[p.first + k], attr & 256u));
++        return h;
++    }
++
++    static void offsets(const State &s, std::int32_t &x, std::int32_t &y) {
++        const Context &c = context(s);
++        x = static_cast<std::int32_t>(c.xyoffset & 0xFFFFu);
++        y = static_cast<std::int32_t>((c.xyoffset >> 32) & 0xFFFFu);
++    }
++    static std::uint32_t kind_of(const Geometry &g, const Prim &p) { return static_cast<std::uint32_t>(attributes(g.setups[p.setup].state())) & 7u; }
++    static float length(float x, float y) { return std::sqrt(x * x + y * y); }
++    static float apart(const Pace &p, const Pace &q) { return length(p.x - q.x, p.y - q.y); }
++
++    void sorted(const Geometry &g, const std::vector<std::uint64_t> &setups, const auto &skip, int kind, std::vector<Entry> &to) {
++        to.clear();
++        for (std::uint32_t i = 0; i < g.prims.size(); ++i)
++            if (!skip(i)) to.push_back({key(g, g.prims[i], setups[g.prims[i].setup], kind) & 0x1FFFFFFFFull, i});
++        // By the 33 bits kept of the key, three turns of 11; the order of drawing stays among equals.
++        spare_.resize(to.size());
++        for (int shift = 0; shift < 33; shift += 11) {
++            std::uint32_t at[2048] = {}, sum = 0;
++            for (const Entry &e : to) ++at[(e.key >> shift) & 2047u];
++            for (std::uint32_t &n : at) sum += std::exchange(n, sum);
++            for (const Entry &e : to) spare_[at[(e.key >> shift) & 2047u]++] = e;
++            to.swap(spare_);
++        }
++    }
++
++    // Two steps. Every primitive gets its candidates, and first takes the nearest. Then it takes the one whose way back is most like that
++    // of the pieces drawn just before and after it: two legs with one texture are told apart by the rest of the leg.
++    void pass(const Geometry &a, const Geometry &b, const Displays &shown, int kind) {
++        if (kind && std::find(partner_.begin(), partner_.end(), -1) == partner_.end()) return;
++        const auto keys = [&](const Geometry &g, std::vector<std::uint64_t> &to) {
++            to.resize(g.setups.size());
++            for (std::size_t i = 0; i < g.setups.size(); ++i) to[i] = setup_key(g.setups[i].state(), shown, kind == 1);
++        };
++        keys(a, setup_a_);
++        keys(b, setup_b_);
++        sorted(a, setup_a_, [&](std::uint32_t i) { return used_[i] != 0; }, kind, order_);
++        sorted(b, setup_b_, [&](std::uint32_t i) { return partner_[i] >= 0; }, kind, order_b_);
++
++        choices_.clear();
++        first_choice_.assign(b.prims.size() + 1, 0);
++        swarm_.assign(b.prims.size(), 0);
++        pick_.assign(b.prims.size(), -1);
++        std::size_t at_a = 0;
++        std::vector<std::pair<std::uint32_t, std::uint32_t>> ranges(b.prims.size(), {0, 0});
++        for (std::size_t at_b = 0; at_b < order_b_.size();) {
++            const std::uint64_t k = order_b_[at_b].key;
++            std::size_t end_b = at_b + 1;
++            while (end_b < order_b_.size() && order_b_[end_b].key == k) ++end_b;
++            while (at_a < order_.size() && order_[at_a].key < k) ++at_a;
++            std::size_t end_a = at_a;
++            while (end_a < order_.size() && order_[end_a].key == k) ++end_a;
++            const std::int64_t n = static_cast<std::int64_t>(end_a - at_a), nb = static_cast<std::int64_t>(end_b - at_b);
++            for (std::int64_t r = 0; n > 0 && r < nb; ++r) {
++                const std::uint32_t i = order_b_[at_b + r].prim;
++                const std::uint32_t from = static_cast<std::uint32_t>(choices_.size());
++                if (kind == 2) {
++                    if (n == nb) consider(a, b, order_[at_a + r].prim, i, 0);
++                } else {
++                    for (std::int64_t c = std::max<std::int64_t>(0, std::min(r, r + n - nb) - kReach); c < std::min(n, std::max(r, r + n - nb) + kReach + 1); ++c) {
++                        const std::int64_t skew = std::min(std::abs(c - r), std::abs((n - c) - (nb - r)));
++                        consider(a, b, order_[at_a + c].prim, i, static_cast<float>(skew));
++                    }
++                }
++                ranges[i] = {from, static_cast<std::uint32_t>(choices_.size())};
++                swarm_[i] = n >= 4;
++            }
++            at_b = end_b;
++            at_a = end_a;
++        }
++
++        for (std::uint32_t i = 0; i < b.prims.size(); ++i) choose(i, ranges[i], nullptr);
++        for (int round = 0; round < 3; ++round)
++            for (std::uint32_t i = 0; i < b.prims.size(); ++i) {
++                if (ranges[i].second - ranges[i].first < 2) continue;
++                Pace p;
++                if (around(b, i, p)) choose(i, ranges[i], &p);
++            }
++
++        // One earlier primitive serves one later one: the better suited keeps it, the other looks again among the free ones.
++        taken_by_.assign(a.prims.size(), ~0u);
++        std::vector<float> fit(b.prims.size(), 0.0f);
++        std::vector<std::uint32_t> waiting, again;
++        for (std::uint32_t i = 0; i < b.prims.size(); ++i)
++            if (pick_[i] >= 0) waiting.push_back(i);
++        for (int round = 0; round < 4 && !waiting.empty(); ++round) {
++            again.clear();
++            for (const std::uint32_t i : waiting) {
++                Pace p = way_[i];
++                around(b, i, p);
++                std::int32_t best = -1;
++                float lowest = 1e30f;
++                for (std::uint32_t c = ranges[i].first; c < ranges[i].second; ++c) {
++                    const float cost = choices_[c].cost + 2.0f * apart(choices_[c].way, p);
++                    const std::uint32_t owner = taken_by_[choices_[c].prim];
++                    if (cost < lowest && (owner == ~0u || fit[owner] > cost)) lowest = cost, best = static_cast<std::int32_t>(c);
++                }
++                pick_[i] = best;
++                if (best < 0) continue;
++                way_[i] = choices_[best].way;
++                fit[i] = lowest;
++                std::uint32_t &owner = taken_by_[choices_[best].prim];
++                if (owner != ~0u) pick_[owner] = -1, again.push_back(owner);
++                owner = i;
++            }
++            waiting.swap(again);
++        }
++        for (const std::uint32_t i : waiting) pick_[i] = -1;
++
++        for (std::uint32_t i = 0; i < b.prims.size(); ++i) {
++            if (pick_[i] < 0) continue;
++            Pace p;
++            if (around(b, i, p)) {  // unlike everything near it: the real one was not drawn in the earlier picture
++                const float off = apart(way_[i], p);
++                if (kind_of(b, b.prims[i]) == 6 || swarm_[i]) {
++                    if (swarm_[i] && off > 32 * kPixel && length(way_[i].x, way_[i].y) > 32 * kPixel) pick_[i] = -1;
++                } else if (off > 14 * kPixel + 0.5f * length(p.x, p.y)) {
++                    pick_[i] = -1;
++                }
++            }
++        }
++        for (std::uint32_t i = 0; i < b.prims.size(); ++i) {
++            if (pick_[i] < 0) continue;
++            partner_[i] = choices_[pick_[i]].prim;
++            used_[partner_[i]] = 1;
++            loose_[i] = kind == 2;
++        }
++    }
++
++    void consider(const Geometry &a, const Geometry &b, std::uint32_t other, std::uint32_t i, float skew) {
++        float spread, size;
++        Pace w;
++        const Prim &pa = a.prims[other], &pb = b.prims[i];
++        if (!distance(a, b, pa, pb, w, spread, size)) return;
++        if (kind_of(b, pb) != 6 && spread > size + 8 * kPixel) return;  // it would not be the same shape
++        float tint = 0;
++        for (int k = 0; k < pb.count; ++k) {
++            const Vertex &va = a.vertices[pa.first + k], &vb = b.vertices[pb.first + k];
++            tint += static_cast<float>(std::abs(va.r - vb.r) + std::abs(va.g - vb.g) + std::abs(va.b - vb.b) + std::abs(va.a - vb.a));
++        }
++        choices_.push_back({static_cast<std::int32_t>(other), w, 0.4f * length(w.x, w.y) + 0.5f * spread + 4.0f * skew + 0.5f * tint / pb.count});
++    }
++
++    void choose(std::uint32_t i, const std::pair<std::uint32_t, std::uint32_t> &range, const Pace *near) {
++        float best = 1e30f;
++        for (std::uint32_t c = range.first; c < range.second; ++c) {
++            const float cost = choices_[c].cost + (near ? 2.0f * apart(choices_[c].way, *near) : 0.0f);
++            if (cost < best) best = cost, pick_[i] = static_cast<std::int32_t>(c), way_[i] = choices_[c].way;
++        }
++    }
++
++    // The middle way of the pieces of the same material drawn just before and after this one.
++    bool around(const Geometry &b, std::uint32_t i, Pace &to) const {
++        static_assert(kAround == 6);
++        Two w[12];
++        int n = 0;
++        const std::uint32_t setup = b.prims[i].setup;
++        const auto take = [&](std::uint32_t j) {
++            if (pick_[j] >= 0 || partner_[j] >= 0) w[n++] = Two{way_[j].x, way_[j].y};
++        };
++        for (std::uint32_t j = i; j-- > 0 && i - j <= kAround && b.prims[j].setup == setup;) take(j);
++        for (std::uint32_t j = i + 1; j < b.prims.size() && j - i <= kAround && b.prims[j].setup == setup; ++j) take(j);
++        if (n < 3) return false;
++        // Filled up so that the middle always is the seventh of twelve, then both coordinates sorted at once by a fixed network.
++        for (int low = 6 - n / 2; n < 12; --low) w[n++] = low > 0 ? Two{-1e30f, -1e30f} : Two{1e30f, 1e30f};
++        static constexpr std::uint8_t kNet[39][2] = {{0, 8}, {1, 7}, {2, 6}, {3, 11}, {4, 10}, {5, 9}, {0, 1}, {2, 5}, {3, 4}, {6, 9}, {7, 8}, {10, 11}, {0, 2}, {1, 6}, {5, 10}, {9, 11}, {0, 3}, {1, 2}, {4, 6}, {5, 7}, {8, 11}, {9, 10}, {1, 4}, {3, 5}, {6, 8}, {7, 10}, {1, 3}, {2, 5}, {6, 9}, {8, 10}, {2, 3}, {4, 5}, {6, 7}, {8, 9}, {4, 6}, {5, 7}, {3, 4}, {5, 6}, {7, 8}};
++        for (const auto &c : kNet) {
++            const Two p = w[c[0]], q = w[c[1]];
++            w[c[0]] = p < q ? p : q;
++            w[c[1]] = p < q ? q : p;
++        }
++        to = {w[6][0], w[6][1]};
++        return true;
++    }
++
++    // The mean way back of the vertices (1/16 pixel), how much they differ among themselves, and the size of the shape.
++    static bool distance(const Geometry &a, const Geometry &b, const Prim &pa, const Prim &pb, Pace &way, float &spread, float &size) {
++        std::int32_t ax, ay, bx, by;
++        offsets(a.setups[pa.setup].state(), ax, ay);
++        offsets(b.setups[pb.setup].state(), bx, by);
++        std::int32_t sx = 0, sy = 0, d[4] = {1 << 30, -(1 << 30), 1 << 30, -(1 << 30)}, box[4] = {1 << 30, -(1 << 30), 1 << 30, -(1 << 30)};
++        const auto grow = [](std::int32_t *range, std::int32_t v) { range[0] = std::min(range[0], v), range[1] = std::max(range[1], v); };
++        for (int k = 0; k < pb.count; ++k) {
++            const Vertex &va = a.vertices[pa.first + k], &vb = b.vertices[pb.first + k];
++            const std::int32_t x = static_cast<std::int32_t>(vb.x) - bx, y = static_cast<std::int32_t>(vb.y) - by;
++            const std::int32_t dx = static_cast<std::int32_t>(va.x) - ax - x, dy = static_cast<std::int32_t>(va.y) - ay - y;
++            if (std::abs(dx) > kFar || std::abs(dy) > kFar) return false;
++            sx += dx, sy += dy;
++            grow(d, dx), grow(d + 2, dy), grow(box, x), grow(box + 2, y);
++        }
++        way = {static_cast<float>(sx) / pb.count, static_cast<float>(sy) / pb.count};
++        spread = static_cast<float>(d[1] - d[0] + d[3] - d[2]);
++        size = static_cast<float>(box[1] - box[0] + box[3] - box[2]);
++        return true;
++    }
++
++    // Another digit of a counter or another cell of an animated texture: what lies between the two is no picture of either.
++    static bool texels_apart(const Geometry &a, const Geometry &b, const Prim &pa, const Prim &pb) {
++        const std::uint64_t attr = attributes(b.setups[pb.setup].state());
++        if (!(attr & 16u)) return false;
++        for (int k = 0; k < pb.count; ++k) {
++            const Vertex &va = a.vertices[pa.first + k], &vb = b.vertices[pb.first + k];
++            if (attr & 256u) {
++                if (std::abs(static_cast<int>(va.u) - static_cast<int>(vb.u)) > 256 || std::abs(static_cast<int>(va.v) - static_cast<int>(vb.v)) > 256) return true;
++            } else {
++                const float qa = va.q != 0.0f ? va.q : 1.0f, qb = vb.q != 0.0f ? vb.q : 1.0f;
++                if (!(std::abs(va.s / qa - vb.s / qb) <= 0.1f && std::abs(va.t / qa - vb.t / qb) <= 0.1f)) return true;
++            }
++        }
++        return false;
++    }
++
++    struct Place {  // one spot of the later picture, whatever primitives use it
++        std::uint32_t z = 0;
++        std::int32_t x = 0, y = 0;
++        // The corner of a triangle cut by the game at the edge of the view is worked out again: its depth comes out a few units off.
++        bool is(std::int32_t px, std::int32_t py, std::uint32_t pz) const { return x == px && y == py && (z > pz ? z - pz : pz - z) <= 16 + pz / 4096; }
++        float dx = 0, dy = 0;
++        double dz = 0;
++        float sx = 0, sy = 0;
++        double sz = 0;
++        std::uint16_t known = 0, torn = 0, edges = 0, gifts = 0;
++    };
++    std::vector<Place> places_;
++    std::vector<std::uint32_t> table_, spot_;  // spot_: vertex -> its place
++
++    // An edge whose two ends go back by ways that differ more than its length explains.
++    static bool tears(const Place &p, const Place &q) {
++        const float dx = p.dx - q.dx, dy = p.dy - q.dy, lx = static_cast<float>(p.x - q.x), ly = static_cast<float>(p.y - q.y);
++        const float gap = std::sqrt(dx * dx + dy * dy), length = std::sqrt(lx * lx + ly * ly);
++        return gap > length + 6 * kPixel;
++    }
++
++    // Every place of the later picture gets one way back, whatever primitive uses it: neighbours cannot come apart. A place nobody
++    // knows, or that disagrees with most of those it is joined to, takes the mean of its neighbours.
++    void spread(const Geometry &a, const Geometry &b, Match &out) {
++        std::size_t room = 1024;
++        while (room < b.vertices.size() * 2) room *= 2;
++        table_.assign(room, ~0u);
++        places_.clear();
++        spot_.assign(b.vertices.size(), ~0u);
++        for (std::size_t i = 0; i < b.prims.size(); ++i) {
++            const Prim &p = b.prims[i];
++            const bool flat = kind_of(b, p) == 6;
++            std::int32_t bx, by, ax = 0, ay = 0;
++            offsets(b.setups[p.setup].state(), bx, by);
++            const Prim *o = partner_[i] >= 0 ? &a.prims[partner_[i]] : nullptr;
++            bool other_picture = false;
++            if (o) {
++                ++out.matched;
++                offsets(a.setups[o->setup].state(), ax, ay);
++                other_picture = loose_[i] && (flat || texels_apart(a, b, *o, p));
++            } else {
++                out.moved = true;
++            }
++            for (int k = 0; k < p.count; ++k) {
++                const Vertex &vb = b.vertices[p.first + k];
++                const std::int32_t x = static_cast<std::int32_t>(vb.x) - bx, y = static_cast<std::int32_t>(vb.y) - by;
++                Match::Back &r = out.back[p.first + k];
++                if (o) {
++                    const Vertex &va = a.vertices[o->first + k];
++                    r.dx = static_cast<std::int32_t>(va.x) - ax - x;
++                    r.dy = static_cast<std::int32_t>(va.y) - ay - y;
++                    r.dz = static_cast<double>(va.z) - static_cast<double>(vb.z);
++                    r.from = other_picture ? -1 : static_cast<std::int32_t>(o->first) + k;
++                    if (r.dx || r.dy || std::memcmp(&va.r, &vb.r, 4) != 0 || va.u != vb.u || va.v != vb.v || va.s != vb.s || va.t != vb.t) out.moved = true;
++                }
++                if (flat || p.count != 3) continue;
++                const std::uint64_t key = mix((static_cast<std::uint64_t>(static_cast<std::uint32_t>(x)) << 32) | static_cast<std::uint32_t>(y), 0);
++                std::size_t at = key & (room - 1);
++                while (table_[at] != ~0u && !places_[table_[at]].is(x, y, vb.z)) at = (at + 1) & (room - 1);
++                if (table_[at] == ~0u) {
++                    table_[at] = static_cast<std::uint32_t>(places_.size());
++                    places_.push_back({});
++                    places_.back().z = vb.z, places_.back().x = x, places_.back().y = y;
++                }
++                Place &q = places_[table_[at]];
++                spot_[p.first + k] = table_[at];
++                if (!o) continue;
++                if (!q.known) q.dx = static_cast<float>(r.dx), q.dy = static_cast<float>(r.dy), q.dz = r.dz, q.known = 1;
++                else if (std::abs(q.dx - r.dx) + std::abs(q.dy - r.dy) <= 2 * kPixel) q.known = static_cast<std::uint16_t>(std::min(q.known + 1, 60000));
++                else if (q.known == 1) q.dx = static_cast<float>(r.dx), q.dy = static_cast<float>(r.dy), q.dz = r.dz;  // one against one: the later
++                else --q.known;  // the majority keeps the place
++            }
++        }
++        const auto edges = [&](const auto &each) {
++            for (const Prim &p : b.prims) {
++                if (p.count != 3 || spot_[p.first] == ~0u) continue;
++                for (int k = 0; k < 3; ++k) each(places_[spot_[p.first + k]], places_[spot_[p.first + (k + 1) % 3]]);
++            }
++        };
++        for (int round = 0; round < 6; ++round) {
++            for (Place &q : places_) q.torn = q.edges = q.gifts = 0, q.sx = q.sy = 0, q.sz = 0;
++            bool lost = false;
++            edges([&](Place &p, Place &q) {
++                if (!p.known || !q.known) return;
++                const bool t = tears(p, q);
++                ++p.edges, ++q.edges, p.torn += t, q.torn += t;
++            });
++            for (Place &q : places_) {
++                if (q.known && q.torn * 2 > q.edges) q.known = 0;
++                lost = lost || !q.known;
++            }
++            if (!lost) break;
++            edges([&](Place &p, Place &q) {
++                const auto give = [](const Place &from, Place &to) {
++                    if (from.known && !to.known) to.sx += from.dx, to.sy += from.dy, to.sz += from.dz, ++to.gifts;
++                };
++                give(p, q);
++                give(q, p);
++            });
++            for (Place &q : places_)
++                if (!q.known && q.gifts) q.dx = q.sx / q.gifts, q.dy = q.sy / q.gifts, q.dz = q.sz / q.gifts, q.known = 1;
++        }
++
++        std::int64_t last = -1;
++        for (std::size_t i = 0; i < b.prims.size(); ++i) {
++            const Prim &p = b.prims[i];
++            if (p.count != 3 || spot_[p.first] == ~0u) continue;  // a flat piece that is new stays where it is
++            const Place *q[3] = {&places_[spot_[p.first]], &places_[spot_[p.first + 1]], &places_[spot_[p.first + 2]]};
++            const bool all = q[0]->known && q[1]->known && q[2]->known;
++            Match::Back *r = &out.back[p.first];
++            const auto put = [&](int k, float dx, float dy, double dz) { r[k].dx = static_cast<std::int32_t>(std::lround(dx)), r[k].dy = static_cast<std::int32_t>(std::lround(dy)), r[k].dz = dz; };
++            if (all && !tears(*q[0], *q[1]) && !tears(*q[1], *q[2]) && !tears(*q[2], *q[0])) {
++                for (int k = 0; k < 3; ++k) put(k, q[k]->dx, q[k]->dy, q[k]->dz);
++                last = static_cast<std::int64_t>(i);
++                continue;
++            }
++            // Still torn, or joined to nothing known: it moves as one piece, the way of the one before it.
++            if (last >= 0 && static_cast<std::int64_t>(i) - last <= 16 && b.prims[last].setup == p.setup) {
++                const Match::Back w = out.back[b.prims[last].first];
++                for (int k = 0; k < 3; ++k) r[k].dx = w.dx, r[k].dy = w.dy, r[k].dz = w.dz;
++            } else {
++                for (int k = 0; k < 3; ++k) put(k, 0, 0, 0);
++            }
++        }
++    }
++};
++
++// The vertex `alpha` of the way from the earlier picture (0) to the later one (1, its own vertex untouched).
++inline Vertex blend(const Vertex &b, const Match::Back &back, const Vertex *a, float alpha) {
++    if (alpha >= 1.0f) return b;
++    const float rest = 1.0f - alpha;
++    Vertex v = b;
++    const auto move = [&](std::uint32_t from, double by, double top) {
++        return static_cast<std::uint32_t>(std::clamp(std::floor(static_cast<double>(from) + by * rest + 0.5), 0.0, top));
++    };
++    if (back.dx) v.x = move(b.x, back.dx, 65535.0);
++    if (back.dy) v.y = move(b.y, back.dy, 65535.0);
++    if (back.dz != 0) v.z = move(b.z, back.dz, 4294967295.0);
++    if (!a) return v;
++    const auto mixf = [&](float to, float from) { return to + (from - to) * rest; };
++    const auto mixb = [&](std::uint8_t to, std::uint8_t from) { return static_cast<std::uint8_t>(to + static_cast<int>(std::lround((from - to) * rest))); };
++    v.q = mixf(b.q, a->q);
++    v.s = mixf(b.s, a->s);
++    v.t = mixf(b.t, a->t);
++    v.u = static_cast<std::uint32_t>(std::lround(mixf(static_cast<float>(b.u), static_cast<float>(a->u))));
++    v.v = static_cast<std::uint32_t>(std::lround(mixf(static_cast<float>(b.v), static_cast<float>(a->v))));
++    v.r = mixb(b.r, a->r);
++    v.g = mixb(b.g, a->g);
++    v.b = mixb(b.b, a->b);
++    v.a = mixb(b.a, a->a);
++    v.f = mixb(b.f, a->f);
++    return v;
++}
++
++}  // namespace ps2::gs::motion
+diff -ruN a/runtime/src/gs/gs.cpp b/runtime/src/gs/gs.cpp
+--- a/runtime/src/gs/gs.cpp	2026-12-11 03:17:33.671444700 -0300
++++ b/runtime/src/gs/gs.cpp	2026-12-11 03:17:33.641737900 -0300
+@@ -7,6 +7,7 @@
+ #include "../kernel.hpp"
+ #ifdef PS2_GPU
+ #include "gpu/gpu.hpp"
++#include "gpu/motion.hpp"
+ #endif
+ 
+ #include "ps2/hitch.hpp"
+@@ -349,7 +350,10 @@
+ 
+ void feed_image(const std::uint8_t *data, std::size_t bytes) {
+ #ifdef PS2_GPU
+-    if (gpu_on() && (g_state.trxdir & 3u) == 0) gpu::image_data(data, bytes);
++    if (gpu_on() && (g_state.trxdir & 3u) == 0) {
++        if (motion::g_recording) motion::note_image_data(data, bytes);
++        gpu::image_data(data, bytes);
++    }
+ #endif
+     if (!cpu_raster()) return;
+     if (!g_transfer.active || (g_state.trxdir & 3u) != 0) return;
+@@ -420,7 +424,10 @@
+     const std::uint32_t csm = static_cast<std::uint32_t>(tex0 >> 55) & 1u;
+     const std::uint32_t csa = static_cast<std::uint32_t>(tex0 >> 56) & 0x1Fu;
+ #ifdef PS2_GPU
+-    if (gpu_on()) gpu::load_clut(tex0, g_state.texclut);
++    if (gpu_on()) {
++        if (motion::g_recording) motion::note_clut(tex0, g_state.texclut);
++        gpu::load_clut(tex0, g_state.texclut);
++    }
+ #endif
+     if (!cpu_raster()) return;
+     const bool eight = psm == PSMT8 || psm == PSMT8H;
+@@ -581,6 +588,7 @@
+     settle_parked(0);
+     g_seen_ranges.clear();
+     g_transfer_stale = false;
++    motion::reset();
+ #endif
+     init();
+     std::memset(&g_state, 0, sizeof g_state);
+@@ -813,7 +821,10 @@
+         if (!trace::any() || trace::draw(s, needed)) {
+             if (cpu_raster()) raster::draw(s, s.queue, needed);
+ #ifdef PS2_GPU
+-            if (gpu_on()) gpu::draw(s, s.queue, needed);
++            if (gpu_on()) {
++                if (motion::g_recording) [[unlikely]] motion::note_draw(s, needed);
++                gpu::draw(s, s.queue, needed);
++            }
+ #endif
+         }
+         ++g_primitives;
+@@ -921,7 +932,10 @@
+     case 0x3D: s.fogcol = value; break;
+     case 0x3F:
+ #ifdef PS2_GPU
+-        if (gpu_on()) gpu::texflush();
++        if (gpu_on()) {
++            if (motion::g_recording) motion::note_texflush();
++            gpu::texflush();
++        }
+ #endif
+         break;
+     case 0x40: case 0x41: s.ctx[reg - 0x40].scissor = value; break;
+@@ -948,6 +962,8 @@
+         g_carried = 0;
+ #ifdef PS2_GPU
+         if (gpu_on()) {
++            if (motion::g_recording && (value & 3u) == 0) motion::note_image_begin(s);
++            if (motion::g_recording && (value & 3u) == 2) motion::note_copy(s);
+             if ((value & 3u) == 0) gpu::image_begin(s);
+             else if ((value & 3u) == 2) gpu::local_copy(s);
+             else if ((value & 3u) == 1 && !cpu_raster()) download_source(s);
+@@ -1406,6 +1422,7 @@
+                       g_transfer.x == 0 && g_transfer.y == 0 && s.out == qwords * 16;
+     if (same && gpu_on() && !cpu_raster() && gpu::trip_supported()) {
+         g_transfer_stale = false;  // the download started by download_source is not needed
++        motion::note_unsupported();
+         gpu::trip_save(p.slot % kSlots, s.first, s.bytes);
+         s.saved = true;
+         g_transfer.active = false;
+@@ -1737,6 +1754,7 @@
+     const bool same = g_transfer.active && (g_state.trxdir & 3u) == 0 && g_transfer.x == 0 && g_transfer.y == 0 && ((buf >> 32) & 0x3FFFu) == (s.buf & 0x3FFFu) && ((buf >> 48) & 0x3Fu) == ((s.buf >> 16) & 0x3Fu) &&
+                       ((buf >> 56) & 0x3Fu) == ((s.buf >> 24) & 0x3Fu) && ((pos >> 32) & 0x7FFu) == (s.pos & 0x7FFu) && ((pos >> 48) & 0x7FFu) == ((s.pos >> 16) & 0x7FFu) &&
+                       (reg & 0xFFFu) == (s.reg & 0xFFFu) && ((reg >> 32) & 0xFFFu) == ((s.reg >> 32) & 0xFFFu);
++    motion::note_unsupported();
+     if (!same || !gpu::trip_restore(ticket.slot % trip::kSlots, s.first, s.bytes)) return false;
+     g_transfer.active = false;
+     trip::g_counts.restored.fetch_add(1);
+@@ -2468,6 +2486,9 @@
+ 
+ std::atomic<std::uint32_t> g_presented{0};
+ std::uint32_t g_posted_presents = 0;
++std::atomic<std::uint32_t> g_posted_count{0};  // the same number, for the drawing thread
++
++std::uint32_t presents_waiting() { return g_posted_count.load(std::memory_order_relaxed) - g_presented.load(std::memory_order_relaxed); }
+ 
+ void flush_and_wait() {
+ #ifdef PS2_GPU
+@@ -2499,6 +2520,7 @@
+     const DisplayRegs regs = display_regs();
+     queue::post(queue::kPresent, static_cast<std::uint32_t>(frame_count()), 0, &regs, sizeof regs);
+     ++g_posted_presents;
++    g_posted_count.store(g_posted_presents, std::memory_order_relaxed);
+     queue::stats_vblank(static_cast<std::uint32_t>(frame_count()), g_posted_presents - g_presented.load(), kernel::pace_pictures(),
+                         kernel::pace_refreshes());   // PS2_WAIT_STATS only
+     for (std::uint32_t done = g_presented.load(); g_posted_presents - done > kPicturesAhead; done = g_presented.load()) queue::wait(g_presented, done, queue::Wait::Present);
+@@ -2745,6 +2767,7 @@
+ #ifdef PS2_GPU
+         g_seen_ranges.clear();
+         g_transfer_stale = false;
++        motion::reset();
+ #endif
+     }
+     s.pod(g_state);
+diff -ruN a/runtime/src/gs/gs.hpp b/runtime/src/gs/gs.hpp
+--- a/runtime/src/gs/gs.hpp	2026-12-11 03:17:33.915757800 -0300
++++ b/runtime/src/gs/gs.hpp	2026-12-11 03:17:33.887015700 -0300
+@@ -131,6 +131,7 @@
+ void start_thread();
+ void flush_and_wait();
+ void post_present();
++std::uint32_t presents_waiting();  // pictures of the game posted and not shown yet
+ std::uint32_t present_frame();  // the emulation frame the picture that is being presented belongs to (drawing thread)
+ Rendered render_pending(const std::function<void(const DisplayRegs &)> &on_present, double budget_ms);
+ double gpu_busy_ms();
+diff -ruN a/runtime/src/system.cpp b/runtime/src/system.cpp
+--- a/runtime/src/system.cpp	2026-12-11 03:17:38.037960400 -0300
++++ b/runtime/src/system.cpp	2026-12-11 03:17:38.008530500 -0300
+@@ -6,6 +6,10 @@
+ #include "gs/queue.hpp"
+ #include "hw.hpp"
+ #include "gs/gpu/hwdraw.hpp"
++#ifdef PS2_GPU
++#include "gs/gpu/gpu.hpp"
++#include "gs/gpu/motion.hpp"
++#endif
+ #include "interp.hpp"
+ #include "iop/iop.hpp"
+ #include "iop/sif.hpp"
+@@ -1093,6 +1097,22 @@
+     }
+ }
+ void post_present() { gs::post_present(); }
++#ifdef PS2_GPU
++void set_motion(bool on) { gs::motion::set_on(on); }
++void set_motion_rate(double hz) { gs::motion::set_rate(hz); }
++double motion_tick() { return gs::motion::tick(); }
++void set_tear_free(bool on) { gs::gpu::set_pace(on ? gs::gpu::Pace::tear_free : gs::gpu::Pace::immediate); }
++MotionStats motion_stats() {
++    const gs::motion::Stats s = gs::motion::stats();
++    return {s.pictures, s.pairs, s.still, s.cuts, s.late, s.unsupported, s.replays, s.skipped, s.match_ms, s.replay_ms, s.rate};
++}
++#else
++void set_motion(bool) {}
++void set_motion_rate(double) {}
++double motion_tick() { return 0.02; }
++void set_tear_free(bool) {}
++MotionStats motion_stats() { return {}; }
++#endif
+ std::uint64_t pictures_shown() { return gs::pictures_shown(); }
+ std::uint32_t picture_frame() { return gs::present_frame(); }
+ 
+@@ -1111,6 +1131,9 @@
+         quick::on_present(regs);  // the picture for an F9 report is taken here, on the thread that may read the GPU
+         if (before_present) before_present();
+         if (surface) {
++#ifdef PS2_GPU
++            if (!gs::motion::on_present(regs, gs::present_frame()))
++#endif
+             gs::present(regs);
+             if (!copy) return;
+         }
+diff -ruN a/tests/motion_match.cpp b/tests/motion_match.cpp
+--- a/tests/motion_match.cpp	1969-12-31 21:00:00.000000000 -0300
++++ b/tests/motion_match.cpp	2026-12-11 03:17:49.539563300 -0300
+@@ -0,0 +1,239 @@
++// No game data: the pairing and the blending of the Saint Seiya port's extra pictures (runtime/src/gs/gpu/motion_match.hpp).
++// With pairs of files written by PS2_MOTION_DUMP (m00000_a.geo m00000_b.geo ...) it says instead how many triangles come out torn:
++// longer halfway than in the later picture by more than the move explains, or coming loose from their neighbours.
++// Build: ninja ps2motionmatchtest, run build/.../ps2motionmatchtest (prints "motion match: 0 failed").
++#include "gs/gpu/motion_match.hpp"
++
++#include <chrono>
++#include <cstdio>
++#include <cstdlib>
++#include <string>
++#include <unordered_map>
++
++namespace {
++using namespace ps2::gs;
++using namespace ps2::gs::motion;
++
++int failed = 0;
++void check(bool ok, const char *message, double got = 0) {
++    if (ok) return;
++    ++failed;
++    std::fprintf(stderr, "FAIL: %s (got %g)\n", message, got);
++}
++
++constexpr std::uint64_t kFrame[2] = {0x80, 0x100};
++Displays displays() {
++    Displays d;
++    d.fbp[0] = 0x80, d.fbp[1] = 0x100;
++    return d;
++}
++
++// A picture: material(), then pieces. Places in pixels, texture coordinates in texels (UV).
++struct Maker {
++    Geometry g;
++    void material(int buffer, std::uint32_t texture, std::uint32_t prim, std::uint32_t tint = 0) {
++        alignas(State) static std::uint8_t room[sizeof(State)];
++        std::memset(room, 0, sizeof room);
++        State &s = *reinterpret_cast<State *>(room);
++        s.prmodecont = 1;
++        s.prim = prim | (texture ? 16u | 256u : 0u);
++        s.ctx[0].frame = kFrame[buffer];
++        s.ctx[0].tex0 = texture;
++        s.ctx[0].alpha = tint;
++        s.ctx[0].xyoffset = 0;
++        Setup w;
++        std::memcpy(w.bytes, room, kSetupBytes);
++        g.setups.push_back(w);
++    }
++    void corner(double x, double y, unsigned u, unsigned v, std::uint8_t light = 128) {
++        Vertex a{};
++        a.x = static_cast<std::uint32_t>(x * 16), a.y = static_cast<std::uint32_t>(y * 16), a.z = 1000;
++        a.q = 1, a.u = u * 16, a.v = v * 16;
++        a.r = a.g = a.b = light, a.a = 128;
++        g.vertices.push_back(a);
++    }
++    void done(int count) {
++        g.prims.push_back({static_cast<std::uint32_t>(g.setups.size() - 1), static_cast<std::uint32_t>(g.vertices.size() - count), static_cast<std::uint8_t>(count)});
++    }
++    // A strip of 2 n triangles, 10 pixels a step, its texture coordinates its own: a limb. `skip` leaves one triangle out (culled).
++    void limb(double x, double y, int n, int skip = -1) {
++        for (int i = 0; i < 2 * n; ++i) {
++            if (i == skip) continue;
++            for (int k = 0; k < 3; ++k) corner(x + 10 * ((i + k) & 1), y + 5 * (i + k), 8 * ((i + k) & 1), 4 * (i + k));
++            done(3);
++        }
++    }
++    void sprite(double x, double y, double w, double h, unsigned u, std::uint8_t light = 128) {
++        corner(x, y, u, 0, light);
++        corner(x + w, y + h, u + 16, 16, light);
++        done(2);
++    }
++};
++
++Match match(const Maker &a, const Maker &b) {
++    static Matcher m;
++    Match out;
++    m.run(a.g, b.g, displays(), out);
++    return out;
++}
++double at_x(const Maker &a, const Maker &b, const Match &m, std::size_t vertex, float alpha) {
++    const auto &back = m.back[vertex];
++    return blend(b.g.vertices[vertex], back, back.from >= 0 ? &a.g.vertices[back.from] : nullptr, alpha).x / 16.0;
++}
++
++void moves_halfway() {
++    Maker a, b;
++    a.material(0, 7, 3), b.material(1, 7, 3);
++    a.limb(100, 100, 6), b.limb(120, 100, 6);
++    const Match m = match(a, b);
++    check(m.matched == 12 && m.moved, "a limb that moves is found whole", m.matched);
++    for (std::size_t i = 0; i < b.g.vertices.size(); ++i) {
++        const double to = b.g.vertices[i].x / 16.0;
++        check(std::abs(at_x(a, b, m, i, 0.5f) - (to - 10)) < 0.1, "halfway it is halfway", at_x(a, b, m, i, 0.5f) - to);
++        check(at_x(a, b, m, i, 1.0f) == to, "at the end it is the game's own picture");
++    }
++}
++void still_is_still() {
++    Maker a, b;
++    a.material(0, 7, 3), b.material(1, 7, 3);
++    a.limb(100, 100, 6), b.limb(100, 100, 6);
++    check(!match(a, b).moved, "two equal pictures in the two buffers are still");
++}
++// The two legs use the same texture. One triangle of the right leg is culled in the first picture: it must not come from the left leg.
++void mirrored_legs() {
++    Maker a, b;
++    a.material(0, 7, 3), b.material(1, 7, 3);
++    a.limb(100, 100, 8), a.limb(160, 100, 8, 7);
++    b.limb(104, 100, 8), b.limb(164, 100, 8);
++    const Match m = match(a, b);
++    for (std::size_t i = 0; i < b.g.vertices.size(); ++i) {
++        const double off = at_x(a, b, m, i, 0.0f) - b.g.vertices[i].x / 16.0;
++        check(std::abs(off + 4) < 0.1, "a leg does not borrow from the other", off);
++    }
++}
++// The same when the first leg of the first picture misses pieces at its start: everything after it moves one place in the list.
++void shifted_order() {
++    Maker a, b;
++    a.material(0, 7, 3), b.material(1, 7, 3);
++    a.limb(100, 100, 8, 0), a.limb(220, 100, 8), b.limb(103, 100, 8), b.limb(223, 100, 8, 1);
++    const Match m = match(a, b);
++    for (std::size_t i = 0; i < b.g.vertices.size(); ++i) {
++        const double off = at_x(a, b, m, i, 0.0f) - b.g.vertices[i].x / 16.0;
++        check(std::abs(off + 3) < 0.1, "a missing piece does not shift the rest", off);
++    }
++}
++// Flames of two torches: one spark of the second picture is new, and stays with its own torch.
++void sparks() {
++    Maker a, b;
++    a.material(0, 9, 6), b.material(1, 9, 6);
++    for (int i = 0; i < 4; ++i) a.sprite(100, 100 + 4 * i, 8, 8, 0);
++    for (int i = 0; i < 5; ++i) b.sprite(100, 99 + 4 * i, 8, 8, 0);
++    for (int i = 0; i < 4; ++i) a.sprite(200, 100 + 4 * i, 8, 8, 0), b.sprite(200, 99 + 4 * i, 8, 8, 0);
++    const Match m = match(a, b);
++    for (std::size_t i = 0; i < b.g.vertices.size(); ++i) check(std::abs(at_x(a, b, m, i, 0.0f) - b.g.vertices[i].x / 16.0) < 1, "a spark stays with its torch", i);
++}
++// A fade starts: the second picture has one full-screen rectangle more than the first. It has no partner and keeps its own colour.
++void new_veil() {
++    Maker a, b;
++    a.material(0, 0, 6), b.material(1, 0, 6);
++    a.sprite(0, 0, 512, 448, 0, 120), b.sprite(0, 0, 512, 448, 0, 120), b.sprite(0, 0, 512, 448, 0, 0);
++    const Match m = match(a, b);
++    check(m.back[2].from < 0, "a new veil has no partner", m.back[2].from);
++    check(m.back[0].from == 0, "the old rectangle keeps its own", m.back[0].from);
++}
++// The floor near the camera: the game cuts a triangle at the edge of the view, differently in each picture, and the shared corner comes
++// out a few units of depth off. The cut one has no partner and goes along with its neighbour.
++void cut_floor() {
++    Maker a, b;
++    a.material(0, 7, 3), b.material(1, 7, 3);
++    a.corner(100, 100, 0, 0), a.corner(200, 100, 64, 0), a.corner(200, 200, 64, 64), a.done(3);
++    b.corner(108, 100, 0, 0), b.corner(208, 100, 64, 0), b.corner(208, 200, 64, 64), b.done(3);
++    b.corner(108, 100, 0, 0), b.corner(208, 200, 64, 64), b.corner(108, 230, 3, 91), b.done(3);
++    for (int i = 0; i < 6; ++i) b.g.vertices[i].z = 400000;
++    b.g.vertices[3].z += 3, b.g.vertices[4].z -= 2;
++    const Match m = match(a, b);
++    for (std::size_t i = 3; i < 6; ++i) check(m.back[i].dx == -8 * 16, "a cut triangle goes with its neighbour", m.back[i].dx / 16.0);
++}
++// A digit changes: same place, another piece of the font. It is the new digit at once, not a slide across the font.
++void digits() {
++    Maker a, b;
++    a.material(0, 5, 6), b.material(1, 5, 6);
++    a.sprite(50, 50, 16, 16, 0), b.sprite(50, 50, 16, 16, 64);
++    const Match m = match(a, b);
++    const auto &back = m.back[0];
++    const Vertex v = blend(b.g.vertices[0], back, back.from >= 0 ? &a.g.vertices[back.from] : nullptr, 0.5f);
++    check(v.u == 64 * 16, "a digit changes at once", v.u / 16.0);
++}
++
++bool load(const std::string &path, Geometry &g, Displays &d) {
++    std::FILE *f = std::fopen(path.c_str(), "rb");
++    if (!f) return false;
++    std::uint64_t n[3];
++    bool ok = std::fread(n, sizeof n, 1, f) == 1;
++    if (ok) {
++        g.setups.resize(n[0]), g.prims.resize(n[1]), g.vertices.resize(n[2]);
++        ok = std::fread(g.setups.data(), sizeof(Setup), n[0], f) == n[0] && std::fread(g.prims.data(), sizeof(Prim), n[1], f) == n[1] &&
++             std::fread(g.vertices.data(), sizeof(Vertex), n[2], f) == n[2] && std::fread(d.fbp, sizeof d.fbp, 1, f) == 1;
++    }
++    std::fclose(f);
++    return ok;
++}
++
++void recorded(int count, char **names) {
++    unsigned long long torn = 0, triangles = 0, matched = 0, all = 0, pictures = 0, spoiled = 0, cracked = 0;
++    double ms = 0;
++    Matcher matcher;
++    for (int i = 0; i + 1 < count; i += 2) {
++        Geometry a, b;
++        Displays d;
++        if (!load(names[i], a, d) || !load(names[i + 1], b, d)) continue;
++        Match m;
++        const auto from = std::chrono::steady_clock::now();
++        matcher.run(a, b, d, m);
++        const double took = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - from).count();
++        ms += took;
++        unsigned here = 0, cracks = 0;
++        std::unordered_map<std::uint64_t, std::uint32_t> spots;
++        for (std::size_t n = 0; n < b.prims.size(); ++n) {
++            const Prim &p = b.prims[n];
++            if (p.count != 3) continue;
++            ++triangles;
++            bool bad = false;
++            for (int k = 0; k < 3; ++k) {
++                const std::size_t v = p.first + k, w = p.first + (k + 1) % 3;
++                const double apart = std::hypot(m.back[v].dx - m.back[w].dx, m.back[v].dy - m.back[w].dy) / 16.0;
++                const double size = std::hypot(double(b.vertices[v].x) - b.vertices[w].x, double(b.vertices[v].y) - b.vertices[w].y) / 16.0;
++                bad = bad || apart > size + 8.0;
++            }
++            here += bad;
++            bool crack = false;
++            for (int k = 0; k < 3; ++k) {
++                const std::uint32_t v = p.first + k;
++                const std::uint32_t w = spots.try_emplace(mix((std::uint64_t(b.vertices[v].x) << 32) | b.vertices[v].y, b.vertices[v].z), v).first->second;
++                crack = crack || std::hypot(m.back[v].dx - m.back[w].dx, m.back[v].dy - m.back[w].dy) > 16;
++            }
++            cracks += crack;
++        }
++        torn += here, matched += m.matched, all += m.total, ++pictures, spoiled += here != 0 || cracks != 0, cracked += cracks;
++        if (here > 3 || cracks > 12 || std::getenv("VERBOSE")) std::printf("%s: %u torn and %u cracked of %zu, matched %.3f, %.1f ms\n", names[i], here, cracks, b.prims.size(), m.share(), took);
++    }
++    std::printf("%llu pictures, %llu with torn triangles, %llu torn and %llu cracked of %llu, matched %.4f, %.2f ms each\n", pictures, spoiled, torn, cracked, triangles, all ? double(matched) / all : 0.0, pictures ? ms / pictures : 0.0);
++}
++}  // namespace
++
++int main(int argc, char **argv) {
++    if (argc > 2) {
++        recorded(argc - 1, argv + 1);
++        return 0;
++    }
++    moves_halfway();
++    still_is_still();
++    mirrored_legs();
++    shifted_order();
++    sparks();
++    new_veil();
++    digits();
++    cut_floor();
++    std::printf("motion match: %d failed\n", failed);
++    return failed != 0;
++}

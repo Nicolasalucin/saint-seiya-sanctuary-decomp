@@ -1,0 +1,343 @@
+#include "platform.hpp"
+
+#include <SDL3/SDL.h>
+
+#include <algorithm>
+#include <cmath>
+#include <mutex>
+#include <set>
+#include <stdexcept>
+#include <utility>
+#include <vector>
+#include <iterator>
+
+namespace platform {
+
+namespace {
+
+enum Bit { kSelect, kL3, kR3, kStart, kUp, kRight, kDown, kLeft, kL2, kR2, kL1, kR1, kTriangle, kCircle, kCross, kSquare };
+constexpr std::uint16_t bit(Bit b) { return static_cast<std::uint16_t>(1u << b); }
+
+// SDL nombra los cuatro botones por su lugar (sur, este, oeste, norte): el mapa sirve para cualquier marca de mando.
+constexpr std::pair<SDL_GamepadButton, Bit> kPadButtons[] = {
+    {SDL_GAMEPAD_BUTTON_SOUTH, kCross},       {SDL_GAMEPAD_BUTTON_EAST, kCircle},    {SDL_GAMEPAD_BUTTON_WEST, kSquare},
+    {SDL_GAMEPAD_BUTTON_NORTH, kTriangle},    {SDL_GAMEPAD_BUTTON_BACK, kSelect},    {SDL_GAMEPAD_BUTTON_START, kStart},
+    {SDL_GAMEPAD_BUTTON_LEFT_STICK, kL3},     {SDL_GAMEPAD_BUTTON_RIGHT_STICK, kR3}, {SDL_GAMEPAD_BUTTON_LEFT_SHOULDER, kL1},
+    {SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER, kR1}, {SDL_GAMEPAD_BUTTON_DPAD_UP, kUp},     {SDL_GAMEPAD_BUTTON_DPAD_DOWN, kDown},
+    {SDL_GAMEPAD_BUTTON_DPAD_LEFT, kLeft},    {SDL_GAMEPAD_BUTTON_DPAD_RIGHT, kRight}};
+
+// Por lugar en el teclado, no por letra. Flechas: cruceta; WASD: palanca izquierda.
+constexpr std::pair<SDL_Scancode, Bit> kKeys[] = {
+    {SDL_SCANCODE_UP, kUp},    {SDL_SCANCODE_DOWN, kDown}, {SDL_SCANCODE_LEFT, kLeft},  {SDL_SCANCODE_RIGHT, kRight},
+    {SDL_SCANCODE_K, kCross},  {SDL_SCANCODE_L, kCircle},  {SDL_SCANCODE_J, kSquare},   {SDL_SCANCODE_I, kTriangle},
+    {SDL_SCANCODE_Q, kL1},     {SDL_SCANCODE_E, kR1},      {SDL_SCANCODE_1, kL2},       {SDL_SCANCODE_3, kR2},
+    {SDL_SCANCODE_Z, kL3},     {SDL_SCANCODE_C, kR3},      {SDL_SCANCODE_RETURN, kStart}, {SDL_SCANCODE_BACKSPACE, kSelect}};
+
+constexpr Bit kButtonBits[] = {kUp, kDown, kLeft, kRight, kCross, kCircle, kSquare, kTriangle, kL1, kR1, kL2, kR2, kL3, kR3, kStart, kSelect};
+static_assert(std::size(kButtonBits) == std::size(kKeyButtons));
+
+// Las teclas de fábrica con los cambios del jugador: la tecla nueva deja de hacer lo que hacía y el botón deja sus teclas viejas.
+std::vector<std::pair<SDL_Scancode, Bit>> key_table(const std::map<std::string, std::string> &changes) {
+    std::vector<std::pair<SDL_Scancode, Bit>> table(std::begin(kKeys), std::end(kKeys));
+    for (const auto &[button, name] : changes) {
+        const int at = key_button(button);
+        const SDL_Scancode key = SDL_GetScancodeFromName(name.c_str());
+        if (at < 0 || key == SDL_SCANCODE_UNKNOWN) continue;
+        const Bit b = kButtonBits[at];
+        std::erase_if(table, [&](const auto &e) { return e.second == b || e.first == key; });
+        table.emplace_back(key, b);
+    }
+    return table;
+}
+
+[[noreturn]] void fail(const std::string &what) { throw std::runtime_error(what + ": " + SDL_GetError()); }
+
+}
+
+std::optional<Backend> parse_backend(const std::string &text) {
+    if (text == "auto") return Backend::automatic;
+    if (text == "opengl") return Backend::opengl;
+    return std::nullopt;
+}
+
+int key_button(const std::string &name) {
+    for (std::size_t i = 0; i < std::size(kKeyButtons); ++i)
+        if (name == kKeyButtons[i]) return static_cast<int>(i);
+    return -1;
+}
+
+bool known_key(const std::string &key_name) { return !key_name.empty() && SDL_GetScancodeFromName(key_name.c_str()) != SDL_SCANCODE_UNKNOWN; }
+
+std::uint8_t axis_byte(int value) {
+    constexpr int kDead = 3500;  // de 32767
+    if (std::abs(value) <= kDead) return 0x80;
+    const double v = (std::abs(value) - kDead) / double(32767 - kDead) * (value < 0 ? -1 : 1);
+    return static_cast<std::uint8_t>(std::clamp(static_cast<int>(std::lround(128 + v * 127.5)), 0, 255));
+}
+
+struct Window::Impl {
+    SDL_Window *window = nullptr;
+    SDL_Gamepad *pads[2] = {};
+    Pad state[2];
+    double rumbled[2][2] = {};
+    std::uint64_t rumble_at[2] = {};
+    std::set<SDL_Scancode> pressed;
+    bool resized = false, typing = false, keyboard_p2 = false;
+    std::vector<std::pair<SDL_Scancode, Bit>> keys{std::begin(kKeys), std::end(kKeys)};
+    std::string typed;
+    SDL_MetalView metal = nullptr;
+
+    void open(SDL_JoystickID id) {
+        for (SDL_Gamepad *slot : pads)
+            if (slot && SDL_GetGamepadID(slot) == id) return;
+        for (SDL_Gamepad *&slot : pads) {
+            if (slot) continue;
+            if ((slot = SDL_OpenGamepad(id))) SDL_Log("[pad] %d: %s", static_cast<int>(&slot - pads) + 1, SDL_GetGamepadName(slot));
+            return;
+        }
+    }
+    void close(SDL_JoystickID id) {
+        for (SDL_Gamepad *&slot : pads)
+            if (slot && SDL_GetGamepadID(slot) == id) {
+                SDL_CloseGamepad(slot);
+                slot = nullptr;
+            }
+    }
+    void read() {
+        const int keyboard = keyboard_p2 && pads[0] ? 1 : 0;  // --teclado-2p: con un mando, el teclado pasa al jugador 2
+        for (int port = 0; port < 2; ++port) {
+            Pad p;
+            p.connected = port == 0 || keyboard_p2;  // el primero siempre está: es también el teclado
+            if (SDL_Gamepad *g = pads[port]) {
+                p.connected = true;
+                for (const auto &[from, to] : kPadButtons)
+                    if (SDL_GetGamepadButton(g, from)) p.buttons |= bit(to);
+                p.axes = {axis_byte(SDL_GetGamepadAxis(g, SDL_GAMEPAD_AXIS_RIGHTX)), axis_byte(SDL_GetGamepadAxis(g, SDL_GAMEPAD_AXIS_RIGHTY)),
+                          axis_byte(SDL_GetGamepadAxis(g, SDL_GAMEPAD_AXIS_LEFTX)), axis_byte(SDL_GetGamepadAxis(g, SDL_GAMEPAD_AXIS_LEFTY))};
+                p.l2 = static_cast<std::uint8_t>(SDL_GetGamepadAxis(g, SDL_GAMEPAD_AXIS_LEFT_TRIGGER) >> 7);
+                p.r2 = static_cast<std::uint8_t>(SDL_GetGamepadAxis(g, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) >> 7);
+                if (p.l2 > 30) p.buttons |= bit(kL2);
+                if (p.r2 > 30) p.buttons |= bit(kR2);
+            }
+            if (port == 0 && typing) {  // las letras son texto
+                const bool *keys = SDL_GetKeyboardState(nullptr);
+                constexpr std::pair<SDL_Scancode, Bit> kTyping[] = {{SDL_SCANCODE_UP, kUp},        {SDL_SCANCODE_DOWN, kDown},     {SDL_SCANCODE_LEFT, kLeft},
+                                                                    {SDL_SCANCODE_RIGHT, kRight},  {SDL_SCANCODE_RETURN, kCross},  {SDL_SCANCODE_KP_ENTER, kCross},
+                                                                    {SDL_SCANCODE_ESCAPE, kCircle}};
+                for (const auto &[from, to] : kTyping)
+                    if (keys[from]) p.buttons |= bit(to);
+            } else if (port == keyboard && !(keyboard == 1 && typing)) {
+                const bool *keys = SDL_GetKeyboardState(nullptr);
+                const bool alt = keys[SDL_SCANCODE_LALT] || keys[SDL_SCANCODE_RALT];
+                for (const auto &[from, to] : this->keys)
+                    if (keys[from] && !(alt && from == SDL_SCANCODE_RETURN)) p.buttons |= bit(to);
+                if ((p.buttons & bit(kL2)) && p.l2 <= 30) p.l2 = 255;
+                if ((p.buttons & bit(kR2)) && p.r2 <= 30) p.r2 = 255;
+                const int x = keys[SDL_SCANCODE_D] - keys[SDL_SCANCODE_A], y = keys[SDL_SCANCODE_S] - keys[SDL_SCANCODE_W];
+                if (x) p.axes[2] = x < 0 ? 0x00 : 0xFF;
+                if (y) p.axes[3] = y < 0 ? 0x00 : 0xFF;
+            }
+            state[port] = p;
+        }
+    }
+};
+
+Window::Window(const WindowOptions &o) : impl_(std::make_unique<Impl>()) {
+    if (!SDL_InitSubSystem(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) fail("no se puede iniciar SDL");
+    SDL_WindowFlags flags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY;
+    if (o.fullscreen) flags |= SDL_WINDOW_FULLSCREEN;
+    if (o.opengl) {
+        SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
+        SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
+        SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 3);
+        SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 24);
+        flags |= SDL_WINDOW_OPENGL;
+    }
+#ifdef __APPLE__
+    else flags |= SDL_WINDOW_METAL;
+#endif
+    impl_->keyboard_p2 = o.keyboard_p2;
+    impl_->keys = key_table(o.keys);
+    if (!(impl_->window = SDL_CreateWindow(o.title.c_str(), o.width, o.height, flags))) fail("no se puede abrir la ventana");
+    SDL_RaiseWindow(impl_->window);
+    if (o.fullscreen) SDL_HideCursor();
+    int count = 0;
+    if (SDL_JoystickID *ids = SDL_GetGamepads(&count)) {
+        for (int i = 0; i < count; ++i) impl_->open(ids[i]);
+        SDL_free(ids);
+    }
+    impl_->read();
+}
+
+Window::~Window() {
+    for (SDL_Gamepad *g : impl_->pads)
+        if (g) SDL_CloseGamepad(g);
+    if (impl_->metal) SDL_Metal_DestroyView(impl_->metal);
+    SDL_ShowCursor();
+    SDL_DestroyWindow(impl_->window);
+}
+
+bool Window::poll() {
+    impl_->pressed.clear();
+    bool open = true;
+    for (SDL_Event e; SDL_PollEvent(&e);) {
+        switch (e.type) {
+        case SDL_EVENT_QUIT:
+        case SDL_EVENT_WINDOW_CLOSE_REQUESTED: open = false; break;
+        case SDL_EVENT_GAMEPAD_ADDED: impl_->open(e.gdevice.which); break;
+        case SDL_EVENT_GAMEPAD_REMOVED: impl_->close(e.gdevice.which); break;
+        case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED: impl_->resized = true; break;
+        case SDL_EVENT_WINDOW_ENTER_FULLSCREEN: SDL_HideCursor(); break;
+        case SDL_EVENT_WINDOW_LEAVE_FULLSCREEN: SDL_ShowCursor(); break;
+        case SDL_EVENT_TEXT_INPUT:
+            if (impl_->typing) impl_->typed += e.text.text;
+            break;
+        case SDL_EVENT_KEY_DOWN:
+            if (impl_->typing && e.key.scancode == SDL_SCANCODE_BACKSPACE) impl_->typed += '\b';  // también al repetir
+            if (impl_->typing && e.key.scancode == SDL_SCANCODE_V && (e.key.mod & SDL_KMOD_CTRL) && !e.key.repeat) {
+                if (char *text = SDL_GetClipboardText()) {
+                    impl_->typed += text;
+                    SDL_free(text);
+                }
+            }
+            if (e.key.repeat) break;
+            impl_->pressed.insert(e.key.scancode);
+            if (e.key.scancode == SDL_SCANCODE_F11 || (e.key.scancode == SDL_SCANCODE_RETURN && (e.key.mod & SDL_KMOD_ALT)))
+                SDL_SetWindowFullscreen(impl_->window, !fullscreen());
+            break;
+        default: break;
+        }
+    }
+    impl_->read();
+    return open;
+}
+
+const Pad &Window::pad(int port) const { return impl_->state[port & 1]; }
+
+void Window::rumble(int port, double strong, double weak) {
+    port &= 1;
+    SDL_Gamepad *g = impl_->pads[port];
+    const std::uint64_t now = SDL_GetTicks();
+    double *was = impl_->rumbled[port];
+    // La orden dura 250 ms: se repite mientras siga y se manda enseguida cuando cambia.
+    const bool same = strong == was[0] && weak == was[1], quiet = strong == 0 && weak == 0;
+    if (!g || (same && (quiet || now - impl_->rumble_at[port] < 150))) return;
+    was[0] = strong, was[1] = weak, impl_->rumble_at[port] = now;
+    const auto level = [](double v) { return static_cast<Uint16>(std::clamp(v, 0.0, 1.0) * 65535); };
+    SDL_RumbleGamepad(g, level(strong), level(weak), 250);
+}
+
+bool Window::key_pressed(const char *name) const { return impl_->pressed.count(SDL_GetScancodeFromName(name)) != 0; }
+
+void Window::typing(bool on) {
+    if (on == impl_->typing) return;
+    impl_->typing = on;
+    impl_->typed.clear();
+    if (on) SDL_StartTextInput(impl_->window);
+    else SDL_StopTextInput(impl_->window);
+}
+
+bool Window::typing() const { return impl_->typing; }
+
+std::string Window::typed() { return std::exchange(impl_->typed, {}); }
+
+void copy_text(const std::string &text) { SDL_SetClipboardText(text.c_str()); }
+
+void Window::size(std::uint32_t &width, std::uint32_t &height) const {
+    int w = 0, h = 0;
+    SDL_GetWindowSizeInPixels(impl_->window, &w, &h);
+    width = static_cast<std::uint32_t>(w), height = static_cast<std::uint32_t>(h);
+}
+
+bool Window::resized() { return std::exchange(impl_->resized, false); }
+
+bool Window::fullscreen() const { return (SDL_GetWindowFlags(impl_->window) & SDL_WINDOW_FULLSCREEN) != 0; }
+
+double Window::refresh_rate() const {
+    const SDL_DisplayMode *mode = SDL_GetCurrentDisplayMode(SDL_GetDisplayForWindow(impl_->window));
+    return mode ? static_cast<double>(mode->refresh_rate) : 0.0;
+}
+
+NativeWindow Window::native() {
+    NativeWindow n;
+    const SDL_PropertiesID p = SDL_GetWindowProperties(impl_->window);
+    if (void *hwnd = SDL_GetPointerProperty(p, SDL_PROP_WINDOW_WIN32_HWND_POINTER, nullptr)) {
+        n = {NativeWindow::win32, SDL_GetPointerProperty(p, SDL_PROP_WINDOW_WIN32_INSTANCE_POINTER, nullptr), 0, hwnd};
+    } else if (void *surface = SDL_GetPointerProperty(p, SDL_PROP_WINDOW_WAYLAND_SURFACE_POINTER, nullptr)) {
+        n = {NativeWindow::wayland, SDL_GetPointerProperty(p, SDL_PROP_WINDOW_WAYLAND_DISPLAY_POINTER, nullptr), 0, surface};
+    } else if (void *display = SDL_GetPointerProperty(p, SDL_PROP_WINDOW_X11_DISPLAY_POINTER, nullptr)) {
+        n = {NativeWindow::x11, display, static_cast<std::uint64_t>(SDL_GetNumberProperty(p, SDL_PROP_WINDOW_X11_WINDOW_NUMBER, 0)), nullptr};
+    }
+#ifdef __APPLE__
+    else if (impl_->metal || (impl_->metal = SDL_Metal_CreateView(impl_->window))) {
+        n = {NativeWindow::metal, nullptr, 0, SDL_Metal_GetLayer(impl_->metal)};
+    }
+#endif
+    return n;
+}
+
+void Window::title(const std::string &text) { SDL_SetWindowTitle(impl_->window, text.c_str()); }
+SDL_Window *Window::sdl() const { return impl_->window; }
+
+std::optional<std::filesystem::path> ask_for_iso(Window &window, const std::filesystem::path &folder) {
+    struct Answer {
+        std::mutex lock;
+        bool done = false;
+        std::string path;
+    };
+    // El cuadro puede contestar desde otro hilo y después de que esta función terminó: la respuesta vive por su cuenta.
+    auto answer = std::make_shared<Answer>();
+    static const SDL_DialogFileFilter filters[] = {{"Imagen de disco (*.iso)", "iso"}, {"Todos los archivos", "*"}};
+    const std::u8string where = folder.u8string();
+    SDL_ShowOpenFileDialog(
+        [](void *data, const char *const *files, int) {
+            const std::unique_ptr<std::shared_ptr<Answer>> a(static_cast<std::shared_ptr<Answer> *>(data));
+            const std::lock_guard guard((*a)->lock);
+            if (files && files[0]) (*a)->path = files[0];
+            (*a)->done = true;
+        },
+        new std::shared_ptr<Answer>(answer), window.sdl(), filters, 2, reinterpret_cast<const char *>(where.c_str()), false);
+    for (;;) {
+        const bool open = window.poll();
+        {
+            const std::lock_guard guard(answer->lock);
+            if (answer->done) {
+                if (answer->path.empty()) return std::nullopt;
+                return std::filesystem::path(std::u8string(answer->path.begin(), answer->path.end()));
+            }
+        }
+        if (!open) return std::nullopt;
+        SDL_Delay(10);
+    }
+}
+
+void message(Window *window, bool error, const std::string &title, const std::string &text) {
+    SDL_ShowSimpleMessageBox(error ? SDL_MESSAGEBOX_ERROR : SDL_MESSAGEBOX_INFORMATION, title.c_str(), text.c_str(), window ? window->sdl() : nullptr);
+}
+
+struct Audio::Impl {
+    SDL_AudioStream *stream = nullptr;
+    std::string why;
+};
+
+Audio::Audio() : impl_(std::make_unique<Impl>()) {
+    const SDL_AudioSpec spec{SDL_AUDIO_S16, 2, 48000};
+    if (SDL_InitSubSystem(SDL_INIT_AUDIO)) impl_->stream = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, nullptr, nullptr);
+    if (!impl_->stream || !SDL_ResumeAudioStreamDevice(impl_->stream)) impl_->why = SDL_GetError();
+}
+Audio::~Audio() { SDL_DestroyAudioStream(impl_->stream); }
+bool Audio::ok() const { return impl_->stream && impl_->why.empty(); }
+const std::string &Audio::why() const { return impl_->why; }
+void Audio::push(const std::int16_t *samples, std::size_t frames) {
+    // Con más de un cuarto de segundo en espera el juego viene adelantado (una carga): se descarta en vez de sumar retraso.
+    if (ok() && queued_ms() < 250) SDL_PutAudioStreamData(impl_->stream, samples, static_cast<int>(frames * 4));
+}
+double Audio::queued_ms() const { return ok() ? SDL_GetAudioStreamQueued(impl_->stream) / 4 / 48.0 : 0.0; }
+
+double seconds() { return static_cast<double>(SDL_GetTicksNS()) * 1e-9; }
+void sleep_until(double when) {
+    const double left = when - seconds();
+    if (left > 0) SDL_DelayPrecise(static_cast<Uint64>(left * 1e9));
+}
+
+}

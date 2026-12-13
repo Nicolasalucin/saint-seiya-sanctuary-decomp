@@ -25,6 +25,8 @@ Componentes de terceros (se completa a medida que se incorporan)
 - gitaroo-man-native (erinxocon) — MIT; usa PS2Recomp (GPL-3.0) — referencia de flujo y de lifter VU1.
 - dbz-bt4-recomp (recomp-code) — GPL-3.0 — referencia de Android, launcher y lockstep.
 - SDL2 — zlib — ventana, mando y audio.
+- SDL3 — zlib — ventana, mando, audio y diálogos de saintseiya; lo baja la preparación y no se versiona.
+- DirectX Shader Compiler (Microsoft) — dxcompiler.dll y dxil.dll, para saintseiya y ps2run en Windows; los baja la preparación y no se versionan.
 - Dear ImGui — MIT — launcher.
 - stb_vorbis (Sean Barrett) — dominio público o MIT — lee los .ogg de --custom-audio; lo baja la preparación y no se versiona.
 - LLVM libc++ y libunwind — Apache-2.0 con excepción LLVM — bibliotecas del launcher (vía llvm-mingw).

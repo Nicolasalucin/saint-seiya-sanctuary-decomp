@@ -258,6 +258,8 @@ def main():
             csv = str(Path(scratch) / "textos.csv")
             subprocess.run(tool + ["export", "--iso", args.iso, "--out", csv], check=True)
         subprocess.run(tool + ["apply", "--iso", args.iso, "--csv", csv, "--out", str(out)], check=True)
+    # Nombres de tecnicas con la traduccion latina clasica (battle/skilllistNN.bin, holiday/msg_zukan.bin; suma su indice.csv)
+    subprocess.run([sys.executable, "-I", str(ROOT / "tools" / "latino" / "tecnicas.py"), "--iso", args.iso, "--out", str(out)], check=True)
     ready.write_bytes(data)
     print(f"listo: ps2run ... --latino {out}")
 

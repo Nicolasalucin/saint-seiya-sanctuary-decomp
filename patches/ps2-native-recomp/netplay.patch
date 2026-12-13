@@ -1,0 +1,432 @@
+diff -ruN a/runtime/include/ps2/netplay.hpp b/runtime/include/ps2/netplay.hpp
+--- a/runtime/include/ps2/netplay.hpp	1969-12-31 21:00:00.000000000 -0300
++++ b/runtime/include/ps2/netplay.hpp	2026-12-11 13:28:42.314457800 -0300
+@@ -0,0 +1,50 @@
++#pragma once
++
++#include <cstdint>
++#include <vector>
++
++// What a program that plays over a network needs from the runtime. The network itself is the host's: the runtime only lets it say what
++// both controller ports hold at every vblank, and keep and put back the state of the machine at a point where that is safe. All of it
++// is called on the emulation thread.
++namespace ps2::netplay {
++
++struct Pad {
++    std::uint16_t buttons = 0;
++    std::uint8_t axes[4] = {0x80, 0x80, 0x80, 0x80};  // right x, right y, left x, left y
++    std::uint8_t l2 = 0xFF, r2 = 0xFF;                // pressure of L2 and R2
++};
++
++class Host {
++public:
++    virtual ~Host() = default;
++    // At every vblank, before the game gets its pads. `local` is what this machine's first player holds. True: both ports are plugged
++    // in and hold `pads`; false: the ports are as usual. It may wait, and the machine waits with it.
++    virtual bool pads(const Pad &local, Pad (&pads)[2]) = 0;
++    // Between two instructions of the game, after a vblank in which rest() was called: the only place for keep() and put().
++    virtual void at_rest() = 0;
++};
++
++void set_host(Host *host);  // before run(); nullptr: none
++void rest();                // from pads(): at_rest() follows at the end of this vblank
++
++// The state of the machine. `whole` has everything, as a state file. Without it the picture memory and what the GS is drawing stay out:
++// the game cannot see them, and only what the GS shows the game is kept (its status, its interrupts). False: not now (an interrupt
++// handler is running), try at the next vblank.
++bool keep(std::vector<std::uint8_t> &out, bool whole);
++// A state that cannot be read stops the machine: part of it may have been replaced. `whole` as it was kept.
++bool put(const std::vector<std::uint8_t> &in, bool whole);
++
++// A hash of all that the game can see and change: the memory of both processors and the registers of the first. Two machines that run the same
++// game with the same pads have the same one at the same vblank; the picture memory, which depends on the graphics card, is not in it.
++std::uint64_t digest();
++// The same over a part of the memory that changes at every vblank, for a check at every vblank (about 0.1 ms).
++std::uint64_t quick_digest();
++
++// The card in the first slot becomes `image` (a whole card, as memory_card_image() gives it) and nothing is written to the player's file;
++// nullptr gives the player's card back. False: the image is not a card.
++bool lend_card(const std::vector<std::uint8_t> *image);
++
++void quiet(bool on);  // the sound is not sent to the host (vblanks that run a second time)
++bool quiet();
++
++}
+diff -ruN a/runtime/include/ps2/state.hpp b/runtime/include/ps2/state.hpp
+--- a/runtime/include/ps2/state.hpp	2026-12-11 13:28:42.698499400 -0300
++++ b/runtime/include/ps2/state.hpp	2026-12-11 13:28:42.667954100 -0300
+@@ -19,6 +19,9 @@
+     virtual ~Stream() = default;
+     bool saving() const { return saving_; }
+     bool loading() const { return !saving_; }
++    // Only what the game can see: no picture memory (ps2/netplay.hpp)
++    bool partial() const { return partial_; }
++    void set_partial(bool v) { partial_ = v; }
+     void set_version(std::uint32_t v) { version_ = v; }
+     std::uint32_t version() const { return version_; }
+     virtual void bytes(void *data, std::size_t size) = 0;
+@@ -148,6 +151,7 @@
+ 
+ private:
+     bool saving_;
++    bool partial_ = false;
+     std::uint32_t version_{};
+ };
+ 
+diff -ruN a/runtime/src/gs/gs.cpp b/runtime/src/gs/gs.cpp
+--- a/runtime/src/gs/gs.cpp	2026-12-11 13:28:46.978243900 -0300
++++ b/runtime/src/gs/gs.cpp	2026-12-11 13:28:46.949584900 -0300
+@@ -1984,6 +1984,11 @@
+     if (queue::active()) defer::g_armed = fast<std::uint8_t>(address);
+ }
+ 
++void finish_downloads() {
++    defer::finish_all();
++    defer::g_armed = nullptr;
++}
++
+ void finish_download(std::uint32_t address) {
+     if (defer::g_pending.empty()) return;
+     if (const std::uint8_t *p = fast<std::uint8_t>(address)) defer::finish_overlap(p, 1);
+@@ -2756,7 +2761,7 @@
+ 
+ void render_state(ps2::state::Stream &s) {
+     flush_and_wait();
+-    if (s.loading()) {
++    if (s.loading() && !s.partial()) {
+         // What was read back from the picture memory of the program that has run on is not the picture memory that is loaded now: the
+         // copies kept to answer the next read (and the ranges that are read a frame late) start again, as in a program that was
+         // started to load the state.
+@@ -2797,6 +2802,7 @@
+     s.pod(g_transfer);
+     s.pod(g_carry);
+     s.size(g_carried);
++    if (s.partial()) return;  // the picture memory stays as it is: the game draws its pictures again
+     std::vector<std::uint32_t> vram, clut;
+     std::uint32_t scale = 1;
+ #ifdef PS2_GPU
+diff -ruN a/runtime/src/gs/gs.hpp b/runtime/src/gs/gs.hpp
+--- a/runtime/src/gs/gs.hpp	2026-12-11 13:28:47.214663500 -0300
++++ b/runtime/src/gs/gs.hpp	2026-12-11 13:28:47.187149300 -0300
+@@ -71,6 +71,8 @@
+ // posted without waiting; finish_download() waits for the one that holds address and copies it in. Emulation thread only.
+ void defer_next_download(std::uint32_t address);
+ void finish_download(std::uint32_t address);
++// Every deferred download still on the way lands now. Before a state is saved or loaded, ahead of the game's memory.
++void finish_downloads();
+ void render_read_image(std::uint8_t *data, std::uint32_t qwords);
+ // The depth round trip (gs.cpp). A depth download the emulation thread does not wait for leaves its bytes
+ // out of main memory, under a page guard, until something touches them; an upload of exactly those bytes reaches the GIF as a
+diff -ruN a/runtime/src/iop/sio2.cpp b/runtime/src/iop/sio2.cpp
+--- a/runtime/src/iop/sio2.cpp	2026-12-11 13:28:49.598554400 -0300
++++ b/runtime/src/iop/sio2.cpp	2026-12-11 13:28:49.564028400 -0300
+@@ -90,6 +90,12 @@
+ bool g_plugged[2] = {true, false};
+ Feel g_feel[2];
+ Card g_card;
++// The player's card while the game has another one that is never written to a file (ps2/netplay.hpp)
++struct Lent {
++    std::atomic<bool> on{false};
++    bool present = false;
++    std::vector<std::uint8_t> data;
++} g_lent;
+ Dma g_dma[2];
+ 
+ void no_device() { g_stat |= 0xC000u | (0x10000u << (g_index & 15u)); }
+@@ -781,7 +787,7 @@
+ // the file is not written at all and keeps the last whole card.
+ void write_card(bool hurry) {
+     Card &c = g_card;
+-    if (!c.present || !c.dirty || c.file.empty()) return;
++    if (g_lent.on || !c.present || !c.dirty || c.file.empty()) return;
+     std::unique_lock<std::mutex> hold(c.lock, std::defer_lock);
+     if (!hurry) hold.lock();
+     else
+@@ -790,7 +796,7 @@
+         std::fprintf(stderr, "[mc] the card is busy, so %s is not written now; it keeps the card written last\n", c.file.c_str());
+         return;
+     }
+-    if (!c.dirty.exchange(false)) return;  // another thread wrote it in the meantime
++    if (g_lent.on || !c.dirty.exchange(false)) return;  // another thread wrote it in the meantime
+     c.quiet = 0;
+     if (!write_card_file(c, hurry)) {
+         static bool complained = false;
+@@ -835,7 +841,7 @@
+ // the copy could not be written.
+ int save_card_after_crash(const char **where) {
+     Card &c = g_card;
+-    if (!c.present || !c.dirty || c.crash_file.empty()) return 0;
++    if (g_lent.on || !c.present || !c.dirty || c.crash_file.empty()) return 0;
+     std::unique_lock<std::mutex> hold(c.lock, std::defer_lock);
+     for (int i = 0; i < 100 && !hold.try_lock(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+     if (!hold.owns_lock()) return 2;
+@@ -858,6 +864,33 @@
+     return true;
+ }
+ 
++// Puts another card in slot 1, which no file gets, and takes it out again (nullptr). The player's own card goes to its file first, and
++// comes back as it was. Emulation thread only.
++bool lend_card(const std::vector<std::uint8_t> *image) {
++    Card &c = g_card;
++    if (image) {
++        if (image->size() != kCardBytes) return false;
++        if (!g_lent.on) {
++            write_card(false);
++            if (c.dirty && c.present && !c.file.empty()) return false;  // it could not be written: it is not put at risk
++            std::lock_guard<std::mutex> hold(c.lock);
++            g_lent.present = c.present;
++            g_lent.data = std::move(c.data);
++            g_lent.on = true;
++        }
++        std::lock_guard<std::mutex> hold(c.lock);
++        c.data = *image;
++        c.present = true;
++    } else if (g_lent.on) {
++        std::lock_guard<std::mutex> hold(c.lock);
++        c.data = std::move(g_lent.data);
++        c.present = g_lent.present;
++        c.dirty = false;
++        g_lent.on = false;
++    }
++    return true;
++}
++
+ std::uint32_t read(std::uint32_t a) {
+     if (a >= 0x1F808200u && a < 0x1F808240u) return g_send3[(a - 0x1F808200u) / 4];
+     if (a >= 0x1F808240u && a < 0x1F808260u) {
+diff -ruN a/runtime/src/iop/sio2.hpp b/runtime/src/iop/sio2.hpp
+--- a/runtime/src/iop/sio2.hpp	2026-12-11 13:28:49.836561500 -0300
++++ b/runtime/src/iop/sio2.hpp	2026-12-11 13:28:49.799941100 -0300
+@@ -25,6 +25,7 @@
+ void flush_cards();
+ void flush_cards_now(bool hurry);
+ bool card_image(std::vector<std::uint8_t> &out, bool wait);
++bool lend_card(const std::vector<std::uint8_t> *image);  // ps2/netplay.hpp
+ // a card image (16384 pages of 528 bytes): what is wrong with it, empty when it is whole; the 16 spare bytes of a page's 512 data bytes
+ std::string card_problem(const std::uint8_t *data, std::size_t size);
+ void page_ecc(const std::uint8_t *data, std::uint8_t *spare);
+diff -ruN a/runtime/src/iop/spu2.cpp b/runtime/src/iop/spu2.cpp
+--- a/runtime/src/iop/spu2.cpp	2026-12-11 13:28:50.063915500 -0300
++++ b/runtime/src/iop/spu2.cpp	2026-12-11 13:28:50.028270400 -0300
+@@ -4,6 +4,7 @@
+ #include "iop.hpp"
+ #include "kernel.hpp"
+ #include "../load_stats.hpp"
++#include "ps2/netplay.hpp"
+ #include "ps2/os.hpp"
+ 
+ #include "ps2/state.hpp"
+@@ -853,7 +854,7 @@
+     g_last_tick = kernel::now();
+     g_chip_wav.write(out, kBatch);
+     g_out_wav.write(hd_on ? hd_out : out, kBatch);
+-    if (g_sink) g_sink(hd_on ? hd_out : out, kBatch);
++    if (g_sink && !netplay::quiet()) g_sink(hd_on ? hd_out : out, kBatch);
+     feed_input(0);
+     feed_input(1);
+     g_next_tick += kBatch * kCyclesPerSample;
+diff -ruN a/runtime/src/netplay.inc b/runtime/src/netplay.inc
+--- a/runtime/src/netplay.inc	1969-12-31 21:00:00.000000000 -0300
++++ b/runtime/src/netplay.inc	2026-12-11 13:28:51.538606700 -0300
+@@ -0,0 +1,99 @@
++// Netplay (include/ps2/netplay.hpp): part of system.cpp, after quick_keys.inc, whose hashes it uses.
++
++namespace netplay {
++namespace {
++Host *g_host = nullptr;
++bool g_rest = false;
++std::atomic<bool> g_quiet{false};
++}
++
++void set_host(Host *host) { g_host = host; }
++void rest() { g_rest = true; }
++void quiet(bool on) { g_quiet.store(on, std::memory_order_relaxed); }
++bool quiet() { return g_quiet.load(std::memory_order_relaxed); }
++
++void pads_hook(PadSample (&pads)[2], unsigned &apply) {
++    if (!g_host) return;
++    Pad local, given[2];
++    const PadSample &own = pads[0];
++    local.buttons = own.buttons, local.l2 = own.l2, local.r2 = own.r2;
++    std::memcpy(local.axes, own.axes, sizeof local.axes);
++    if (!g_host->pads(local, given)) return;
++    for (int p = 0; p < 2; ++p) {
++        pads[p].buttons = given[p].buttons, pads[p].l2 = given[p].l2, pads[p].r2 = given[p].r2, pads[p].connected = true;
++        std::memcpy(pads[p].axes, given[p].axes, sizeof given[p].axes);
++    }
++    apply = 3;
++}
++
++bool keep(std::vector<std::uint8_t> &out, bool whole) {
++    static std::size_t hint = 48u << 20;
++    state::Writer w;
++    w.out.swap(out);  // the caller's old snapshot: its memory is used again
++    w.out.clear();
++    w.out.reserve(hint);
++    w.set_partial(!whole);
++    bool done = true;
++    try {
++        machine_state(w);
++    } catch (const std::exception &e) {
++        done = false;
++        if (!std::strstr(e.what(), "interrupt handler")) std::fprintf(stderr, "[netplay] cannot keep the state: %s\n", e.what());
++    }
++    hint = std::max(hint, w.out.size() + (1u << 16));
++    out.swap(w.out);
++    return done;
++}
++
++bool put(const std::vector<std::uint8_t> &in, bool whole) {
++    try {
++        state::Reader r(in.data(), in.size());
++        r.set_partial(!whole);
++        machine_state(r);
++        return true;
++    } catch (const std::exception &e) {
++        halt(std::string("netplay: cannot go back to a kept state: ") + e.what());
++        return false;
++    }
++}
++
++// PS2_NET_COST=<frames>: every so many frames, what keeping the partial state and going back to it costs (a rollback pays one put and
++// one keep per frame it repeats). The state put back is the one just kept, so the run stays the same. stderr, every 20 measures.
++std::uint64_t cost_every() {
++    static const std::uint64_t n = [] { const char *e = std::getenv("PS2_NET_COST"); return e ? std::strtoull(e, nullptr, 10) : 0ull; }();
++    return n;
++}
++bool cost_due() { return cost_every() && g_host && g_frames % cost_every() == 0; }
++void measure_cost() {
++    if (!cost_due()) return;
++    static std::vector<std::uint8_t> kept;
++    static double keep_ms = 0, put_ms = 0, keep_max = 0, put_max = 0;
++    static int n = 0;
++    const auto a = std::chrono::steady_clock::now();
++    if (!keep(kept, false)) return;
++    const auto b = std::chrono::steady_clock::now();
++    if (!put(kept, false)) return;
++    const auto c = std::chrono::steady_clock::now();
++    const double k = std::chrono::duration<double, std::milli>(b - a).count(), p = std::chrono::duration<double, std::milli>(c - b).count();
++    keep_ms += k, put_ms += p, keep_max = std::max(keep_max, k), put_max = std::max(put_max, p);
++    if (++n % 20 == 0)
++        std::fprintf(stderr, "[netplay] cost of a partial state, %d measures: keep %.2f ms (max %.2f), put %.2f ms (max %.2f), %zu KB\n", n, keep_ms / n, keep_max, put_ms / n,
++                     put_max, kept.size() >> 10);
++}
++
++bool vblank_tick() { return g_rest || cost_due(); }
++
++void service() {
++    measure_cost();
++    if (std::exchange(g_rest, false) && g_host) g_host->at_rest();
++}
++
++std::uint64_t digest() {
++    std::uint64_t d = quick::hash_bytes(g_ram, kRamSize);
++    d = quick::mix(d, quick::hash_bytes(iop::g_ram, iop::kRamSize));
++    return quick::mix(d, quick::frame_digest());
++}
++std::uint64_t quick_digest() { return quick::frame_digest(); }
++bool lend_card(const std::vector<std::uint8_t> *image) { return iop::sio2::lend_card(image); }
++
++}
+diff -ruN a/runtime/src/system.cpp b/runtime/src/system.cpp
+--- a/runtime/src/system.cpp	2026-12-11 13:28:51.917762300 -0300
++++ b/runtime/src/system.cpp	2026-12-11 13:28:51.889399700 -0300
+@@ -24,6 +24,7 @@
+ #include "cost_diag.hpp"
+ #include "ps2/generated.hpp"
+ #include "ps2/memory.hpp"
++#include "ps2/netplay.hpp"
+ #include "ps2/os.hpp"
+ #include "ps2/pace.hpp"
+ #include "ps2/state.hpp"
+@@ -100,6 +101,13 @@
+ std::string card_note(const std::filesystem::path &state_file);
+ }
+ 
++// a game over the network (netplay.inc)
++namespace netplay {
++void pads_hook(PadSample (&pads)[2], unsigned &apply);
++bool vblank_tick();
++void service();
++}
++
+ namespace {
+ 
+ constexpr std::int64_t kMaxSlice = 20000;
+@@ -223,6 +231,7 @@
+         g_pad_dirty = 0;
+     }
+     quick::pads_hook(pads, apply);
++    netplay::pads_hook(pads, apply);
+     for (int p = 0; p < 2; ++p) {
+         if (!(apply & (1u << p))) continue;
+         iop::sio2::set_buttons(p, pads[p].buttons);
+@@ -430,6 +439,7 @@
+     kernel::on_vblank_start();
+     if (g_options.max_frames && g_frames >= g_options.max_frames) halt("frame limit reached");
+     if (g_options.save_state_frame && g_frames == g_options.save_state_frame) g_state_request = g_file_state_request = true;
++    if (netplay::vblank_tick()) g_state_request = true;
+     if (quick::vblank_tick()) g_state_request = true;  // F5, F8 or F9 was pressed: served at the same safe point
+     schedule(hw::kEventVblank, now() + frame_cycles(), vblank);
+ }
+@@ -587,6 +597,10 @@
+ }
+ 
+ void machine_state(state::Stream &s) {
++    // Ahead of the game's memory: a load replaces what the vector thread's old work still reads, and a deferred download that lands
++    // later writes over the loaded memory, or is missing from the saved one.
++    sync_vu_thread();
++    gs::finish_downloads();
+     char magic[8];
+     std::memcpy(magic, kStateMagic, sizeof magic);
+     s.bytes(magic, sizeof magic);
+@@ -682,7 +696,14 @@
+ 
+ #ifndef __EMSCRIPTEN__
+ #include "quick_keys.inc"
++#include "netplay.inc"
+ #else
++namespace netplay {
++void pads_hook(PadSample (&)[2], unsigned &) {}
++bool vblank_tick() { return false; }
++void service() {}
++bool quiet() { return false; }
++}
+ namespace quick {
+ void pads_hook(PadSample (&)[2], unsigned &) {}
+ void frame_check() {}
+@@ -958,6 +979,7 @@
+                 save_state(g_options.save_state_path);
+             }
+             quick::service();
++            netplay::service();
+         }
+         c.pc &= ~kUnwind;
+         run_due_events();
+diff -ruN a/runtime/src/vu_micro.cpp b/runtime/src/vu_micro.cpp
+--- a/runtime/src/vu_micro.cpp	2026-12-11 13:28:52.803632900 -0300
++++ b/runtime/src/vu_micro.cpp	2026-12-11 13:28:52.771955300 -0300
+@@ -1653,14 +1653,17 @@
+     s.pod(g_vu1);
+     s.pod(g_top);
+     s.pod(g_itop);
+-    s.bytes(g_vu0_code, sizeof g_vu0_code);
++    // the same programs as before need no new look (a step back in a game over the network, ps2/netplay.hpp)
++    const auto code = [&s](auto &memory, int unit) {
++        static std::uint8_t was[2][sizeof g_vu1_code];
++        if (s.loading()) std::memcpy(was[unit], memory, sizeof memory);
++        s.bytes(memory, sizeof memory);
++        if (s.loading() && (!s.partial() || std::memcmp(was[unit], memory, sizeof memory) != 0)) code_changed(unit);
++    };
++    code(g_vu0_code, 0);
+     s.bytes(g_vu0_mem, sizeof g_vu0_mem);
+-    s.bytes(g_vu1_code, sizeof g_vu1_code);
++    code(g_vu1_code, 1);
+     s.bytes(g_vu1_mem, sizeof g_vu1_mem);
+-    if (s.loading()) {
+-        code_changed(0);
+-        code_changed(1);
+-    }
+ }
+ 
+ }

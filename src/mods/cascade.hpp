@@ -1,0 +1,64 @@
+// Las carpetas de mods/: que archivo reemplaza a cada uno del juego, y la carpeta de ejemplo para armar un mod.
+//
+// Un mod es una carpeta con las mismas rutas que el juego (las de assets/DATA/AFSDATA, sin ese prefijo). Dentro de ella:
+//   RUTA/NOMBRE.EXT        reemplaza el archivo tal cual
+//   RUTA/NOMBRE.wav u .ogg reemplaza el sonido RUTA/NOMBRE.ADX
+//   RUTA/NOMBRE.png        reemplaza la imagen de RUTA/NOMBRE.TPL o .TM2; .1.png, .2.png... las siguientes del mismo archivo
+//   RUTA/NOMBRE.EXT.N.png  reemplaza la imagen N de cualquier otro archivo
+#pragma once
+
+#include "assets/asset_disc.hpp"
+
+#include <cstddef>
+#include <cstdint>
+#include <filesystem>
+#include <functional>
+#include <map>
+#include <string>
+#include <vector>
+
+namespace mods {
+
+using assets::GameFile;
+
+struct Plan {
+    struct Sound {
+        std::string key;
+        std::filesystem::path original, file;
+    };
+    struct Picture {
+        std::string key;               // el archivo del juego que la trae
+        std::size_t index = 0;         // que imagen es, dentro de el
+        std::filesystem::path source;  // de donde sale la imagen que hay que reconocer: el original o el reemplazo
+        std::filesystem::path png;
+    };
+    std::map<std::string, std::filesystem::path> files;  // clave en minusculas -> archivo que va tal cual
+    std::vector<Sound> sounds;
+    std::vector<Picture> pictures;
+    std::vector<std::string> notes;
+    bool empty() const { return files.empty() && sounds.empty() && pictures.empty(); }
+};
+
+// Si sirve como nombre de un mod: una carpeta dentro de mods/, nunca otra ruta.
+bool good_name(const std::string &name);
+std::vector<std::string> split_names(const std::string &list, std::vector<std::string> *bad = nullptr);
+
+// names: los mods activos, el de mas prioridad primero. Lo que ninguno trae queda como esta.
+Plan plan(const std::vector<GameFile> &game, const std::filesystem::path &folder, const std::vector<std::string> &names);
+
+std::string picture_name(const std::string &key, std::size_t index);  // la ruta del PNG de una imagen del juego
+
+struct Exported {
+    std::size_t sounds = 0, pictures = 0, kept = 0, failed = 0;
+};
+// Escribe cada sonido en WAV y cada imagen en PNG, con las rutas que espera un mod. No pisa lo que ya esta. Lanza si no hay lugar o no se puede escribir.
+Exported export_base(const std::vector<GameFile> &game, const std::filesystem::path &folder, unsigned threads,
+                     const std::function<void(std::size_t done, std::size_t total)> &progress = {});
+
+// Corre what(i) para cada i, en varios hilos. La primera excepcion para todo y se vuelve a lanzar.
+void in_parallel(std::size_t count, unsigned threads, const std::function<void(std::size_t)> &what);
+std::vector<std::uint8_t> read_file(const std::filesystem::path &file, std::size_t most = std::size_t(1) << 30);  // lanza
+// Suma de todo el contenido (de a 8 bytes, igual en cualquier PC x86-64): para saber si dos jugadores tienen los mismos mods. Lanza si no se puede leer.
+std::uint64_t file_sum(const std::filesystem::path &file);
+
+}  // namespace mods

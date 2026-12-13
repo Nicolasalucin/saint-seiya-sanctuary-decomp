@@ -24,20 +24,43 @@ sys.path[:0] = [os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "
 import msg_text as mt  # noqa: E402
 import scene_script as ss  # noqa: E402
 
-# Sustituciones seguras (palabra completa). Ampliar solo con revision.
-SAFE = [(r"\bAtenea\b", "Athena"), (r"\batenea\b", "athena")]
-# Marcas para revision humana: no se cambian solas.
-REVIEW = re.compile(r"\b(vosotr\w*|vuestr\w*|os|sois|vais|\w+[áéÁÉ]is)\b", re.IGNORECASE)
+# Sustituciones seguras (palabra completa). Ampliar solo con revision. Los nombres son los del doblaje latino de la serie
+# (y de Soldiers' Soul: «Patriarca» y «Cosmo»; ningun «Pontifice» ni «Aiolos» en sus 13 679 frases).
+SAFE = [(r"\bAtenea\b", "Athena"), (r"\batenea\b", "athena"), (r"\bPontífice\b", "Patriarca"),
+        (r"\bpontífice\b", "patriarca"), (r"\bAiolos\b", "Aioros"),
+        (r"(?<!\blos )(?<!\bsus )(?<!\bdos )\bCosmos\b", "Cosmo")]
+# El «vosotros» de Espana que trae el Modo Historia (las frases medidas en los 43 msg*_sp), pasado a «ustedes». Cada regla
+# es un trozo de una frase del juego: una conjugacion suelta no se cambia sin leer la frase (queda marcada en `revisar`).
+USTEDES = [(r"\bNunca os daréis cuenta\b", "Nunca se darán cuenta"), (r"\bno sois más que\b", "no son más que"),
+           (r"\bacabaré con vosotros! ¡Temblad\b", "acabaré con ustedes! ¡Tiemblen"),
+           (r"\blos dos podéis\b", "los dos pueden"), (r"¡Mostradme vuestra luz", "¡Muéstrenme su luz"),
+           (r"\b([Nn])o os preocupéis\b", r"\1o se preocupen"), (r"\bEso ni lo soñéis\b", "Eso ni lo sueñen"),
+           (r"\bunos chavales como\b", "unos muchachos como"), (r"^vosotros podáis\b", "ustedes puedan"),
+           (r"\ba la que intentáis\b", "a la que intentan"), (r"\bhasta dónde llegáis\b", "hasta dónde llegan"),
+           (r"\bque visitáis\b", "que visitan"), (r"\bPerdonadme\b", "Perdónenme"), (r"\bdejaría cogerlo\b", "dejaría tomarlo"),
+           (r"\bamigos sois$", "amigos son"), (r"\bmoriréis\b", "morirán"), (r"^vuestras voces\b", "sus voces"),
+           (r"¡Dejadme vuestro poder", "¡Préstenme su poder"), (r"\bigual que vosotros\b", "igual que ustedes"),
+           (r"\bcreo que podréis\b", "creo que podrán"), (r"¡Mirad eso\b", "¡Miren eso"),
+           (r"¡Esperad un momento\b", "¡Esperen un momento"), (r"¡Venga, Shiryu\b", "¡Vamos, Shiryu"),
+           (r"¿No lo sabes\? Venga, vete\.", "¿No lo sabes? Anda, vete."), (r"\bAthena cogió\b", "Athena tomó"),
+           (r"¡Os\.\.\. mataré\b", "¡Los... mataré"), (r"^Vosotros dos seguid adelante\.", "Ustedes dos sigan adelante."),
+           (r"¡Os alcanzaré luego!", "¡Los alcanzaré luego!"), (r"^Os encomiendo a\b", "Les encomiendo a"),
+           (r"¿Vosotros también\?", "¿Ustedes también?"), (r"^Os he hecho un gran mal\.", "Les he hecho un gran mal."),
+           (r"¡Preparaos para morir!", "¡Prepárense para morir!"), (r"\bShun\. Seguid adelante\.", "Shun. Sigan adelante."),
+           (r"¡Fortaleced mi Cosmo\b", "¡Fortalezcan mi Cosmo"), (r"\bCoged a Shun y seguid\b", "Tomen a Shun y sigan"),
+           (r"\bpara venceros!", "para vencerlos!"), (r"\bmi turno para salvaros\.", "mi turno para salvarlos.")]
+# Marcas para revision humana: no se cambian solas (tambien los imperativos de vosotros: «Seguid», «Preparaos»).
+REVIEW = re.compile(r"\b(vosotr\w*|vuestr\w*|os|sois|vais|\w+[áéÁÉ]is|\w+aos)\b|(?:^|[¡.] ?)((?-i:[A-ZÁÉÍÓÚ])\w+[aei]d)\b", re.IGNORECASE)
 TERMINATORS = (0, 0xFF)
 COLUMNS = ["archivo", "linea", "texto_original", "texto_latino", "revisar"]
 
 
 def convert(text):
-    """(texto_latino, marcas): aplica SAFE y devuelve las palabras que piden revision (sobre el texto ya convertido)."""
+    """(texto_latino, marcas): aplica SAFE y USTEDES y devuelve las palabras que piden revision (sobre el texto ya convertido)."""
     out = text
-    for rx, rep in SAFE:
+    for rx, rep in SAFE + USTEDES:
         out = re.sub(rx, rep, out)
-    return out, sorted(set(m.group(0) for m in REVIEW.finditer(out)))
+    return out, sorted(set(m.group(1) or m.group(2) for m in REVIEW.finditer(out)))
 
 
 def text_of(units):

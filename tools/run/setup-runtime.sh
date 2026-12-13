@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 # Prepara el runtime (ps2-native-recomp en el commit base + patches/ps2-native-recomp/SERIES) en $SS_ROOT. Idempotente.
 # Uso (Git Bash):  SS_ROOT=/c/ruta/ps2-native-recomp bash tools/run/setup-runtime.sh
-#   SS_ROOT      carpeta destino; por defecto /c/ss-exp/ps2-native-recomp.
+#   SS_ROOT      carpeta destino; por defecto /c/ss-port/ps2-native-recomp.
 #   SS_UPSTREAM  origen del clon; por defecto https://github.com/exoteric33/ps2-native-recomp (MIT).
 # Reglas: si $SS_ROOT ya tiene el runtime (scripts/port.sh) NO se toca (puede ser un arbol de trabajo con cambios), pero si es de otra
 # serie de parches se rechaza (compilaria sin las opciones nuevas); si existe y no esta vacio sin ser el runtime, se rechaza; si no
 # existe, se clona, se pasa al commit base y se aplican los parches en el orden de SERIES. La serie aplicada queda en .ss-series.
 set -euo pipefail
 here="$(cd "$(dirname "$0")/../.." && pwd)"
-SS_ROOT="${SS_ROOT:-/c/ss-exp/ps2-native-recomp}"
+SS_ROOT="${SS_ROOT:-/c/ss-port/ps2-native-recomp}"
 UPSTREAM="${SS_UPSTREAM:-https://github.com/exoteric33/ps2-native-recomp}"
 BASE=998cbc1
 SERIES="$here/patches/ps2-native-recomp/SERIES"

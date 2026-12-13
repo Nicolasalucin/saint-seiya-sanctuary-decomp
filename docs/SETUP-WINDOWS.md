@@ -1,7 +1,7 @@
 # Instalación del entorno en Windows
 
-> **Solo para jugar:** alcanza con Git, Python 3, CMake, Ninja y llvm-mingw (comandos en `README.md`). Lo de abajo es el entorno de
-> desarrollo, y su script **no** instala llvm-mingw ni Python.
+> **Solo para jugar:** no hace falta nada de esto. El paquete trae `saintseiya.exe` y `launcher.exe` ya compilados (ver «Cómo jugar» en
+> `README.md`). Lo de abajo es el entorno de desarrollo, y su script **no** instala llvm-mingw ni Python.
 
 Todos los comandos son para PowerShell, parado en la raíz del repo. Solo el paso 1 pide permisos de administrador (UAC),
 por las Build Tools de Visual Studio. Después de cada bloque que cambie variables o el PATH, cerrá y abrí la terminal.

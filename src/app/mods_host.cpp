@@ -1,0 +1,277 @@
+#include "app/mods_host.hpp"
+
+#include "assets/cmps.hpp"
+#include "mods/adx.hpp"
+#include "mods/image.hpp"
+
+#include "ps2/custom_audio.hpp"
+#include "ps2/texture_mods.hpp"
+
+#include <algorithm>
+#include <atomic>
+#include <cstdio>
+#include <fstream>
+#include <iterator>
+#include <map>
+#include <mutex>
+#include <random>
+#include <set>
+#include <stdexcept>
+#include <thread>
+
+namespace app {
+namespace {
+
+namespace fs = std::filesystem;
+using Bytes = std::vector<std::uint8_t>;
+
+std::uint64_t mix(std::uint64_t h, const void *data, std::size_t size) {
+    const auto *p = static_cast<const std::uint8_t *>(data);
+    for (std::size_t i = 0; i < size; ++i) h = (h ^ p[i]) * 0x100000001B3ull;
+    return h;
+}
+std::uint64_t mix(std::uint64_t h, const std::string &text) { return mix(h, text.c_str(), text.size() + 1); }
+constexpr std::uint64_t kSeed = 0xCBF29CE484222325ull;
+
+// La suma del archivo del autor de un sonido, guardada junto al convertido (su nombre ya cambia si el archivo cambia de ruta, largo o fecha):
+// un pack de doblaje se lee entero una sola vez.
+std::uint64_t source_sum(const fs::path &source, const fs::path &made) {
+    const fs::path note = fs::path(made).replace_extension(".sum");
+    std::string text;
+    if (std::ifstream in(note); in >> text && text.size() == 16 && text.find_first_not_of("0123456789abcdef") == std::string::npos)
+        return std::stoull(text, nullptr, 16);  // si quedo a medias (un corte de luz), no tiene 16 cifras y se vuelve a sumar
+    const std::uint64_t sum = mods::file_sum(source);
+    char line[24];
+    std::snprintf(line, sizeof line, "%016llx\n", static_cast<unsigned long long>(sum));
+    std::ofstream(note, std::ios::binary) << line;  // si no se puede escribir, se vuelve a sumar la proxima vez
+    return sum;
+}
+
+// La mitad de los núcleos: preparar los mods no tiene que frenar la PC.
+unsigned workers() { return std::clamp(std::thread::hardware_concurrency() / 2, 1u, 8u); }
+
+// El sonido del mod, con la forma del original. Lanza con el motivo si no se puede.
+Bytes convert(const mods::Plan::Sound &sound, const mods::Sound &original, std::uint32_t count) {
+    const Bytes file = mods::read_file(sound.file);
+    ps2::custom_audio::Pcm pcm;
+    std::string why;
+    const bool ogg = file.size() >= 4 && std::equal(file.begin(), file.begin() + 4, "OggS");
+    if (!(ogg ? ps2::custom_audio::decode_ogg(file, pcm, why) : ps2::custom_audio::parse_wav(file, pcm, why))) throw std::runtime_error(why);
+    pcm = ps2::custom_audio::convert(pcm, static_cast<int>(original.channels), static_cast<int>(original.rate));
+    const auto frames = static_cast<std::uint32_t>(pcm.samples.size() / original.channels);
+    if (!frames) throw std::runtime_error("no tiene sonido");
+    if (original.loop) {
+        const mods::LoopPoints points = mods::loop_points(original, count, frames);
+        if (points.start) {
+            Bytes looped = mods::with_loop(ps2::custom_audio::encode_adx(pcm, false), points);
+            if (!looped.empty()) return looped;
+        }
+    }
+    return ps2::custom_audio::encode_adx(pcm, original.loop);
+}
+
+void write(const fs::path &file, const Bytes &bytes) {
+    const fs::path part = fs::path(file).replace_extension(".part");
+    {
+        std::ofstream out(part, std::ios::binary);
+        if (!out.write(reinterpret_cast<const char *>(bytes.data()), static_cast<std::streamsize>(bytes.size())).flush()) throw std::runtime_error("no se puede escribir " + assets::utf8(part));
+    }
+    fs::rename(part, file);
+}
+
+}
+
+bool prepare_mods(const SetupOptions &options, const fs::path &folder, const std::vector<std::string> &names, const fs::path &cache, bool purge, ActiveMods &out) {
+    out = {};
+    std::error_code error;
+    if (!names.empty()) {
+        out.plan = mods::plan(assets::game_files(options.assets), folder, names);
+        for (const std::string &note : out.plan.notes) std::fprintf(stderr, "[mods] %s\n", note.c_str());
+    }
+    out.files = out.plan.files;
+
+    struct Job {
+        const mods::Plan::Sound *sound;
+        mods::Sound original;
+        std::uint32_t count = 0;
+        fs::path made;
+        bool ready = false;
+    };
+    std::vector<Job> jobs;
+    std::set<fs::path> used;
+    for (const mods::Plan::Sound &sound : out.plan.sounds) {
+        Job job{.sound = &sound, .original = {}, .count = 0, .made = {}, .ready = false};
+        Bytes head(64);
+        std::ifstream(sound.original, std::ios::binary).read(reinterpret_cast<char *>(head.data()), 64);
+        if (!mods::adx_head(head, job.original, job.count)) {
+            std::fprintf(stderr, "[mods] %s: el original no es un sonido conocido\n", sound.key.c_str());
+            continue;
+        }
+        const std::uint64_t size = fs::file_size(sound.file, error);
+        const auto when = fs::last_write_time(sound.file, error).time_since_epoch().count();
+        const std::uint32_t shape[] = {1, job.original.channels, job.original.rate, job.original.loop, job.original.loop_start, job.original.loop_end, job.count};
+        std::uint64_t h = mix(kSeed, assets::utf8(fs::absolute(sound.file, error)));
+        h = mix(mix(mix(h, &size, sizeof size), &when, sizeof when), shape, sizeof shape);
+        char name[24];
+        std::snprintf(name, sizeof name, "%016llx.adx", static_cast<unsigned long long>(h));
+        job.made = cache / name;
+        job.ready = fs::is_regular_file(job.made, error);
+        used.insert(job.made), used.insert(fs::path(job.made).replace_extension(".sum"));
+        jobs.push_back(std::move(job));
+    }
+    if (purge)
+        for (const fs::directory_entry &e : fs::directory_iterator(cache, error))
+            if (!used.contains(e.path())) fs::remove(e.path(), error);
+
+    std::vector<Job *> todo;
+    for (Job &job : jobs)
+        if (!job.ready) todo.push_back(&job);
+    if (!todo.empty()) {
+        fs::create_directories(cache);
+        std::fprintf(stderr, "[mods] %zu sonidos por convertir\n", todo.size());
+        std::mutex lock;
+        const auto work = [&](const Progress &progress) {
+            std::atomic<std::size_t> done{0};
+            mods::in_parallel(todo.size(), workers(), [&](std::size_t i) {
+                Job &job = *todo[i];
+                Bytes made;
+                try {
+                    made = convert(*job.sound, job.original, job.count);
+                } catch (const std::exception &e) {
+                    const std::lock_guard hold(lock);
+                    std::fprintf(stderr, "[mods] %s no se usa: %s\n", assets::utf8(job.sound->file).c_str(), e.what());
+                }
+                if (!made.empty()) write(job.made, made), job.ready = true;  // sin lugar en el disco: se corta todo
+                if (!progress(static_cast<double>(++done) / static_cast<double>(todo.size()))) throw std::runtime_error("cancelado");
+            });
+        };
+        SetupOptions quiet = options;
+        quiet.headless = options.headless || todo.size() < 20;  // unos pocos no llegan a un segundo
+        if (!with_progress(quiet, "preparando los mods", work)) return false;
+    }
+
+    std::size_t sounds = 0;
+    std::map<std::string, fs::path> source;  // el archivo del autor del mod: el convertido podría variar de una PC a otra en el último bit
+    for (const Job &job : jobs)
+        if (const std::string key = assets::lower(job.sound->key); job.ready) out.files[key] = job.made, source[key] = job.sound->file, ++sounds;
+    if (!out.files.empty()) {
+        out.id = kSeed;
+        for (const auto &[key, file] : out.files) {  // en orden alfabético: igual en las dos PC
+            const auto made_from = source.find(key);
+            std::uint64_t size = 0, sum = 0;
+            try {
+                size = fs::file_size(file);  // sin leerlo no se puede comparar: va por el mismo aviso
+                sum = made_from != source.end() ? source_sum(made_from->second, file) : mods::file_sum(file);
+            } catch (const std::exception &e) {
+                // Se juega igual, pero sin saber que tiene no se puede comparar con nadie: un valor al azar hace que ONLINE no empareje.
+                std::fprintf(stderr, "[mods] %s; ONLINE no va a poder comparar los mods\n", e.what());
+                sum = (static_cast<std::uint64_t>(std::random_device{}()) << 32) ^ std::random_device{}();
+            }
+            out.id = mix(mix(out.id, key), &size, sizeof size);
+            out.id = mix(out.id, &sum, sizeof sum);
+        }
+    }
+    if (!names.empty())
+        std::fprintf(stderr, "[mods] en uso: %zu archivos, %zu sonidos, %zu imágenes\n", out.plan.files.size(), sounds, out.plan.pictures.size());
+    return true;
+}
+
+void use_pictures(const mods::Plan &plan) {
+    namespace tm = ps2::texture_mods;
+    std::map<fs::path, std::vector<const mods::Plan::Picture *>> files;
+    for (const mods::Plan::Picture &p : plan.pictures) files[p.source].push_back(&p);
+    const std::vector<std::pair<fs::path, std::vector<const mods::Plan::Picture *>>> jobs(files.begin(), files.end());
+    std::vector<std::vector<tm::Picture>> found(jobs.size());
+    std::atomic<std::size_t> rejected{0};
+    std::mutex lock;
+    const auto reject = [&](const mods::Plan::Picture &p, const char *why) {
+        if (rejected++ >= 20) return;
+        const std::lock_guard hold(lock);
+        std::fprintf(stderr, "[mods] %s no se usa: %s\n", assets::utf8(p.png).c_str(), why);
+    };
+    mods::in_parallel(jobs.size(), workers(), [&](std::size_t i) {
+        std::vector<mods::Image> images;
+        try {
+            images = mods::images(assets::unpack(mods::read_file(jobs[i].first)));
+        } catch (const std::exception &) {
+        }
+        for (const mods::Plan::Picture *p : jobs[i].second) {
+            if (p->index >= images.size()) {
+                reject(*p, "el original no tiene esa imagen");
+                continue;
+            }
+            const mods::Image &image = images[p->index];
+            if (image.indexed() ? image.colors.empty() || image.color_format != mods::Image::rgba8888 : image.format != mods::Image::rgba8888) {
+                reject(*p, "el original no trae sus colores y el juego se los pone después");
+                continue;
+            }
+            tm::Picture out;
+            Bytes head(24);
+            std::ifstream(p->png, std::ios::binary).read(reinterpret_cast<char *>(head.data()), 24);
+            if (!mods::png_size(head, out.png_w, out.png_h)) {
+                reject(*p, "no es un PNG");
+                continue;
+            }
+            out.file = assets::utf8(p->png);
+            out.kind = image.format;
+            out.w = image.width, out.h = image.height;
+            out.pixels = tm::bytes(image.pixels.data(), image.pixels.size());
+            out.palette = image.indexed() ? tm::bytes(image.colors.data(), image.colors.size() * 4) : 0;
+            found[i].push_back(std::move(out));
+        }
+    });
+    std::vector<tm::Picture> all;
+    for (auto &f : found) std::move(f.begin(), f.end(), std::back_inserter(all));
+    if (!plan.pictures.empty()) std::fprintf(stderr, "[mods] %zu imágenes listas, %zu que no se pueden usar\n", all.size(), rejected.load());
+    tm::set(std::move(all));
+}
+
+bool export_mods(const SetupOptions &options, const fs::path &folder) {
+    std::fprintf(stderr, "[mods] plantilla en %s\n", assets::utf8(folder).c_str());
+    mods::Exported e;
+    const bool whole = with_progress(options, "exportando la plantilla para mods", [&](const Progress &progress) {
+        e = mods::export_base(assets::game_files(options.assets), folder, workers(), [&](std::size_t done, std::size_t total) {
+            if (!progress(static_cast<double>(done) / static_cast<double>(total))) throw std::runtime_error("cancelado");
+        });
+    });
+    if (!whole) return false;
+    std::fprintf(stderr, "[mods] %zu sonidos y %zu imágenes nuevos, %zu que ya estaban, %zu sin convertir\n", e.sounds, e.pictures, e.kept, e.failed);
+    if (!options.headless)
+        platform::message(nullptr, false, "Plantilla para mods", "Quedó en " + assets::utf8(folder) + "\n\n" + std::to_string(e.sounds + e.kept + e.pictures) + " archivos. LEEME.txt explica cómo armar un mod.");
+    return true;
+}
+
+void latino_voice(const fs::path &card, const fs::path &folder, std::vector<std::string> &names) {
+    std::ifstream in(fs::path(card).concat(".voz"));
+    std::string word;
+    if (!(in >> word) || word != "latino") return;
+    std::error_code error;
+    std::vector<std::string> dubs;
+    for (fs::directory_iterator it(folder, error), end; !error && it != end; it.increment(error))
+        if (std::error_code bad; it->is_directory(bad) && fs::is_regular_file(it->path() / "VOZ_LATINA", bad)) dubs.push_back(assets::utf8(it->path().filename()));
+    std::sort(dubs.begin(), dubs.end());
+    if (dubs.empty()) return;
+    std::vector<std::string> order = dubs;
+    for (const std::string &name : names)
+        if (std::find(dubs.begin(), dubs.end(), name) == dubs.end()) order.push_back(name);
+    if (order != names) std::fprintf(stderr, "[mods] voz latina: los mods de doblaje van primero\n");
+    names = std::move(order);
+}
+
+bool latino_voice_label(const ActiveMods &mods) {
+    for (const auto &[key, path] : mods.files) {
+        if (!key.ends_with("title/msg_option.bin")) continue;
+        std::ifstream in(path, std::ios::binary);
+        const Bytes d{std::istreambuf_iterator<char>(in), {}};
+        const auto u16 = [&](std::size_t at) -> std::size_t { return at + 2 <= d.size() ? static_cast<std::size_t>(d[at] | d[at + 1] << 8) : 0u; };
+        const auto u32 = [&](std::size_t at) -> std::size_t { return u16(at) | u16(at + 2) << 16; };
+        const std::size_t languages = u16(4);
+        if (d.size() < 8 || d[0] != 'F' || d[1] != 'J' || d[2] != 'F' || languages == 0) return false;
+        for (std::size_t i = 0; i < languages; ++i)
+            if (u16(u32(8 + 4 * i)) < 67) return false;
+        return true;
+    }
+    return false;
+}
+
+}

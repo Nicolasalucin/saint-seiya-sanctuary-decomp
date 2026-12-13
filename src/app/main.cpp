@@ -1,0 +1,596 @@
+// saintseiya: el juego recompilado sobre el host propio (docs/ARCHITECTURE_NATIVE.md). Es el único archivo que conoce a la vez el runtime
+// (ps2/...) y la plataforma. Siempre corre en modo exacto: no ofrece ninguna opción que recorte efectos.
+#include "app/mods_host.hpp"
+#include "app/settings.hpp"
+#include "app/setup.hpp"
+#include "assets/asset_disc.hpp"
+#include "assets/install.hpp"
+#include "interp/recording.hpp"
+#include "interp/timeline.hpp"
+#include "net/code.hpp"
+#include "online/play.hpp"
+#include "platform/entry.hpp"
+#include "platform/platform.hpp"
+
+#include "big_stack_thread.hpp"
+#include "ps2/aspect.hpp"
+#include "ps2/disc.hpp"
+#include "ps2/memory.hpp"
+#include "ps2/os.hpp"
+#include "ps2/system.hpp"
+#include "ps2/video.hpp"
+
+#include <atomic>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <algorithm>
+#include <fstream>
+#include <iterator>
+#include <memory>
+#include <string>
+#include <thread>
+#include <vector>
+
+void register_generated_code();
+void register_generated_vu();
+
+namespace ps2::gs::gpu {
+// Del runtime (gs/gpu/gpu.cpp): una imagen RGBA encima de la del juego, en pixeles de la ventana; sin imagen se saca. Desde el hilo que dibuja.
+void set_overlay(const std::uint32_t *rgba, std::uint32_t width, std::uint32_t height, std::uint32_t x, std::uint32_t y);
+}
+
+namespace {
+
+namespace fs = std::filesystem;
+
+struct Args {
+    fs::path assets, saves;
+    app::SetupOptions setup;
+    app::Settings settings;
+    std::optional<fs::path> settings_file;  // dónde guardar lo que se cambie jugando; vacío en las pruebas
+    bool install_only = false;
+    std::string record;
+    fs::path online_prepare;  // proceso auxiliar: dejar ahí el estado con el que empiezan las peleas online
+    bool online_menu = false;
+    online::Options online;
+    fs::path mods;                        // la carpeta de los mods
+    std::optional<fs::path> export_base;  // --export-mod-base
+    std::uint64_t mods_id = 0;
+    bool keyboard_p2 = false;  // --teclado-2p
+};
+
+int usage(int code) {
+    std::fprintf(stderr,
+                 "saintseiya [opciones]\n"
+                 "  --iso <archivo>           imagen del disco para la primera instalación (si no, se busca al lado del programa o se pregunta)\n"
+                 "  --assets <carpeta>        dónde está o va la instalación (por omisión, assets junto al programa)\n"
+                 "  --saves <carpeta>         memory card, estados y registro (por omisión, saves junto al programa)\n"
+                 "  --install-only            instalar y salir\n"
+                 "  --backend auto|opengl     API gráfica de la plataforma; el juego todavía se dibuja siempre con la automática\n"
+                 "  --teclado-2p              el jugador 2 siempre enchufado (quieto si no hay otro mando); con un mando, el teclado es el jugador 2\n"
+                 "  --fullscreen, --windowed  pantalla completa sin bordes (por omisión) o ventana; jugando, F11 o Alt+Intro\n"
+                 "  --aspect 16:9|4:3         16:9 (por omisión) llena la ventana y muestra más arena a los lados; 4:3 es la imagen original. Jugando, F10\n"
+                 "  --menus completa|clasico  Menús en 16:9: título, video e ilustraciones en pantalla completa sin bandas (por omisión), o en 4:3 clásico. Jugando, F9\n"
+                 "  --interpolation on|off    imágenes intermedias entre las del juego, que sigue a su velocidad (por omisión, on). Jugando, F8\n"
+                 "  --fps-limit <límite>      vsync (por omisión), 50, 60, 120, 144 o ilimitado; con interpolación. Jugando, F7\n"
+                 "  --scale 1x|1.5x|2x|3x|4x  resolución interna (por omisión, 1x); 2x pide una placa de video con cuatro veces más capacidad\n"
+                 "  --look nitida|pixeles|suave   cómo se agranda la imagen hasta la ventana (por omisión, nitida: bordes y letras nítidos). Jugando, F6\n"
+                 "  --mods <nombre,nombre>    carpetas de mods/ en uso, la de más prioridad primero; \"\" es ninguna\n"
+                 "  --export-mod-base [carpeta]    escribir los sonidos en WAV y las imágenes en PNG (por omisión, en mod_templates) y salir\n"
+                 "  --online-port <puerto>    puerto UDP de la sala de ONLINE (por omisión, 47201)\n"
+                 "  --online-address <codigo|ip[:puerto]>   lo que propone JOIN\n"
+                 "  --online-delay auto|0..8 cuadros de 20 ms entre el mando y el juego, en una pelea online (por omisión, según el ping)\n"
+                 "  --online-battle 1v1|3v3   con qué abre la sala la regla BATTLE (por omisión, 1v1)\n"
+                 "  --online-revives off|1|2|3   con qué abre la sala la regla REVIVES (por omisión, off)\n"
+                 "Pantalla, aspecto, menús, interpolación, límite, escala, imagen, mods y API se guardan en saves/saintseiya.ini; lo que se pide acá vale solo para esta vez.\n"
+                 "En el mismo archivo: contador_fps, audio_hd, teclado_2p y las teclas del jugador 1 (tecla_<boton>), que arma launcher.exe.\n"
+                 "Para pruebas:\n"
+                 "  --headless                sin ventana ni sonido, a toda velocidad, en 4:3 salvo que se pida --aspect\n"
+                 "  --frames <n>              terminar después de n cuadros\n"
+                 "  --press <cuadro:boton[+boton][:cuadros]>   entrada programada\n"
+                 "  --frames-dir <carpeta> --frame-every <n>   guardar capturas (con --headless)\n"
+                 "  --memcard <archivo>       otra memory card\n"
+                 "  --online-menu             la opción ONLINE también sin ventana\n"
+                 "  --online-press <cuadro:boton[+boton][:cuadros]>   entrada programada, contando desde que empieza la pelea online\n"
+                 "  --online-check <n>        comparar y anotar toda la memoria cada n cuadros de la pelea online\n"
+                 "  --online-frames <n>       dejar la pelea online en ese cuadro\n"
+                 "  --record <archivo>        guardar las fotos de cámara y luchadores para saintseiya_viewer \n");
+    return code;
+}
+
+// Lo que pasa al final de cada cuadro de video del juego, en el hilo del juego.
+struct Watcher {
+    interp::Timeline timeline;
+    std::unique_ptr<interp::Recorder> recorder;
+    void frame(double now) {
+        const interp::Snapshot s = interp::capture([](std::uint32_t at, void *out, std::size_t size) {
+            if (at >= ps2::kRamSize || size > ps2::kRamSize - at) return false;
+            std::memcpy(out, ps2::g_ram + at, size);
+            return true;
+        });
+        timeline.push(s, now);
+        if (recorder) recorder->add(ps2::frames_run(), s);
+    }
+    void report() const {
+        const interp::Stats s = timeline.stats();
+        std::fprintf(stderr, "[interp] %llu fotos, %llu estados nuevos, %llu cortes, último paso %.1f ms\n", static_cast<unsigned long long>(s.pushed),
+                     static_cast<unsigned long long>(s.updates), static_cast<unsigned long long>(s.cuts), s.step * 1000);
+    }
+};
+
+// El contador de FPS (contador_fps = si): "60 FPS" con una letra de 3x5 agrandada, en un recuadro oscuro arriba a la izquierda.
+void show_fps(double fps) {
+    static const std::pair<char, const char *> kGlyphs[] = {
+        {'0', "111101101101111"}, {'1', "010110010010111"}, {'2', "111001111100111"}, {'3', "111001111001111"}, {'4', "101101111001001"},
+        {'5', "111100111001111"}, {'6', "111100111101111"}, {'7', "111001001001001"}, {'8', "111101111101111"}, {'9', "111101111001111"},
+        {'F', "111100110100100"}, {'P', "111101111100100"}, {'S', "111100111001111"}, {' ', "000000000000000"}};
+    constexpr std::uint32_t kZoom = 3, kPad = 6;
+    char text[16];
+    std::snprintf(text, sizeof text, "%d FPS", static_cast<int>(std::lround(std::clamp(fps, 0.0, 999.0))));
+    const std::uint32_t chars = static_cast<std::uint32_t>(std::strlen(text)), w = chars * 4 * kZoom - kZoom + 2 * kPad, h = 5 * kZoom + 2 * kPad;
+    std::vector<std::uint32_t> rgba(std::size_t{w} * h, 0xB0000000u);  // negro al 70 %
+    for (std::uint32_t c = 0; c < chars; ++c)
+        for (const auto &[letter, bits] : kGlyphs)
+            if (letter == text[c])
+                for (std::uint32_t i = 0; i < 15; ++i)
+                    if (bits[i] == '1')
+                        for (std::uint32_t dy = 0; dy < kZoom; ++dy)
+                            for (std::uint32_t dx = 0; dx < kZoom; ++dx)
+                                rgba[std::size_t{kPad + (i / 3) * kZoom + dy} * w + kPad + c * 4 * kZoom + (i % 3) * kZoom + dx] = 0xFF6EE6F0u;  // amarillo claro
+    ps2::gs::gpu::set_overlay(rgba.data(), w, h, 12, 12);
+}
+
+// El juego va a su velocidad: un cuadro cada 20 ms (PAL). La cola de sonido corrige el período hasta 1 % para no quedarse corta ni crecer.
+class Pace {
+public:
+    void wait(const platform::Audio &audio) {
+        constexpr double kQueueMs = 60;
+        const double steer = audio.ok() ? std::clamp((audio.queued_ms() - kQueueMs) / kQueueMs * 0.02, -0.01, 0.01) : 0.0;
+        const double period = (ps2::g_options.pal ? 1 / 50.0 : 1001 / 60000.0) * (1 + steer), now = platform::seconds();
+        if (next_ && now < next_ + 2 * period) platform::sleep_until(next_ += period);
+        else next_ = now;  // más de dos cuadros tarde (una carga): se cuenta desde acá en vez de correr para alcanzar
+    }
+
+private:
+    double next_ = 0;
+};
+
+int emulate() {
+    std::string program, why;
+    std::vector<std::uint8_t> elf;
+    if (!ps2::disc::read_boot_elf(program, elf, why)) {
+        std::fprintf(stderr, "[elf] %s\n", why.c_str());
+        return 1;
+    }
+    ps2::g_options.program_path = program;
+    std::uint32_t entry = 0;
+    if (!ps2::load_elf(std::span<const std::uint8_t>(elf), entry)) return 1;
+    std::vector<std::uint8_t>().swap(elf);
+    ps2::boot(entry, {program});
+    const int result = ps2::run();
+    ps2::flush_memory_card();
+    return result;
+}
+
+void save_picture(const std::string &folder, const std::uint32_t *rgba, std::uint32_t width, std::uint32_t height) {
+    if (!ps2::frame_capture_requested(ps2::picture_frame())) return;
+    char name[48];
+    std::snprintf(name, sizeof name, "/frame_%05u.ppm", ps2::picture_frame());
+    std::FILE *f = ps2::os::open(folder + name, "wb");
+    if (!f) return;
+    std::vector<std::uint8_t> rows;
+    rows.reserve(std::size_t{width} * height * 3);
+    for (std::size_t i = 0; i < std::size_t{width} * height; ++i)
+        for (int shift = 0; shift < 24; shift += 8) rows.push_back(static_cast<std::uint8_t>(rgba[i] >> shift));
+    std::fprintf(f, "P6\n%u %u\n255\n", width, height);
+    std::fwrite(rows.data(), 1, rows.size(), f);
+    std::fclose(f);
+}
+
+void start_threads() {
+    ps2::start_render_thread();
+    ps2::start_vu_thread();
+    std::thread(ps2::run_vu_thread).detach();
+}
+
+int run_headless(Watcher *watcher) {
+    ps2::init_graphics();
+    ps2::g_options.on_vblank = [watcher] {
+        ps2::post_present();
+        if (watcher) watcher->frame(static_cast<double>(ps2::frames_run()) / 50.0);
+    };
+    const std::string folder = std::exchange(ps2::g_options.frames_dir, {});  // las capturas las guarda este hilo, no el del juego
+    ps2::g_options.sync_pictures = true;
+    start_threads();
+    std::atomic<bool> done{false};
+    int result = 0;
+    ps2::host::BigStackThread game([&] {
+        result = emulate();
+        done = true;
+        ps2::wake_render_thread();
+    });
+    std::function<void(const std::uint32_t *, std::uint32_t, std::uint32_t)> save;
+    if (!folder.empty()) save = [&](const std::uint32_t *rgba, std::uint32_t w, std::uint32_t h) { save_picture(folder, rgba, w, h); };
+    // Sin capturas igual se lee cada imagen: esa lectura es lo unico que hace esperar a la placa sin ventana. Sin ella, en Direct3D 12
+    // el trabajo encolado crecia sin tope (de 1,4 a 7 GB en 40 s) hasta "Parent device is lost" (error #149).
+    else save = [](const std::uint32_t *, std::uint32_t, std::uint32_t) {};
+    while (!done)
+        if (ps2::render_pending(false, save, nullptr, 8.0) == ps2::Rendered::idle) ps2::wait_render_work(4);
+    game.join();
+    return result;
+}
+
+bool attach(platform::Window &window) {
+    const platform::NativeWindow n = window.native();
+    ps2::WindowTarget t;
+    switch (n.kind) {
+    case platform::NativeWindow::win32: t.kind = ps2::WindowTarget::Win32; break;
+    case platform::NativeWindow::x11: t.kind = ps2::WindowTarget::X11; break;
+    case platform::NativeWindow::wayland: t.kind = ps2::WindowTarget::Wayland; break;
+    case platform::NativeWindow::metal: t.kind = ps2::WindowTarget::Metal; break;
+    case platform::NativeWindow::none: return false;
+    }
+    t.display = n.display;
+    t.window = n.window;
+    t.surface = n.surface;
+    window.size(t.width, t.height);
+    return ps2::attach_window(t);
+}
+
+void give_pads(platform::Window &window) {
+    for (int port = 0; port < 2; ++port) {
+        const platform::Pad &p = window.pad(port);
+        ps2::set_pad_connected(port, p.connected);
+        ps2::set_pad_buttons(p.buttons, port);
+        for (int axis = 0; axis < 4; ++axis) ps2::set_pad_axis(axis, p.axes[static_cast<std::size_t>(axis)], port);
+        ps2::set_pad_pressure(8, p.l2, port);
+        ps2::set_pad_pressure(9, p.r2, port);
+        const std::uint16_t motors = ps2::pad_rumble(port);
+        window.rumble(port, (motors >> 8) < 16 ? 0.0 : std::sqrt((motors >> 8) / 255.0), motors & 1u ? 0.6 : 0.0);
+    }
+}
+
+// La opción ONLINE. Sus carteles salen de los archivos del juego del usuario; si no se pueden armar, el menú queda como el original.
+std::unique_ptr<online::Play> make_online(const Args &args) {
+    const auto bytes = [&](const char *name) {
+        std::ifstream in(args.assets / name, std::ios::binary);
+        return std::vector<std::uint8_t>(std::istreambuf_iterator<char>(in), {});
+    };
+    try {
+        std::string program, why;
+        std::vector<std::uint8_t> elf;
+        if (!ps2::disc::read_boot_elf(program, elf, why)) throw std::runtime_error(why);
+        online::Options o = args.online;
+        o.assets = args.assets, o.saves = args.saves;
+        o.build = online::build_id(elf, args.assets, args.mods_id);
+        o.mods = args.settings.mods;
+        o.port = args.settings.online_port, o.delay = args.settings.online_delay, o.address = args.settings.online_address;
+        return std::make_unique<online::Play>(std::move(o), online::Art(bytes("DATA/AFSDATA/CHARSEL/CHARSELPARTS_UK.TPL"), bytes("DATA/AFSDATA/FONT/FONT.BIN")));
+    } catch (const std::exception &e) {
+        std::fprintf(stderr, "[online] sin la opción ONLINE: %s\n", e.what());
+        return nullptr;
+    }
+}
+
+int run_window(const Args &args, Watcher *watcher, online::Play *play) {
+    platform::WindowOptions options;
+    app::Settings settings = args.settings;
+    options.fullscreen = settings.fullscreen;
+    options.keyboard_p2 = args.keyboard_p2 || settings.keyboard_p2;
+    options.keys = settings.keys;
+    if (settings.aspect == app::Aspect::wide) options.width = 1280;
+    platform::Window window(options);
+    // La imagen toma la forma de la ventana. Con un tamaño imposible (un sistema que informa cualquier cosa) se deja la anterior.
+    const auto shape = [&] {
+        constexpr std::uint32_t kLargest = 8192;  // lo más grande que garantiza una GPU con WebGPU
+        std::uint32_t w = 0, h = 0;
+        window.size(w, h);
+        if (!w || !h || w > kLargest || h > kLargest) return;
+        ps2::resize_window(w, h);
+        if (play && play->in_match()) return;  // los dos lados juegan con el aspecto de la sala
+        const float aspect = app::picture_aspect(settings.aspect, w, h);
+        if (ps2::g_picture_aspect.exchange(aspect) != aspect)
+            std::fprintf(stderr, "[window] %ux%u, imagen de %.3f:1 (%s)\n", w, h, static_cast<double>(aspect), settings.aspect == app::Aspect::wide ? "16:9" : "4:3");
+    };
+    shape();
+    ps2::g_picture_fill = settings.menus == app::Menus::fill;
+    ps2::init_graphics();
+    if (!attach(window)) {
+        platform::message(&window, true, options.title, "No se encontró una tarjeta gráfica con Vulkan, Direct3D 12 o Metal, que el juego todavía necesita.");
+        return 1;
+    }
+    platform::Audio audio;
+    if (audio.ok()) ps2::set_audio_sink([&](const std::int16_t *s, std::size_t n) { audio.push(s, n); });
+    else std::fprintf(stderr, "[audio] sin sonido: %s\n", audio.why().c_str());
+    std::fprintf(stderr, "[window] SDL3, pantalla de %.0f Hz\n", window.refresh_rate());
+    Pace pace;
+    ps2::g_options.on_vblank = [&] {
+        ps2::post_present();
+        if (watcher) watcher->frame(platform::seconds());
+        pace.wait(audio);
+    };
+    start_threads();
+    std::atomic<bool> done{false};
+    int result = 0;
+    ps2::host::BigStackThread game([&] {
+        result = emulate();
+        done = true;
+        ps2::wake_render_thread();
+    });
+    const bool scripted = !ps2::g_options.presses.empty();  // con entrada programada el teclado no se mezcla
+    double told_at = platform::seconds(), fps_at = told_at;
+    std::uint64_t fps_shown = ps2::pictures_shown();
+    std::uint64_t told_frames = 0, told_shown = ps2::pictures_shown();
+    // La interpolación (gs/gpu/motion.cpp) dibuja entre dos imágenes del juego; el límite solo cuenta con ella encendida.
+    bool paced = false;
+    const auto smooth = [&] {
+        const double refresh = window.refresh_rate(), rate = app::limit_rate(settings.limit, refresh);
+        ps2::set_motion(settings.interpolation);
+        ps2::set_motion_rate(rate);
+        // Apagada desde el arranque, la ventana presenta como eligió el runtime (PS2_NO_LIMIT y PS2_PRESENT_MODE incluidos).
+        if (settings.interpolation || paced) ps2::set_tear_free(!settings.interpolation || (rate > 0 && rate <= refresh + 1));
+        paced = paced || settings.interpolation;
+    };
+    smooth();
+    ps2::set_video_options(app::look_code(settings.look));
+    bool closing = false;
+    app::Settings saved = settings;
+    bool matched = false;
+    while (!done) {
+        if (play) window.typing(play->typing() && !play->in_match());  // antes de poll(): el texto de este cuadro ya va como texto
+        if (!window.poll() && !closing) {
+            closing = true;
+            ps2::halt("se cerró la ventana");
+        }
+        const bool match = play && play->in_match();
+        if (play && !match) {
+            if (const std::string typed = window.typed(); !typed.empty()) play->type(typed);
+            if (const std::string copy = play->take_copy(); !copy.empty()) platform::copy_text(copy);
+            settings.online_address = play->address();
+        }
+        if (matched && !match) {
+            shape();
+            ps2::g_picture_fill = settings.menus == app::Menus::fill;
+        }
+        matched = match;
+        if (window.key_pressed("F10") && !match) {
+            settings.aspect = settings.aspect == app::Aspect::wide ? app::Aspect::classic : app::Aspect::wide;
+            shape();
+        }
+        if (window.key_pressed("F9") && !match) {
+            settings.menus = settings.menus == app::Menus::fill ? app::Menus::classic : app::Menus::fill;
+            ps2::g_picture_fill = settings.menus == app::Menus::fill;
+            std::fprintf(stderr, "[window] menús en 16:9: %s\n", settings.menus == app::Menus::fill ? "pantalla completa sin bandas" : "4:3 clásico");
+        }
+        if (window.key_pressed("F6")) {
+            settings.look = app::next_look(settings.look);
+            ps2::set_video_options(app::look_code(settings.look));
+            std::fprintf(stderr, "[window] imagen: %s\n", app::look_name(settings.look));
+        }
+        if (window.key_pressed("F8") || window.key_pressed("F7")) {
+            if (window.key_pressed("F8")) settings.interpolation = !settings.interpolation;
+            else settings.limit = app::next_limit(settings.limit);
+            smooth();
+            std::fprintf(stderr, "[window] interpolación: %s, límite de FPS: %s\n", settings.interpolation ? "encendida" : "apagada", app::limit_name(settings.limit));
+        }
+        settings.fullscreen = window.fullscreen();
+        if (settings != saved && args.settings_file) {
+            if (!app::save_settings(*args.settings_file, settings)) std::fprintf(stderr, "[opciones] no se pudo guardar %s\n", assets::utf8(*args.settings_file).c_str());
+        }
+        saved = settings;
+        if (!scripted) give_pads(window);
+        if (window.resized()) shape();
+        const double next = settings.interpolation ? ps2::motion_tick() : 0.004;
+        if (ps2::render_pending(true, nullptr, nullptr, settings.interpolation ? 2.0 : 8.0) == ps2::Rendered::idle) ps2::wait_render_work(std::min(4, static_cast<int>(next * 1000)));
+        if (const double now = platform::seconds(); settings.fps_counter && now - fps_at >= 1) {
+            const std::uint64_t shown = ps2::pictures_shown();
+            show_fps(static_cast<double>(shown - fps_shown) / (now - fps_at));
+            fps_at = now, fps_shown = shown;
+        }
+        if (const double now = platform::seconds(); now - told_at >= 5) {
+            const std::uint64_t frames = ps2::frames_run();
+            const std::uint64_t shown = ps2::pictures_shown();
+            std::fprintf(stderr, "[window] cuadro %llu: %.2f por segundo, %.1f imágenes por segundo en pantalla, %.0f ms de sonido en espera\n", static_cast<unsigned long long>(frames),
+                         static_cast<double>(frames - told_frames) / (now - told_at), static_cast<double>(shown - told_shown) / (now - told_at), audio.queued_ms());
+            told_at = now, told_frames = frames, told_shown = shown;
+        }
+    }
+    game.join();
+    ps2::set_audio_sink(nullptr);
+    return result;
+}
+
+}
+
+int platform_main(int argc, char **argv) {
+    const fs::path home = platform::program_folder();
+    Args args;
+    args.assets = home / "assets";
+    args.saves = home / "saves";
+    args.mods = home / "mods";
+    std::string memcard;
+    std::optional<bool> fullscreen;
+    std::optional<app::Aspect> aspect;
+    std::optional<app::Menus> menus;
+    std::optional<platform::Backend> backend;
+    std::optional<bool> interpolation;
+    std::optional<app::Limit> limit;
+    std::optional<app::Scale> scale;
+    std::optional<app::Look> look;
+    std::optional<std::uint16_t> online_port;
+    std::optional<std::optional<std::uint32_t>> online_delay;
+    std::string online_address;
+    std::optional<std::vector<std::string>> mod_names;
+    for (int i = 1; i < argc; ++i) {
+        const std::string a = argv[i];
+        const bool more = i + 1 < argc;
+        if (a == "--help" || a == "-h") return usage(0);
+        else if (a == "--iso" && more) args.setup.iso = assets::path_of(argv[++i]);
+        else if (a == "--assets" && more) args.assets = assets::path_of(argv[++i]);
+        else if (a == "--saves" && more) args.saves = assets::path_of(argv[++i]);
+        else if (a == "--memcard" && more) memcard = argv[++i];
+        else if (a == "--install-only") args.install_only = true;
+        else if (a == "--teclado-2p") args.keyboard_p2 = true;
+        else if (a == "--headless") args.setup.headless = true;
+        else if (a == "--fullscreen" || a == "--windowed") fullscreen = a == "--fullscreen";
+        else if (a == "--aspect" && more) {
+            aspect = app::parse_aspect(argv[++i]);
+            if (!aspect) return usage(2);
+        }
+        else if (a == "--menus" && more) {
+            menus = app::parse_menus(argv[++i]);
+            if (!menus) return usage(2);
+        }
+        else if (a == "--frames" && more) ps2::g_options.max_frames = std::strtoull(argv[++i], nullptr, 10);
+        else if (a == "--frames-dir" && more) ps2::g_options.frames_dir = argv[++i];
+        else if (a == "--frame-every" && more) ps2::g_options.frame_every = static_cast<std::uint32_t>(std::strtoul(argv[++i], nullptr, 10));
+        else if (a == "--record" && more) args.record = argv[++i];
+        else if (a == "--interpolation" && more) {
+            const std::string v = argv[++i];
+            if (v != "on" && v != "off") return usage(2);
+            interpolation = v == "on";
+        } else if (a == "--fps-limit" && more) {
+            limit = app::parse_limit(argv[++i]);
+            if (!limit) return usage(2);
+        } else if (a == "--scale" && more) {
+            scale = app::parse_scale(argv[++i]);
+            if (!scale) return usage(2);
+        } else if (a == "--look" && more) {
+            look = app::parse_look(argv[++i]);
+            if (!look) return usage(2);
+        } else if (a == "--backend" && more) {
+            backend = platform::parse_backend(argv[++i]);
+            if (!backend) return usage(2);
+        } else if (a == "--mods" && more) {
+            std::vector<std::string> bad;
+            mod_names = mods::split_names(argv[++i], &bad);
+            if (!bad.empty()) return usage(2);
+        } else if (a == "--export-mod-base") {
+            args.export_base = more && argv[i + 1][0] != '-' ? assets::path_of(argv[++i]) : home / "mod_templates";
+        } else if (a == "--online-port" && more) {
+            online_port = app::parse_port(argv[++i]);
+            if (!online_port) return usage(2);
+        } else if (a == "--online-delay" && more) {
+            online_delay = app::parse_delay(argv[++i]);
+            if (!online_delay) return usage(2);
+        } else if (a == "--online-address" && more) {
+            online_address = argv[++i];
+            if (!net::parse_target(online_address, online::kDefaultPort)) return usage(2);
+        } else if (a == "--online-battle" && more) {
+            const std::string v = argv[++i];
+            if (v != "1v1" && v != "3v3") return usage(2);
+            args.online.team = v == "3v3" ? 3 : 1;
+        } else if (a == "--online-revives" && more) {
+            const std::string v = argv[++i];
+            if (v != "off" && v != "0" && v != "1" && v != "2" && v != "3") return usage(2);
+            args.online.revives = static_cast<std::uint8_t>(v == "off" ? 0 : v[0] - '0');
+        } else if (a == "--online-prepare" && more) args.online_prepare = assets::path_of(argv[++i]);
+        else if (a == "--online-menu") args.online_menu = true;
+        else if (a == "--online-check" && more) args.online.check = static_cast<std::uint32_t>(std::strtoul(argv[++i], nullptr, 10));
+        else if (a == "--online-frames" && more) args.online.frames = static_cast<std::uint32_t>(std::strtoul(argv[++i], nullptr, 10));
+        else if (a == "--online-press" && more) {
+            ps2::Press press;
+            if (!ps2::parse_press(argv[++i], press)) return usage(2);
+            args.online.presses.push_back(press);
+        } else if (a == "--press" && more) {
+            ps2::Press press;
+            if (!ps2::parse_press(argv[++i], press)) return usage(2);
+            ps2::g_options.presses.push_back(press);
+        } else {
+            std::fprintf(stderr, "opción desconocida o incompleta: %s\n", a.c_str());
+            return usage(2);
+        }
+    }
+    if (!ps2::g_options.frames_dir.empty() && !args.setup.headless) return usage(2);
+    platform::log_to(args.saves / "saintseiya.log");
+
+    std::error_code error;
+    const fs::path options_file = args.saves / "saintseiya.ini";
+    std::vector<std::string> problems;
+    args.settings = app::load_settings(options_file, problems);
+    for (const std::string &line : problems) std::fprintf(stderr, "[opciones] %s: no se entiende «%s»\n", assets::utf8(options_file.filename()).c_str(), line.c_str());
+    // Lo pedido en la línea de órdenes manda, y entonces nada de esta corrida se guarda.
+    if (!fullscreen && !aspect && !menus && !backend && !interpolation && !limit && !scale && !look && !mod_names && !online_port && !online_delay && online_address.empty()) args.settings_file = options_file;
+    if (fullscreen) args.settings.fullscreen = *fullscreen;
+    if (aspect) args.settings.aspect = *aspect;
+    if (menus) args.settings.menus = *menus;
+    if (backend) args.settings.backend = *backend;
+    if (interpolation) args.settings.interpolation = *interpolation;
+    if (limit) args.settings.limit = *limit;
+    if (scale) args.settings.scale = *scale;
+    if (look) args.settings.look = *look;
+    if (mod_names) args.settings.mods = *mod_names;
+    if (online_port) args.settings.online_port = *online_port;
+    if (online_delay) args.settings.online_delay = *online_delay;
+    if (!online_address.empty()) args.settings.online_address = online_address;
+    if (args.setup.headless && aspect) ps2::g_picture_aspect = app::picture_aspect(*aspect, 16, 9), ps2::g_picture_fill = args.settings.menus == app::Menus::fill;
+    args.setup.backend = args.settings.backend;
+    args.setup.assets = args.assets;
+    args.setup.look_in = {home, home / "iso", fs::current_path(error), fs::current_path(error) / "iso"};
+    try {
+        if (!app::ensure_assets(args.setup)) return 1;
+        if (args.install_only) return 0;
+        if (args.export_base) return app::export_mods(args.setup, *args.export_base) ? 0 : 1;
+        // El proceso auxiliar de ONLINE comparte los sonidos ya convertidos del que lo llamó (saves/online/<sala>).
+        const bool helper = !args.online_prepare.empty();
+        const fs::path cache = (helper ? args.online_prepare.parent_path().parent_path() : args.saves) / "cache" / "audio";
+        app::ActiveMods active_mods;
+        // Voz «Latino» elegida en Opciones: el auxiliar de ONLINE recibe la lista ya ordenada (o.mods).
+        if (!helper) app::latino_voice(memcard.empty() ? args.saves / "memcard.ps2" : ps2::os::path(memcard), args.mods, args.settings.mods);
+        if (!app::prepare_mods(args.setup, args.mods, args.settings.mods, cache, !helper, active_mods)) return 0;
+        args.mods_id = active_mods.id;
+        if (!helper) app::use_pictures(active_mods.plan);
+        auto disc = std::make_shared<assets::AssetDisc>(args.assets, active_mods.files);
+        for (const std::string &note : disc->notes()) std::fprintf(stderr, "[mods] %s\n", note.c_str());
+        if (app::latino_voice_label(active_mods)) ps2::os::set_env("PS2_VOZ_LATINA", "1");  // Opciones > Voz ofrece «Latino»
+        // Paquete del idioma «Latino» (salida de tools/latino/build.py) en latino/ junto al programa: bandera mexicana en la
+        // pantalla de idiomas y subtítulos (F-0119). Las voces latinas vienen de los mods de doblaje (VOZ_LATINA).
+        if (const fs::path pack = home / "latino"; ps2::os::env("PS2_LATINO").empty() && fs::is_directory(pack, error) && !fs::is_empty(pack, error))
+            ps2::os::set_env("PS2_LATINO", assets::utf8(pack));
+        // Doblaje por número de entrada: lo resuelve el runtime, que sabe convertir .wav y .ogg al formato del juego.
+        if (const fs::path dub = args.assets / assets::kMods / "audio"; fs::is_directory(dub, error) && !fs::is_empty(dub, error) && ps2::os::env("PS2_CUSTOM_AUDIO").empty())
+            ps2::os::set_env("PS2_CUSTOM_AUDIO", assets::utf8(dub));
+        if (!ps2::disc::open("assets", disc->bytes(), [disc](std::uint64_t at, void *out, std::size_t n) { return disc->read(at, out, n); })) return 1;
+
+        fs::create_directories(args.saves, error);
+        ps2::g_options.disc_program = true;
+        ps2::g_options.game_dir = ps2::g_options.quick_dir = assets::utf8(args.saves);
+        ps2::g_options.memcard_path = memcard.empty() ? assets::utf8(args.saves / "memcard.ps2") : memcard;
+        if (ps2::os::env("PS2_OVERRIDES").empty()) ps2::os::set_env("PS2_OVERRIDES", "1");
+        if (args.settings.audio_hd && !args.setup.headless && ps2::os::env("PS2_AUDIO_HD").empty()) ps2::os::set_env("PS2_AUDIO_HD", "1");
+        if (args.setup.backend == platform::Backend::opengl)
+            std::fprintf(stderr, "[gpu] el juego todavía no se puede dibujar con OpenGL: se usa la API automática\n");
+        ps2::read_switches();
+        // Sin ventana, 1x salvo que se pida: las pruebas comparan con las imágenes del juego.
+        if (scale || (!args.setup.headless && ps2::os::env("PS2_SCALE").empty())) ps2::set_video_scale(app::scale_code(args.settings.scale));
+        register_generated_code();
+        register_generated_vu();
+
+        Watcher watcher;
+        if (!args.record.empty()) watcher.recorder = std::make_unique<interp::Recorder>(assets::path_of(args.record));
+        Watcher *const active = watcher.recorder ? &watcher : nullptr;
+        std::unique_ptr<online::Prepare> prepare;
+        std::unique_ptr<online::Play> play;
+        if (!args.online_prepare.empty()) {
+            prepare = std::make_unique<online::Prepare>(args.online_prepare);
+            ps2::netplay::set_host(prepare.get());
+        } else if ((!args.setup.headless || args.online_menu) && (play = make_online(args))) {
+            ps2online::g_panel = play.get();
+            ps2::netplay::set_host(play.get());
+        }
+        int result = args.setup.headless ? run_headless(active) : run_window(args, active, play.get());
+        if (prepare) result = prepare->done() ? 0 : 1;
+        play.reset();  // corta el proceso auxiliar y se despide del otro jugador
+        if (active) watcher.report();
+        watcher.recorder.reset();
+        ps2::flush_memory_card();
+        std::fflush(nullptr);
+        std::_Exit(result);  // el hilo del VU1 no termina nunca: no se lo puede esperar
+    } catch (const std::exception &e) {
+        std::fprintf(stderr, "error: %s\n", e.what());
+        if (!args.setup.headless) platform::message(nullptr, true, "Saint Seiya: The Sanctuary", e.what());
+        return 1;
+    }
+}

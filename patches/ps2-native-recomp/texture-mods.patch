@@ -1,0 +1,770 @@
+diff -ruN a/CMakeLists.txt b/CMakeLists.txt
+--- a/CMakeLists.txt	2026-12-11 14:58:38.877655400 -0300
++++ b/CMakeLists.txt	2026-12-11 14:58:38.846622500 -0300
+@@ -83,6 +83,7 @@
+         runtime/src/cop.cpp
+         runtime/src/disc.cpp
+         runtime/src/custom_audio.cpp
++        runtime/src/texture_mods.cpp
+         runtime/src/custom_audio_vorbis.cpp
+         runtime/src/disc_folder.cpp
+         runtime/src/disc_bundle.cpp
+diff -ruN a/runtime/include/ps2/texture_mods.hpp b/runtime/include/ps2/texture_mods.hpp
+--- a/runtime/include/ps2/texture_mods.hpp	1969-12-31 21:00:00.000000000 -0300
++++ b/runtime/include/ps2/texture_mods.hpp	2026-12-11 14:58:47.136194300 -0300
+@@ -0,0 +1,31 @@
++// Pictures that replace textures of the game (PNG files of any size), found by what the game uploads: the exact pixels and the exact palette.
++// The host gives the list before init_graphics(); without one nothing here runs.
++#pragma once
++
++#include <cstddef>
++#include <cstdint>
++#include <string>
++#include <vector>
++
++namespace ps2::texture_mods {
++
++struct Picture {
++    std::string file;               // the PNG (UTF-8)
++    std::uint32_t kind = 0;         // the format of the pixels: 0x00 32-bit colour, 0x13 8-bit indices, 0x14 4-bit ones (the GS's numbers)
++    std::uint32_t w = 0, h = 0;     // the size of the original
++    std::uint32_t png_w = 0, png_h = 0;  // the size of the PNG
++    std::uint64_t pixels = 0;       // bytes() of the rows of the original, top to bottom, without gaps
++    std::uint64_t palette = 0;      // bytes() of its 16 or 256 colours (32-bit); 0 without a palette
++};
++
++std::uint64_t bytes(const void *data, std::size_t size);
++void set(std::vector<Picture> pictures);
++
++// For the renderer.
++const std::vector<Picture> &list();
++// The picture as the GS reads it (alpha 0x80 is opaque), w x h words. false with the reason when it cannot be used.
++bool load_png(const std::string &file, std::uint32_t &w, std::uint32_t &h, std::vector<std::uint32_t> &words, std::string &why);
++// `from` (w x h) laid on the top left bw x bh of an out_w x out_h picture, its last column and row repeated over the rest. Colours are weighted by alpha.
++std::vector<std::uint32_t> fit(const std::vector<std::uint32_t> &from, std::uint32_t w, std::uint32_t h, std::uint32_t bw, std::uint32_t bh, std::uint32_t out_w, std::uint32_t out_h);
++
++}  // namespace ps2::texture_mods
+diff -ruN a/runtime/src/gs/gpu/gpu.cpp b/runtime/src/gs/gpu/gpu.cpp
+--- a/runtime/src/gs/gpu/gpu.cpp	2026-12-11 14:58:49.531649500 -0300
++++ b/runtime/src/gs/gpu/gpu.cpp	2026-12-11 14:58:49.502241600 -0300
+@@ -8,6 +8,7 @@
+ #include "ps2/hitch.hpp"
+ #include "ps2/os.hpp"
+ #include "ps2/system.hpp"
++#include "ps2/texture_mods.hpp"
+ #include "ps2/video.hpp"
+ 
+ #include <webgpu/webgpu.h>
+@@ -30,6 +31,7 @@
+ #include <deque>
+ #include <filesystem>
+ #include <fstream>
++#include <map>
+ #include <memory>
+ #include <mutex>
+ #include <string>
+@@ -1475,6 +1477,8 @@
+ bool g_tex_override_all = false;
+ bool g_tex_hot_reload = false;
+ bool g_tex_dump_enabled = false;
++bool g_tex_mods = false;  // ps2/texture_mods.hpp gave pictures
++bool tex_mirror() { return g_tex_overrides_enabled || g_tex_dump_enabled || g_tex_mods; }  // memory and palettes are kept at 1x on this side too
+ std::string g_tex_dump_dir;
+ std::unordered_set<std::uint64_t> g_dumped_tex_keys;
+ std::vector<std::array<std::uint32_t, kClutEntries>> g_dump_clut;
+@@ -2131,8 +2135,9 @@
+     if (g_tex_dump_enabled) g_tex_overrides_enabled = true;
+ }
+ 
+-std::uint64_t recover_state_vram_tex_key(const std::uint32_t *w, std::uint32_t base_w, std::uint32_t base_h) {
+-    if (g_state_vram_1x.size() < kMemorySize || g_swizzle.empty() || base_w > 1024 || base_h > 1024) return 1ull;
++// The texels of a set-up's texture as they were uploaded, row after row. false for the formats that are not followed.
++bool read_state_vram(const std::uint32_t *w, std::uint32_t base_w, std::uint32_t base_h, std::vector<std::uint8_t> &unswiz) {
++    if (g_state_vram_1x.size() < kMemorySize || g_swizzle.empty() || base_w > 1024 || base_h > 1024) return false;
+     const std::uint32_t psm = w[14];
+     const std::uint32_t *f = w + 25;
+     const std::uint32_t pws = f[3] & 15u, phs = (f[3] >> 4) & 15u, nbit = (f[3] >> 10) & 1u;
+@@ -2140,7 +2145,6 @@
+     const std::uint32_t f0 = f[0], f1 = f[1], f2 = f[2];
+     const std::uint8_t *vram = g_state_vram_1x.data();
+     const std::uint32_t *swz = g_swizzle.data();
+-    static thread_local std::vector<std::uint8_t> unswiz;
+     if (psm == PSMT8) {
+         unswiz.resize(static_cast<std::size_t>(base_w) * base_h);
+         for (std::uint32_t y = 0; y < base_h; ++y) {
+@@ -2235,8 +2239,14 @@
+             }
+         }
+     } else {
+-        return 1ull;
++        return false;
+     }
++    return true;
++}
++
++std::uint64_t recover_state_vram_tex_key(const std::uint32_t *w, std::uint32_t base_w, std::uint32_t base_h) {
++    static thread_local std::vector<std::uint8_t> unswiz;
++    if (!read_state_vram(w, base_w, base_h, unswiz)) return 1ull;
+     const std::uint64_t key = content_key(unswiz.data(), unswiz.size());
+     return key ? key : 1ull;
+ }
+@@ -2597,6 +2607,232 @@
+     return e.cached_dec;
+ }
+ 
++// The pictures of ps2/texture_mods.hpp. A texture is recognized by the exact texels and palette the game uploaded; what the GS drew never is. Its
++// picture is read by another thread (the original shows meanwhile) and kept in a part of the decoded buffer of its own, the last used ones first.
++namespace texmods {
++constexpr std::uint32_t kMostWords = 64u << 20;  // 256 MB, and below the 2^28 words a set-up can point to
++constexpr std::uint64_t kIdleFrames = 120, kRetryFrames = 60;
++
++struct Entry {
++    const texture_mods::Picture *picture = nullptr;
++    enum State : std::uint8_t { idle, loading, loaded, shown, broken } state = idle;
++    std::uint32_t tw = 0, th = 0, shift = 0, offset = 0, size = 0;  // the place in the pool, in words
++    std::uint64_t serial = 0, frame = 0, retry = 0;
++    std::vector<std::uint32_t> words;  // loaded, not yet sent to the GPU
++};
++
++struct Loader {  // never destroyed: its thread may be reading when the program ends
++    std::mutex lock;
++    std::condition_variable wake, done;
++    std::deque<std::uint32_t> asked;
++    std::deque<std::pair<std::uint32_t, std::vector<std::uint32_t>>> ready;
++};
++
++struct SizeClass {
++    std::vector<std::pair<std::uint32_t, std::uint32_t>> sizes;  // of the originals, the largest first
++};
++
++std::vector<Entry> g_entries;
++std::unordered_map<std::uint64_t, std::uint32_t> g_index;  // what identifies a picture -> its entry
++std::unordered_map<std::uint32_t, SizeClass> g_sizes;      // format and the powers of two that hold it
++std::unordered_map<std::uint64_t, std::int32_t> g_found;   // what a set-up reads -> its entry, -1: none
++std::map<std::uint32_t, std::uint32_t> g_free;             // offset -> words
++std::uint32_t g_pool_words = 0, g_pool_at = 0;
++std::uint64_t g_collected = ~0ull;
++bool g_wait = false;
++Loader *g_loader = nullptr;
++
++std::uint32_t log2_up(std::uint32_t v) { return static_cast<std::uint32_t>(std::bit_width(v - 1)); }
++std::uint32_t class_of(std::uint32_t kind, std::uint32_t tw, std::uint32_t th) { return kind << 8 | tw << 4 | th; }
++std::uint64_t key_of(std::uint32_t kind, std::uint32_t w, std::uint32_t h, std::uint64_t pixels, std::uint64_t palette) {
++    return mix64(mix64(mix64(kind, w << 16 | h), pixels), palette);
++}
++
++void load(std::uint32_t i, std::vector<std::uint32_t> &words) {  // on the loader's thread: reads only what init() fixed
++    const Entry &e = g_entries[i];
++    const texture_mods::Picture &p = *e.picture;
++    std::uint32_t w = 0, h = 0;
++    std::string why;
++    std::vector<std::uint32_t> png;
++    if (texture_mods::load_png(p.file, w, h, png, why)) words = texture_mods::fit(png, w, h, p.w << e.shift, p.h << e.shift, 1u << (e.tw + e.shift), 1u << (e.th + e.shift));
++    else std::fprintf(stderr, "[mods] %s: %s\n", p.file.c_str(), why.c_str());
++}
++
++void work() {
++    Loader &l = *g_loader;
++    for (;;) {
++        std::uint32_t i;
++        {
++            std::unique_lock hold(l.lock);
++            l.wake.wait(hold, [&] { return !l.asked.empty(); });
++            i = l.asked.front();
++            l.asked.pop_front();
++        }
++        std::vector<std::uint32_t> words;
++        load(i, words);
++        const std::lock_guard hold(l.lock);
++        l.ready.emplace_back(i, std::move(words));
++        l.done.notify_one();
++    }
++}
++
++// After init_tex_overrides(): the pool comes behind its words.
++void init() {
++    g_tex_mods = false;
++    g_pool_words = 0;
++    if (texture_mods::list().empty() || hw::enabled()) return;
++    WGPULimits limits = WGPU_LIMITS_INIT;
++    wgpuDeviceGetLimits(g_device, &limits);
++    const std::uint64_t other = static_cast<std::uint64_t>(kCachedWords) + kDecodedWords + (g_tex_overrides_enabled ? kDecodedOverrideWords : 0);
++    const std::uint64_t device = std::min(limits.maxStorageBufferBindingSize, limits.maxBufferSize) / 4;
++    const std::uint64_t most = device > other ? std::min<std::uint64_t>(device - other, kMostWords) : 0;
++    std::uint64_t needed = 0;
++    g_entries.clear();
++    g_index.clear();
++    g_sizes.clear();
++    g_found.clear();
++    g_free.clear();
++    for (const texture_mods::Picture &p : texture_mods::list()) {
++        if (!p.w || !p.h || p.w > 1024 || p.h > 1024) continue;
++        Entry e;
++        e.picture = &p;
++        e.tw = log2_up(p.w), e.th = log2_up(p.h);
++        while (e.shift < 3 && (p.w << e.shift < p.png_w || p.h << e.shift < p.png_h)) ++e.shift;
++        while (e.shift && (1ull << (e.tw + e.th + 2 * e.shift)) > most / 4) --e.shift;
++        e.size = 1u << (e.tw + e.th + 2 * e.shift);
++        if (e.size > most || !g_index.emplace(key_of(p.kind, p.w, p.h, p.pixels, p.palette), static_cast<std::uint32_t>(g_entries.size())).second) continue;
++        needed += e.size;
++        auto &sizes = g_sizes[class_of(p.kind, e.tw, e.th)].sizes;
++        if (std::find(sizes.begin(), sizes.end(), std::pair{p.w, p.h}) == sizes.end()) sizes.emplace_back(p.w, p.h);
++        g_entries.push_back(std::move(e));
++    }
++    if (g_entries.empty()) return;
++    for (auto &[key, c] : g_sizes) std::sort(c.sizes.begin(), c.sizes.end(), [](const auto &a, const auto &b) { return a.first * a.second > b.first * b.second; });
++    g_pool_words = static_cast<std::uint32_t>(std::min(needed, most));
++    g_pool_at = static_cast<std::uint32_t>(other);
++    g_free[0] = g_pool_words;
++    g_state_vram_1x.assign(kMemorySize, 0);
++    g_dump_clut.assign(kClutSlots, {});
++    g_wait = os::env("PS2_TEX_MODS_WAIT") == "1";  // for tests: the picture shows from the first draw
++    g_loader = new Loader;
++    std::thread(work).detach();
++    g_tex_mods = true;
++    std::fprintf(stderr, "[mods] %zu pictures for the GPU, %.0f MB of %.0f at a time\n", g_entries.size(), g_pool_words * 4e-6, static_cast<double>(needed) * 4e-6);
++}
++
++bool take(std::uint32_t size, std::uint32_t &offset) {
++    for (auto it = g_free.begin(); it != g_free.end(); ++it) {
++        if (it->second < size) continue;
++        offset = it->first;
++        const std::uint32_t rest = it->second - size;
++        g_free.erase(it);
++        if (rest) g_free[offset + size] = rest;
++        return true;
++    }
++    return false;
++}
++
++void give(std::uint32_t offset, std::uint32_t size) {
++    auto it = g_free.emplace(offset, size).first;
++    if (const auto next = std::next(it); next != g_free.end() && it->first + it->second == next->first) it->second += next->second, g_free.erase(next);
++    if (it != g_free.begin())
++        if (const auto before = std::prev(it); before->first + before->second == it->first) before->second += it->second, g_free.erase(it);
++}
++
++// Room for `size` words, dropping the pictures unused for longest: none a draw of the last frames, sent or not, may still read.
++bool room(std::uint32_t size, std::uint32_t &offset) {
++    while (!take(size, offset)) {
++        Entry *oldest = nullptr;
++        for (Entry &e : g_entries)
++            if (e.state == Entry::shown && e.serial != g_serial && e.frame + kIdleFrames <= frame_count() && (!oldest || e.frame < oldest->frame)) oldest = &e;
++        if (!oldest) return false;
++        give(oldest->offset, oldest->size);
++        oldest->state = Entry::idle;
++    }
++    return true;
++}
++
++void collect() {
++    const std::lock_guard hold(g_loader->lock);
++    for (auto &[i, words] : g_loader->ready) {
++        Entry &e = g_entries[i];
++        e.state = words.empty() ? Entry::broken : Entry::loaded;
++        e.words = std::move(words);
++    }
++    g_loader->ready.clear();
++}
++
++std::int32_t find(const std::uint32_t *w) {
++    const std::uint32_t psm = w[14], tw = w[15] & 0xFFu, th = w[15] >> 8;
++    const bool eight = psm == PSMT8 || psm == PSMT8H, four = psm == PSMT4 || psm == PSMT4HL || psm == PSMT4HH;
++    if ((!eight && !four && psm != PSMCT32) || ((eight || four) && w[16] != PSMCT32)) return -1;
++    const std::uint32_t kind = eight ? PSMT8 : four ? PSMT4 : PSMCT32;
++    const auto it = g_sizes.find(class_of(kind, tw, th));
++    if (it == g_sizes.end()) return -1;
++    std::uint64_t ident;
++    if (!texture_id(w, ident)) return -1;
++    const std::uint64_t memo = mix64(mix64(mix64(ident, palette_id(w)), w[16]), w[17]);
++    if (const auto known = g_found.find(memo); known != g_found.end()) return known->second;
++    if (g_found.size() >= 65536) g_found.clear();
++    const std::uint32_t *colours = g_dump_clut[w[22] % kClutSlots].data();
++    const std::uint64_t palette = eight ? texture_mods::bytes(colours, 1024) : four ? texture_mods::bytes(colours + (w[17] & 15u) * 16, 64) : 0;
++    static std::vector<std::uint8_t> texels;
++    std::int32_t found = -1;
++    for (const auto &[pw, ph] : it->second.sizes) {
++        if (!read_state_vram(w, pw, ph, texels)) break;
++        const auto hit = g_index.find(key_of(kind, pw, ph, texture_mods::bytes(texels.data(), texels.size()), palette));
++        if (hit == g_index.end()) continue;
++        found = static_cast<std::int32_t>(hit->second);
++        break;
++    }
++    g_found[memo] = found;
++    return found;
++}
++
++// Points a set-up to its picture, if it has one and it is in the GPU.
++void resolve(std::uint32_t *w) {
++    if (!(w[0] & 2u) || w[24] != 0xFFFFFFFFu || !g_dec_on) return;
++    const std::uint32_t tw = w[15] & 0xFFu, th = w[15] >> 8;
++    if (tw > 10 || th > 10) return;
++    // as plan_decodes: the clamp or repeat region has to lie inside the texture
++    const auto inside = [](std::uint32_t mode, std::uint32_t region, std::uint32_t size) { return mode < 2 || ((region & 0x3FFu) < (1u << size) && (region >> 16) < (1u << size)); };
++    if (!inside((w[7] >> 24) & 3u, w[18], tw) || !inside((w[7] >> 26) & 3u, w[19], th)) return;
++    const std::int32_t i = find(w);
++    if (i < 0) return;
++    Entry &e = g_entries[static_cast<std::size_t>(i)];
++    if (g_collected != frame_count()) g_collected = frame_count(), collect();
++    if (e.state == Entry::idle && e.retry <= frame_count()) {
++        e.state = Entry::loading;
++        {
++            const std::lock_guard hold(g_loader->lock);
++            g_loader->asked.push_back(static_cast<std::uint32_t>(i));
++        }
++        g_loader->wake.notify_one();
++    }
++    if (g_wait && e.state == Entry::loading) {
++        {
++            std::unique_lock hold(g_loader->lock);
++            g_loader->done.wait(hold, [&] { return std::any_of(g_loader->ready.begin(), g_loader->ready.end(), [&](const auto &r) { return r.first == static_cast<std::uint32_t>(i); }); });
++        }
++        collect();
++    }
++    if (e.state == Entry::loaded) {
++        if (room(e.size, e.offset)) {
++            wgpuQueueWriteBuffer(g_queue, g_decoded, static_cast<std::uint64_t>(g_pool_at + e.offset) * 4, e.words.data(), e.words.size() * 4);
++            e.state = Entry::shown;
++        } else {
++            e.state = Entry::idle;
++            e.retry = frame_count() + kRetryFrames;
++        }
++        e.words = {};
++    }
++    if (e.state != Entry::shown) return;
++    e.serial = g_serial;
++    e.frame = frame_count();
++    w[24] = (g_pool_at + e.offset) | e.shift << 28;
++}
++}  // namespace texmods
++
+ struct Decode {
+     std::uint32_t setup, offset, words;
+ };
+@@ -2643,6 +2879,8 @@
+             }
+         }
+     }
++    if (g_tex_mods)
++        for (std::uint32_t i = 0; i < setups; ++i) texmods::resolve(b.setups.data() + i * kSetupWords);
+     if (!g_decode) return;
+     const bool big = prims > kDecodePrims, cache = g_dec_on && !hw::enabled();
+     if (!big && !(cache && g_dec_small)) return;  // a small batch decodes nothing, but may read what is kept
+@@ -3370,7 +3608,7 @@
+     const Range pal_range_of_upload = op.range;
+     queue_pre(op);
+     const bool upload_changed = g_dec_on ? id_upload(op.rec, source ? mix64(g_cache_uid, 0xCAC4Eull) : n < kCacheMinBytes ? bytes_id(bytes, n) : fresh_id()) : true;  // after queue_pre, as hwcache below
+-    if (g_tex_overrides_enabled || g_tex_dump_enabled) {
++    if (tex_mirror()) {
+         if (op.range.lo < op.range.hi) {
+             const std::uint32_t b0 = static_cast<std::uint32_t>(op.range.lo >> 8) & 0x3FFFu;
+             const std::uint32_t b1 = static_cast<std::uint32_t>((op.range.hi - 1) >> 8) & 0x3FFFu;
+@@ -5150,8 +5388,9 @@
+     g_scratch = make_buffer((static_cast<std::uint64_t>(g_copy_words) + 2ull * g_field_words) * 4, WGPUBufferUsage_Storage | WGPUBufferUsage_CopySrc);
+     g_cache = make_buffer(static_cast<std::uint64_t>(kCacheWords) * 4, WGPUBufferUsage_Storage | WGPUBufferUsage_CopyDst);
+     init_tex_overrides();
+-    const std::uint64_t decoded_words = static_cast<std::uint64_t>(kCachedWords) + kDecodedWords + (g_tex_overrides_enabled ? kDecodedOverrideWords : 0);
+-    const WGPUBufferUsage decoded_usage = WGPUBufferUsage_Storage | (g_tex_overrides_enabled ? WGPUBufferUsage_CopyDst : 0);
++    texmods::init();
++    const std::uint64_t decoded_words = static_cast<std::uint64_t>(kCachedWords) + kDecodedWords + (g_tex_overrides_enabled ? kDecodedOverrideWords : 0) + texmods::g_pool_words;
++    const WGPUBufferUsage decoded_usage = WGPUBufferUsage_Storage | (g_tex_overrides_enabled || g_tex_mods ? WGPUBufferUsage_CopyDst : 0);
+     g_decoded = make_buffer(decoded_words * 4, decoded_usage);  // the kept textures, then this submit's pictures (plus override space only when PS2_TEX_OVERRIDES is on)
+     if (const char *decode = std::getenv("PS2_DECODE")) g_decode = std::atoi(decode) != 0;
+     if (const char *cache = std::getenv("PS2_DECODE_CACHE")) g_dec_on = std::atoi(cache) != 0, g_dec_small = std::atoi(cache) != 2;  // 0 off, 2 not for small batches
+@@ -5768,7 +6007,7 @@
+     op.range = csm ? region(cbp, cbw, cpsm, static_cast<int>(cou * 16), static_cast<int>(cov), static_cast<int>(cou * 16 + 255), static_cast<int>(cov))
+                    : region(cbp, 1, cpsm, 0, 0, 15, 15);
+     queue_pre(op);
+-    if ((g_tex_dump_enabled || g_tex_overrides_enabled) && !g_swizzle.empty() && g_state_vram_1x.size() >= kMemorySize) {
++    if (tex_mirror() && !g_swizzle.empty() && g_state_vram_1x.size() >= kMemorySize) {
+         if (g_dump_clut.size() < kClutSlots) g_dump_clut.assign(kClutSlots, {});
+         g_dump_clut[next] = g_dump_clut[g_clut_slot];
+         std::uint32_t f[5];
+@@ -6032,6 +6271,8 @@
+     std::uint64_t block[16384], block_seq[16384], page[512], page_seq[512], touched[512], block_write[512];
+     bool page_drawn[512];
+     std::array<std::uint64_t, 32> palette;
++    std::vector<std::uint8_t> mirror;  // g_state_vram_1x and the current palette of g_dump_clut, with g_tex_mods
++    std::array<std::uint32_t, kClutEntries> mirror_palette;
+ };
+ std::unique_ptr<Scene> g_scenes[3];
+ std::atomic<int> g_replays{0};
+@@ -6082,6 +6323,7 @@
+     std::memcpy(s.block_write, g_id.block_write, sizeof s.block_write);
+     std::memcpy(s.page_drawn, g_id.page_drawn, sizeof s.page_drawn);
+     if (!g_id.slot.empty()) s.palette = g_id.slot[g_clut_slot % kClutSlots];
++    if (g_tex_mods) s.mirror = g_state_vram_1x, s.mirror_palette = g_dump_clut[g_clut_slot % kClutSlots];
+ }
+ 
+ // The numbers of what memory holds go back with it. The counters that make them (seq, fresh) never do: a number is used once, so what was
+@@ -6099,6 +6341,7 @@
+     std::memcpy(g_id.block_write, s.block_write, sizeof s.block_write);
+     std::memcpy(g_id.page_drawn, s.page_drawn, sizeof s.page_drawn);
+     if (!g_id.slot.empty()) g_id.slot[g_clut_slot % kClutSlots] = s.palette;
++    if (g_tex_mods) g_state_vram_1x = s.mirror, g_dump_clut[g_clut_slot % kClutSlots] = s.mirror_palette;
+     g_tex_memo.clear();
+     ++g_setup_generation;
+     return true;
+@@ -6273,7 +6516,7 @@
+     dec_reset();  // memory and palette are new: nothing kept is valid
+     const std::size_t words = kMemorySize / 4;
+     const std::uint32_t from = samples_of(scale), to = g_samples;
+-    if ((g_tex_overrides_enabled || g_tex_dump_enabled) && from > 0 && vram.size() >= words * from) {
++    if (tex_mirror() && from > 0 && vram.size() >= words * from) {
+         std::memset(g_dbp_tex_key, 0, sizeof g_dbp_tex_key);
+         g_ident_tex_key.clear();
+         g_state_vram_1x.resize(kMemorySize);
+@@ -6282,7 +6525,7 @@
+             std::memcpy(&g_state_vram_1x[w * 4], &word, 4);
+         }
+     }
+-    if ((g_tex_dump_enabled || g_tex_overrides_enabled) && clut.size() >= kClutEntries) {
++    if (tex_mirror() && clut.size() >= kClutEntries) {
+         if (g_dump_clut.size() < kClutSlots) g_dump_clut.assign(kClutSlots, {});
+         std::memcpy(g_dump_clut[g_clut_slot].data(), clut.data(), kClutEntries * 4);
+     }
+diff -ruN a/runtime/src/texture_mods.cpp b/runtime/src/texture_mods.cpp
+--- a/runtime/src/texture_mods.cpp	1969-12-31 21:00:00.000000000 -0300
++++ b/runtime/src/texture_mods.cpp	2026-12-11 14:58:56.861846900 -0300
+@@ -0,0 +1,341 @@
++#include "ps2/texture_mods.hpp"
++
++#include <algorithm>
++#include <array>
++#include <cmath>
++#include <cstdlib>
++#include <cstring>
++#include <filesystem>
++#include <fstream>
++
++namespace ps2::texture_mods {
++namespace {
++
++std::vector<Picture> g_list;
++using Bytes = std::vector<std::uint8_t>;
++
++constexpr std::uint32_t kMostSide = 8192;
++
++// Deflate (RFC 1951), with a table per code: the bit by bit reader of the renderer's own overrides takes seconds for a 4096 x 4096 picture.
++struct Bits {
++    const std::uint8_t *p, *end;
++    std::uint64_t hold = 0;
++    unsigned have = 0, past = 0;
++
++    void fill() {
++        while (have <= 56) {
++            if (p < end) hold |= static_cast<std::uint64_t>(*p++) << have;
++            else ++past;
++            have += 8;
++        }
++    }
++    std::uint32_t take(unsigned n) {
++        fill();
++        const auto v = static_cast<std::uint32_t>(hold & ((1ull << n) - 1));
++        hold >>= n;
++        have -= n;
++        return v;
++    }
++    bool ran_out() const { return past * 8 > have; }  // bits that were not in the file were used
++};
++
++struct Code {
++    static constexpr unsigned kFast = 10;
++    std::array<std::uint16_t, 1u << kFast> fast;  // symbol << 4 | length; 0: longer than kFast
++    std::array<std::uint16_t, 16> count;
++    std::array<std::uint16_t, 320> symbol;
++
++    bool build(const std::uint8_t *lengths, unsigned n) {
++        fast.fill(0);
++        count.fill(0);
++        for (unsigned i = 0; i < n; ++i) ++count[lengths[i]];
++        count[0] = 0;
++        std::array<std::uint32_t, 17> first{}, at{};
++        std::uint32_t code = 0, index = 0;
++        for (unsigned l = 1; l <= 15; ++l) {
++            code <<= 1;
++            first[l] = code;
++            at[l] = index;
++            code += count[l];
++            index += count[l];
++            if (code > (1u << l)) return false;
++        }
++        for (unsigned i = 0; i < n; ++i) {
++            const unsigned l = lengths[i];
++            if (!l) continue;
++            const std::uint32_t c = first[l]++;
++            symbol[at[l]++] = static_cast<std::uint16_t>(i);
++            if (l > kFast) continue;
++            std::uint32_t turned = 0;
++            for (unsigned b = 0; b < l; ++b) turned |= ((c >> b) & 1u) << (l - 1 - b);
++            for (std::uint32_t k = turned; k < (1u << kFast); k += 1u << l) fast[k] = static_cast<std::uint16_t>(i << 4 | l);
++        }
++        return true;
++    }
++    int read(Bits &in) const {
++        in.fill();
++        if (const std::uint16_t f = fast[in.hold & ((1u << kFast) - 1)]) {
++            in.hold >>= f & 15u;
++            in.have -= f & 15u;
++            return f >> 4;
++        }
++        std::int32_t code = 0, first = 0, index = 0;
++        for (unsigned l = 1; l <= 15; ++l) {
++            code |= static_cast<std::int32_t>((in.hold >> (l - 1)) & 1u);
++            const std::int32_t n = count[l];
++            if (code - n < first) {
++                in.hold >>= l;
++                in.have -= l;
++                return symbol[static_cast<std::size_t>(index + (code - first))];
++            }
++            index += n;
++            first = (first + n) << 1;
++            code <<= 1;
++        }
++        return -1;
++    }
++};
++
++bool inflate(const Bytes &data, Bytes &out, std::size_t size) {
++    static constexpr std::uint16_t kLength[29] = {3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258};
++    static constexpr std::uint8_t kLengthBits[29] = {0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0};
++    static constexpr std::uint16_t kBack[30] = {1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577};
++    static constexpr std::uint8_t kBackBits[30] = {0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13};
++    if (data.size() < 6 || (data[0] & 15) != 8 || ((data[0] << 8) | data[1]) % 31 || (data[1] & 32)) return false;
++    out.resize(size);
++    std::size_t n = 0;
++    Bits in{data.data() + 2, data.data() + data.size()};
++    Code literal, back;
++    for (bool last = false; !last;) {
++        last = in.take(1);
++        const std::uint32_t kind = in.take(2);
++        if (kind == 0) {
++            in.take(in.have & 7u);
++            const std::uint32_t length = in.take(16), check = in.take(16);
++            if ((length ^ check) != 0xFFFFu || length > size - n) return false;
++            for (std::uint32_t i = 0; i < length; ++i) out[n++] = static_cast<std::uint8_t>(in.take(8));
++            if (in.ran_out()) return false;
++            continue;
++        }
++        if (kind == 3) return false;
++        std::uint8_t lengths[320] = {};
++        if (kind == 1) {
++            std::fill_n(lengths, 144, std::uint8_t{8});
++            std::fill_n(lengths + 144, 112, std::uint8_t{9});
++            std::fill_n(lengths + 256, 24, std::uint8_t{7});
++            std::fill_n(lengths + 280, 8, std::uint8_t{8});
++            if (!literal.build(lengths, 288)) return false;
++            std::fill_n(lengths, 30, std::uint8_t{5});
++            if (!back.build(lengths, 30)) return false;
++        } else {
++            static constexpr std::uint8_t kOrder[19] = {16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15};
++            const std::uint32_t literals = in.take(5) + 257, backs = in.take(5) + 1, codes = in.take(4) + 4;
++            if (literals > 286 || backs > 30) return false;
++            for (std::uint32_t i = 0; i < codes; ++i) lengths[kOrder[i]] = static_cast<std::uint8_t>(in.take(3));
++            if (!literal.build(lengths, 19)) return false;
++            std::fill_n(lengths, 19, std::uint8_t{0});
++            for (std::uint32_t i = 0; i < literals + backs;) {
++                const int s = literal.read(in);
++                if (s < 0 || in.ran_out()) return false;
++                if (s < 16) {
++                    lengths[i++] = static_cast<std::uint8_t>(s);
++                    continue;
++                }
++                if (s == 16 && !i) return false;
++                const std::uint8_t value = s == 16 ? lengths[i - 1] : 0;
++                const std::uint32_t times = s == 16 ? 3 + in.take(2) : s == 17 ? 3 + in.take(3) : 11 + in.take(7);
++                if (i + times > literals + backs) return false;
++                std::fill_n(lengths + i, times, value);
++                i += times;
++            }
++            if (!back.build(lengths + literals, backs) || !literal.build(lengths, literals)) return false;
++        }
++        for (;;) {
++            const int s = literal.read(in);
++            if (s < 0 || in.ran_out()) return false;
++            if (s < 256) {
++                if (n == size) return false;
++                out[n++] = static_cast<std::uint8_t>(s);
++                continue;
++            }
++            if (s == 256) break;
++            if (s > 285) return false;
++            const std::uint32_t length = kLength[s - 257] + in.take(kLengthBits[s - 257]);
++            const int d = back.read(in);
++            if (d < 0 || d > 29) return false;
++            const std::uint32_t distance = kBack[d] + in.take(kBackBits[d]);
++            if (distance > n || length > size - n) return false;
++            for (std::uint32_t i = 0; i < length; ++i, ++n) out[n] = out[n - distance];
++        }
++    }
++    return n == size;
++}
++
++std::uint32_t be32(const std::uint8_t *p) { return static_cast<std::uint32_t>(p[0]) << 24 | static_cast<std::uint32_t>(p[1]) << 16 | static_cast<std::uint32_t>(p[2]) << 8 | p[3]; }
++
++}  // namespace
++
++std::uint64_t bytes(const void *data, std::size_t size) {
++    const auto *p = static_cast<const std::uint8_t *>(data);
++    std::uint64_t h = 0x9E3779B97F4A7C15ull ^ size, v;
++    const auto mix = [&] {
++        h = (h ^ v) * 0xBF58476D1CE4E5B9ull;
++        h ^= h >> 29;
++    };
++    std::size_t i = 0;
++    for (; i + 8 <= size; i += 8) std::memcpy(&v, p + i, 8), mix();
++    if (i < size) v = 0, std::memcpy(&v, p + i, size - i), mix();
++    h *= 0x94D049BB133111EBull;
++    return (h ^ (h >> 32)) | 1;
++}
++
++void set(std::vector<Picture> pictures) { g_list = std::move(pictures); }
++const std::vector<Picture> &list() { return g_list; }
++
++bool load_png(const std::string &file, std::uint32_t &w, std::uint32_t &h, std::vector<std::uint32_t> &words, std::string &why) {
++    const auto fail = [&](const char *text) {
++        why = text;
++        return false;
++    };
++    Bytes png;
++    {
++        std::ifstream in(std::filesystem::path(std::u8string(file.begin(), file.end())), std::ios::binary | std::ios::ate);
++        const std::streamoff size = in ? static_cast<std::streamoff>(in.tellg()) : -1;
++        if (size < 0) return fail("cannot be read");
++        if (size > (std::streamoff(1) << 29)) return fail("too large");
++        png.resize(static_cast<std::size_t>(size));
++        in.seekg(0);
++        if (!in.read(reinterpret_cast<char *>(png.data()), size)) return fail("cannot be read");
++    }
++    static constexpr std::uint8_t kMark[8] = {0x89, 'P', 'N', 'G', 13, 10, 26, 10};
++    if (png.size() < 33 || std::memcmp(png.data(), kMark, 8) || be32(&png[8]) != 13 || std::memcmp(&png[12], "IHDR", 4)) return fail("not a PNG");
++    w = be32(&png[16]);
++    h = be32(&png[20]);
++    const unsigned depth = png[24], type = png[25];
++    if (!w || !h || w > kMostSide || h > kMostSide) return fail("its size is not supported (at most 8192 x 8192)");
++    const unsigned channels = type == 0 ? 1 : type == 2 ? 3 : type == 3 ? 1 : type == 4 ? 2 : type == 6 ? 4 : 0;
++    const bool known = channels && (depth == 8 || (depth == 16 && type != 3) || ((depth == 1 || depth == 2 || depth == 4) && (type == 0 || type == 3)));
++    if (!known || png[26] || png[27] || png[28] > 1) return fail("this kind of PNG is not supported");
++    if (png[28]) return fail("interlaced PNG: save it without interlacing");
++    Bytes packed;
++    std::array<std::uint32_t, 256> palette;
++    palette.fill(0xFF000000u);
++    bool keyed = false;
++    std::uint16_t key[3] = {};
++    for (std::size_t at = 8; at + 12 <= png.size();) {
++        const std::uint32_t size = be32(&png[at]);
++        if (size > png.size() - at - 12) return fail("cut short");
++        const std::uint8_t *name = &png[at + 4], *data = name + 4;
++        if (!std::memcmp(name, "IDAT", 4)) packed.insert(packed.end(), data, data + size);
++        else if (!std::memcmp(name, "PLTE", 4)) {
++            for (std::uint32_t i = 0; i < size / 3 && i < 256; ++i)
++                palette[i] = (palette[i] & 0xFF000000u) | data[i * 3] | static_cast<std::uint32_t>(data[i * 3 + 1]) << 8 | static_cast<std::uint32_t>(data[i * 3 + 2]) << 16;
++        } else if (!std::memcmp(name, "tRNS", 4)) {
++            if (type == 3)
++                for (std::uint32_t i = 0; i < size && i < 256; ++i) palette[i] = (palette[i] & 0xFFFFFFu) | static_cast<std::uint32_t>(data[i]) << 24;
++            else if ((type == 0 && size >= 2) || (type == 2 && size >= 6)) {
++                keyed = true;
++                for (unsigned c = 0; c < channels; ++c) key[c] = static_cast<std::uint16_t>(data[c * 2] << 8 | data[c * 2 + 1]);
++            }
++        } else if (!std::memcmp(name, "IEND", 4)) break;
++        at += 12 + static_cast<std::size_t>(size);
++    }
++    const std::size_t row = (static_cast<std::size_t>(w) * channels * depth + 7) / 8, step = std::max<std::size_t>(1, channels * depth / 8);
++    Bytes raw;
++    if (!inflate(packed, raw, (row + 1) * h)) return fail("damaged");
++    words.resize(static_cast<std::size_t>(w) * h);
++    const Bytes zero(row, 0);
++    const std::uint8_t *above = zero.data();
++    for (std::uint32_t y = 0; y < h; ++y) {
++        std::uint8_t *line = raw.data() + y * (row + 1) + 1;
++        const unsigned filter = line[-1];
++        if (filter > 4) return fail("damaged");
++        for (std::size_t i = 0; filter && i < row; ++i) {
++            const int a = i >= step ? line[i - step] : 0, b = above[i], c = i >= step ? above[i - step] : 0;
++            int guess = filter == 1 ? a : filter == 2 ? b : (a + b) / 2;
++            if (filter == 4) {
++                const int pa = std::abs(b - c), pb = std::abs(a - c), pc = std::abs(a + b - 2 * c);
++                guess = pa <= pb && pa <= pc ? a : pb <= pc ? b : c;
++            }
++            line[i] = static_cast<std::uint8_t>(line[i] + guess);
++        }
++        above = line;
++        std::uint32_t *to = words.data() + static_cast<std::size_t>(y) * w;
++        for (std::uint32_t x = 0; x < w; ++x) {
++            std::uint32_t v[4] = {}, full[4] = {};
++            for (unsigned c = 0; c < channels; ++c) {
++                const std::size_t k = static_cast<std::size_t>(x) * channels + c;
++                if (depth == 8) full[c] = v[c] = line[k];
++                else if (depth == 16) full[c] = line[k * 2] << 8 | line[k * 2 + 1], v[c] = line[k * 2];
++                else full[c] = (line[k * depth / 8] >> (8 - depth - k * depth % 8)) & ((1u << depth) - 1), v[c] = type == 3 ? full[c] : full[c] * 255 / ((1u << depth) - 1);
++            }
++            std::uint32_t colour, alpha = 255;
++            if (type == 3) colour = palette[v[0]] & 0xFFFFFFu, alpha = palette[v[0]] >> 24;
++            else if (type == 0 || type == 4) colour = v[0] * 0x010101u, alpha = type == 4 ? v[1] : 255;
++            else colour = v[0] | v[1] << 8 | v[2] << 16, alpha = type == 6 ? v[3] : 255;
++            if (keyed && full[0] == key[0] && (type == 0 || (full[1] == key[1] && full[2] == key[2]))) alpha = 0;
++            to[x] = colour | ((alpha * 128 + 127) / 255) << 24;
++        }
++    }
++    return true;
++}
++
++std::vector<std::uint32_t> fit(const std::vector<std::uint32_t> &from, std::uint32_t w, std::uint32_t h, std::uint32_t bw, std::uint32_t bh, std::uint32_t out_w, std::uint32_t out_h) {
++    std::vector<std::uint32_t> out(static_cast<std::size_t>(out_w) * out_h);
++    if (w == bw && h == bh) {
++        for (std::uint32_t y = 0; y < bh; ++y) std::copy_n(from.begin() + static_cast<std::ptrdiff_t>(y) * w, w, out.begin() + static_cast<std::ptrdiff_t>(y) * out_w);
++    } else {
++        // one axis after the other: the average of what a new texel covers when it shrinks, linear between the two nearest when it grows
++        struct Tap {
++            std::uint32_t first;
++            std::vector<float> weight;
++        };
++        const auto taps = [](std::uint32_t n, std::uint32_t to) {
++            std::vector<Tap> all(to);
++            const float ratio = static_cast<float>(n) / static_cast<float>(to), reach = std::max(1.0f, ratio);
++            for (std::uint32_t i = 0; i < to; ++i) {
++                const float middle = (static_cast<float>(i) + 0.5f) * ratio - 0.5f;
++                const int a = std::max(0, static_cast<int>(std::ceil(middle - reach))), b = std::min(static_cast<int>(n) - 1, static_cast<int>(std::floor(middle + reach)));
++                Tap &t = all[i];
++                t.first = static_cast<std::uint32_t>(a);
++                float sum = 0;
++                for (int k = a; k <= b; ++k) t.weight.push_back(std::max(0.0f, 1.0f - std::abs(static_cast<float>(k) - middle) / reach)), sum += t.weight.back();
++                for (float &v : t.weight) v /= sum;
++            }
++            return all;
++        };
++        const std::vector<Tap> across = taps(w, bw), down = taps(h, bh);
++        using Texel = std::array<float, 4>;
++        std::vector<Texel> middle(static_cast<std::size_t>(bw) * h);
++        for (std::uint32_t y = 0; y < h; ++y)
++            for (std::uint32_t x = 0; x < bw; ++x) {
++                Texel sum{};
++                for (std::size_t k = 0; k < across[x].weight.size(); ++k) {
++                    const std::uint32_t c = from[static_cast<std::size_t>(y) * w + across[x].first + k];
++                    const float a = static_cast<float>(c >> 24) * across[x].weight[k];
++                    for (unsigned i = 0; i < 3; ++i) sum[i] += static_cast<float>((c >> (i * 8)) & 255u) * a;
++                    sum[3] += a;
++                }
++                middle[static_cast<std::size_t>(y) * bw + x] = sum;
++            }
++        for (std::uint32_t y = 0; y < bh; ++y)
++            for (std::uint32_t x = 0; x < bw; ++x) {
++                Texel sum{};
++                for (std::size_t k = 0; k < down[y].weight.size(); ++k) {
++                    const Texel &c = middle[(down[y].first + k) * bw + x];
++                    for (unsigned i = 0; i < 4; ++i) sum[i] += c[i] * down[y].weight[k];
++                }
++                std::uint32_t word = static_cast<std::uint32_t>(std::lround(sum[3])) << 24;
++                for (unsigned i = 0; i < 3 && sum[3] > 0; ++i) word |= static_cast<std::uint32_t>(std::clamp(std::lround(sum[i] / sum[3]), 0l, 255l)) << (i * 8);
++                out[static_cast<std::size_t>(y) * out_w + x] = word;
++            }
++    }
++    for (std::uint32_t y = 0; y < bh; ++y) {
++        const auto line = out.begin() + static_cast<std::ptrdiff_t>(y) * out_w;
++        std::fill(line + bw, line + out_w, line[bw - 1]);
++    }
++    for (std::uint32_t y = bh; y < out_h; ++y) std::copy_n(out.begin() + static_cast<std::ptrdiff_t>(bh - 1) * out_w, out_w, out.begin() + static_cast<std::ptrdiff_t>(y) * out_w);
++    return out;
++}
++
++}  // namespace ps2::texture_mods

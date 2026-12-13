@@ -1,0 +1,12 @@
+// Generado por CMake desde config/manifest.sha256: no editar.
+#include "assets/install.hpp"
+
+namespace assets {
+
+const KnownDisc &saint_seiya() {
+    static const KnownDisc known{"SLES_53201", "SLES_532.01", "DATA/AFSDATA.AFS", {
+@KNOWN_FILES@    }, "af4b63489436ef6c84b0c5610a6c5081a34d9552", "1c438b041720a1264a8c741e83224ffc"};
+    return known;
+}
+
+}
