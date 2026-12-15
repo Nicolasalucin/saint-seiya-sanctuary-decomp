@@ -48,3 +48,5 @@ res-scale-wide.patch
 netplay.patch
 texture-mods.patch
 poke.patch
+vu1-harness.patch
+frame-stages.patch

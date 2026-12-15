@@ -1,0 +1,333 @@
+diff --git a/runtime/src/vu_micro.cpp b/runtime/src/vu_micro.cpp
+index 84694d5..d096ade 100644
+--- a/runtime/src/vu_micro.cpp
++++ b/runtime/src/vu_micro.cpp
+@@ -9,6 +9,7 @@
+ #include "ps2/os.hpp"
+ #include "ps2/system.hpp"
+ #include "ps2/vu.hpp"
++#include "ps2/vu_harness.hpp"
+ #include "ps2/vu_live.hpp"
+ #include "ps2/vu_ops.hpp"
+ 
+@@ -35,6 +36,13 @@ std::uint32_t g_trace_vu1_pc = 0;  // entry of the vector program run last (show
+ // defined below, where the table of entries is.
+ static void current_program(std::uint32_t &entry, std::uint64_t &key, bool &compiled);
+ 
++// The golden masters of VU1 (vu_harness.inc).
++namespace harness {
++bool active();
++bool kicked(const std::uint8_t *data, std::uint32_t qwords, std::uint32_t first, std::uint32_t count);
++void run(std::uint32_t address);
++}
++
+ namespace {
+ 
+ struct Unit {
+@@ -527,6 +535,7 @@ __attribute__((noinline)) void xgkick_wrapped(Unit &u, std::uint32_t first, std:
+ // which gif::transfer copies before it returns, so nothing is copied twice and no 16 KiB buffer is set up for each kick.
+ void xgkick(Unit &u, std::uint32_t address) {
+     if (g_reference_dry) return;
++    const harness::KickTimer timer;  // only counts while the harness measures the programs
+     const std::uint32_t qwords = u.data_qwords, first = address & (qwords - 1);
+     std::uint32_t q = first, count = 0;
+     bool done = false, cut = false;
+@@ -553,6 +562,7 @@ void xgkick(Unit &u, std::uint32_t address) {
+         done = eop;
+     }
+     g_kicks[g_kick_count++ & 7u] = KickNote{first, count, g_trace_vu1_pc & 16383u, cut || !done};
++    if (harness::active() && u.data == g_vu1_mem && harness::kicked(u.data, qwords, first, count)) return;
+     if (count) {
+         if (first + count <= qwords) gif::transfer(1, u.data + first * 16, count);
+         else xgkick_wrapped(u, first, count);
+@@ -1499,7 +1509,18 @@ void run_fast(int n, std::uint32_t address) {
+     }
+ }
+ 
++void dispatch_vu1(std::uint32_t address) {
++    static const bool exact = std::getenv("PS2_VU_EXACT") != nullptr;
++    if (!exact) interpret(1, address);
++    else run_reference(1, address);
++}
++
+ void run(int n, std::uint32_t address) {
++    if (n == 1) {
++        if (harness::active()) harness::run(address);
++        else dispatch_vu1(address);
++        return;
++    }
+     if (n == 0) {
+         static const bool report = [] {
+             if (std::getenv("PS2_VU0_STATS") || std::getenv("PS2_VU0_VERIFY")) std::atexit([] {
+@@ -1517,8 +1538,6 @@ void run(int n, std::uint32_t address) {
+             std::fprintf(stderr, "[vu0] compiled %llu interpreted %llu\n", static_cast<unsigned long long>(g_vu0_compiled), static_cast<unsigned long long>(g_vu0_interpreted));
+         if (compiled) return;
+     }
+-    static const bool exact = std::getenv("PS2_VU_EXACT") != nullptr;
+-    if (n == 1 && !exact) { interpret(n, address); return; }
+     run_reference(n, address);
+ }
+ 
+@@ -1616,6 +1635,8 @@ void run_reference(int n, std::uint32_t address) {
+     }
+ }
+ 
++#include "vu_harness.inc"
++
+ }
+ 
+ namespace ps2 {
+diff --git a/runtime/include/ps2/vu_harness.hpp b/runtime/include/ps2/vu_harness.hpp
+new file mode 100644
+index 0000000..c8adeca
+--- /dev/null
++++ b/runtime/include/ps2/vu_harness.hpp
+@@ -0,0 +1,49 @@
++#pragma once
++
++// Golden masters of the VU1 microprograms: what one start of VU1 (VIF1 MSCAL/MSCNT or CMSAR1) sees and what it leaves. With the
++// environment variable SS_VU1_CAPTURE_DIR each program writes there mp_<key>_first.bin (its first start) and mp_<key>_kick.bin (the
++// first start seen whose XGKICKs send vertices; after 4096 tries one in 256 is seen); replay() runs such a file on
++// whatever this build uses for VU1 (the compiled programs it has registered, or the interpreter with PS2_VU_INTERPRET). The files
++// hold the game's microcode and geometry: they are made from the user's disc and never leave the user's machine.
++
++#include "ps2/cpu.hpp"
++
++#include <chrono>
++#include <cstddef>
++#include <cstdint>
++#include <functional>
++#include <string>
++#include <vector>
++
++namespace ps2::vu::harness {
++
++inline constexpr std::size_t kMemory = 16384;  // VU1's code and data memories, each
++
++struct Snapshot {
++    std::uint64_t key = 0;  // the program (the same key as the recompiler's: its reachable code, wherever it is loaded)
++    std::uint32_t entry = 0, top = 0, itop = 0;
++    Vu0Regs regs{}, regs_after{};
++    std::vector<std::uint8_t> code, data, data_after;
++    std::vector<std::vector<std::uint8_t>> kicks;  // the bytes of each XGKICK, in order
++};
++
++bool save(const std::string &path, const Snapshot &s);
++bool load(const std::string &path, Snapshot &s);
++
++// Every start and every XGKICK of the running game, on the thread that runs VU1. Set before the game starts.
++void observe(std::function<void(std::uint64_t key, std::uint32_t entry)> on_start,
++             std::function<void(const std::uint8_t *bytes, std::size_t size)> on_kick,
++             std::function<void(std::uint64_t key, std::uint64_t ns)> on_end = {});  // ns: the program alone, XGKICK apart
++
++// Held by XGKICK while the harness is on, so that the time it takes is not counted as the program's.
++struct KickTimer {
++    KickTimer();
++    ~KickTimer();
++    std::chrono::steady_clock::time_point from{};
++};
++
++// Loads the snapshot's code, data and registers into VU1, runs it and returns the same snapshot with what this run left
++// (regs_after, data_after, kicks). Nothing reaches the GS. For tests: not while a game runs.
++Snapshot replay(const Snapshot &in);
++
++}
+diff --git a/runtime/src/vu_harness.inc b/runtime/src/vu_harness.inc
+new file mode 100644
+index 0000000..eaac5a4
+--- /dev/null
++++ b/runtime/src/vu_harness.inc
+@@ -0,0 +1,193 @@
++// Part of vu_micro.cpp (included at the end of namespace ps2::vu): see ps2/vu_harness.hpp.
++
++namespace harness {
++
++namespace {
++
++constexpr char kMagic[8] = {'S', 'S', 'V', 'U', '1', 0, 0, 1};
++
++std::function<void(std::uint64_t, std::uint32_t)> g_on_start;
++std::function<void(const std::uint8_t *, std::size_t)> g_on_kick;
++std::function<void(std::uint64_t, std::uint64_t)> g_on_end;
++std::uint64_t g_kick_ns = 0;  // time spent inside XGKICK, taken out of the time of the program
++std::vector<std::vector<std::uint8_t>> *g_recording = nullptr;
++bool g_replaying = false;
++
++std::string capture_dir() {
++    static const std::string dir = ps2::os::env("SS_VU1_CAPTURE_DIR");
++    return dir;
++}
++
++// The key of the program at `entry`, worked out again only when the code memory has changed.
++std::uint64_t key_of(std::uint32_t entry) {
++    struct Cached {
++        std::uint32_t generation = 0;
++        std::uint64_t key = 0;
++    };
++    static Cached cache[2048];
++    Cached &c = cache[(entry & 16383u) >> 3];
++    if (c.generation != g_generation[1]) {
++        const std::vector<std::uint32_t> pcs = reachable(g_vu1_code, 16383u, entry);
++        c.key = program_key_moved(g_vu1_code, pcs, entry & 16383u, 16383u);
++        c.generation = g_generation[1];
++    }
++    return c.key;
++}
++
++template <typename T> void put(std::ofstream &f, const T &v) { f.write(reinterpret_cast<const char *>(&v), sizeof v); }
++template <typename T> bool get(std::ifstream &f, T &v) { return static_cast<bool>(f.read(reinterpret_cast<char *>(&v), sizeof v)); }
++void put_bytes(std::ofstream &f, const std::vector<std::uint8_t> &v) {
++    put(f, static_cast<std::uint32_t>(v.size()));
++    f.write(reinterpret_cast<const char *>(v.data()), static_cast<std::streamsize>(v.size()));
++}
++bool get_bytes(std::ifstream &f, std::vector<std::uint8_t> &v) {
++    std::uint32_t size = 0;
++    if (!get(f, size) || size > (1u << 20)) return false;
++    v.resize(size);
++    return static_cast<bool>(f.read(reinterpret_cast<char *>(v.data()), size));
++}
++
++}
++
++bool active() {
++    static const bool capturing = !capture_dir().empty();
++    return capturing || g_on_start || g_on_kick || g_on_end || g_replaying;
++}
++
++// An XGKICK of `count` quadwords from quadword `first`, wrapping round the data memory. True: it must not go to the GIF.
++KickTimer::KickTimer() {
++    if (g_on_end) from = std::chrono::steady_clock::now();
++}
++
++KickTimer::~KickTimer() {
++    if (g_on_end) g_kick_ns += static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - from).count());
++}
++
++bool kicked(const std::uint8_t *data, std::uint32_t qwords, std::uint32_t first, std::uint32_t count) {
++    std::uint8_t buffer[kMemory + 16];
++    const std::uint32_t head = std::min(count, qwords - first);
++    std::memcpy(buffer, data + first * 16, head * 16);
++    std::memcpy(buffer + head * 16, data, (count - head) * 16);
++    if (g_recording) g_recording->emplace_back(buffer, buffer + count * 16);
++    if (g_on_kick && !g_replaying) g_on_kick(buffer, count * 16);
++    return g_replaying;
++}
++
++bool save(const std::string &path, const Snapshot &s) {
++    std::ofstream f(ps2::os::path(path), std::ios::binary | std::ios::trunc);
++    f.write(kMagic, sizeof kMagic);
++    put(f, static_cast<std::uint32_t>(sizeof(Vu0Regs)));
++    put(f, s.key), put(f, s.entry), put(f, s.top), put(f, s.itop), put(f, s.regs), put(f, s.regs_after);
++    put_bytes(f, s.code), put_bytes(f, s.data), put_bytes(f, s.data_after);
++    put(f, static_cast<std::uint32_t>(s.kicks.size()));
++    for (const auto &k : s.kicks) put_bytes(f, k);
++    f.flush();
++    return static_cast<bool>(f);
++}
++
++bool load(const std::string &path, Snapshot &s) {
++    std::ifstream f(ps2::os::path(path), std::ios::binary);
++    char magic[8];
++    std::uint32_t regs = 0, kicks = 0;
++    if (!f.read(magic, sizeof magic) || std::memcmp(magic, kMagic, sizeof magic) != 0 || !get(f, regs) || regs != sizeof(Vu0Regs)) return false;
++    if (!get(f, s.key) || !get(f, s.entry) || !get(f, s.top) || !get(f, s.itop) || !get(f, s.regs) || !get(f, s.regs_after)) return false;
++    if (!get_bytes(f, s.code) || !get_bytes(f, s.data) || !get_bytes(f, s.data_after) || !get(f, kicks) || kicks > (1u << 16)) return false;
++    s.kicks.resize(kicks);
++    for (auto &k : s.kicks)
++        if (!get_bytes(f, k)) return false;
++    return s.code.size() == kMemory && s.data.size() == kMemory && s.data_after.size() == kMemory;
++}
++
++void observe(std::function<void(std::uint64_t, std::uint32_t)> on_start, std::function<void(const std::uint8_t *, std::size_t)> on_kick,
++             std::function<void(std::uint64_t, std::uint64_t)> on_end) {
++    g_on_start = std::move(on_start);
++    g_on_kick = std::move(on_kick);
++    g_on_end = std::move(on_end);
++}
++
++// Runs the program and reports how long its own code took, XGKICK apart.
++void timed(std::uint32_t address, std::uint64_t key) {
++    if (!g_on_end || g_replaying) {
++        dispatch_vu1(address);
++        return;
++    }
++    const std::uint64_t kicks = g_kick_ns;
++    const auto from = std::chrono::steady_clock::now();
++    dispatch_vu1(address);
++    const std::uint64_t all = static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - from).count());
++    const std::uint64_t out = g_kick_ns - kicks;
++    g_on_end(key, all > out ? all - out : 0);
++}
++
++// One start of VU1 while the harness is on. Each program leaves two snapshots: its first start and the first one whose XGKICKs carry
++// more than a lone tag. Programs that never send anything would copy both memories at every start, so after 4096 tries only one
++// start in 256 is looked at.
++void run(std::uint32_t address) {
++    const std::uint32_t entry = address & 16383u;
++    const std::uint64_t key = key_of(entry);
++    if (g_on_start && !g_replaying) g_on_start(key, entry);
++    struct Seen {
++        bool looked = false, first = false, kick = false;
++        std::uint64_t tries = 0;
++    };
++    static std::unordered_map<std::uint64_t, Seen> seen;
++    if (capture_dir().empty() || g_replaying) {
++        timed(address, key);
++        return;
++    }
++    Seen &n = seen[key];
++    const std::filesystem::path dir = ps2::os::path(capture_dir());
++    std::error_code error;
++    char stem[32];
++    std::snprintf(stem, sizeof stem, "mp_%016llX", static_cast<unsigned long long>(key));
++    const std::filesystem::path first = dir / (std::string(stem) + "_first.bin"), kick = dir / (std::string(stem) + "_kick.bin");
++    if (!n.looked) {  // an earlier run may already hold them
++        n.looked = true;
++        std::filesystem::create_directories(dir, error);
++        n.first = std::filesystem::exists(first, error);
++        n.kick = std::filesystem::exists(kick, error);
++    }
++    if ((n.first && n.kick) || (n.first && ++n.tries > 4096 && n.tries % 256 != 0)) {
++        timed(address, key);
++        return;
++    }
++    Snapshot s;
++    s.key = key, s.entry = address, s.top = g_top, s.itop = g_itop, s.regs = g_vu1;
++    s.code.assign(g_vu1_code, g_vu1_code + kMemory);
++    s.data.assign(g_vu1_mem, g_vu1_mem + kMemory);
++    g_recording = &s.kicks;
++    timed(address, key);
++    g_recording = nullptr;
++    std::size_t sent = 0;
++    for (const auto &k : s.kicks) sent += k.size();
++    const bool want_first = !n.first, want_kick = !n.kick && sent > 16;
++    if (!want_first && !want_kick) return;
++    s.regs_after = g_vu1;
++    s.data_after.assign(g_vu1_mem, g_vu1_mem + kMemory);
++    const auto keep = [&](const std::filesystem::path &path) {
++        const std::string name = ps2::os::utf8(path);
++        if (!save(name, s)) std::fprintf(stderr, "[vu1] could not write %s\n", name.c_str());
++    };
++    if (want_first) keep(first), n.first = true;
++    if (want_kick) keep(kick), n.kick = true;
++}
++
++Snapshot replay(const Snapshot &in) {
++    Snapshot out = in;
++    out.kicks.clear();
++    std::memcpy(g_vu1_code, in.code.data(), kMemory);
++    std::memcpy(g_vu1_mem, in.data.data(), kMemory);
++    code_changed(1);
++    g_vu1 = in.regs;
++    g_top = in.top, g_itop = in.itop;
++    g_replaying = true;
++    g_recording = &out.kicks;
++    dispatch_vu1(in.entry);
++    g_recording = nullptr;
++    g_replaying = false;
++    out.regs_after = g_vu1;
++    out.data_after.assign(g_vu1_mem, g_vu1_mem + kMemory);
++    return out;
++}
++
++}

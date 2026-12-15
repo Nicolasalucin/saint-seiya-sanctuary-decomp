@@ -1,6 +1,6 @@
-# Saint Seiya: The Sanctuary — port nativo para PC (v0.8, Beta Pública, Windows x64)
+# Saint Seiya: The Sanctuary — port nativo para PC (v0.8.1, Beta Pública, Windows x64)
 
-> **Avance de la decompilación a C++20:** 7331 de 10786 funciones reemplazadas (68 %), 1076 escritas a mano. El registro anterior queda en [saint-seiya-sanctuary-decomp-archivo](https://github.com/Nicolasalucin/saint-seiya-sanctuary-decomp-archivo) (archivado).
+> **Avance de la decompilación a C++20:** 2773 de 10786 funciones escritas a mano en C++ (25,7 %, `tools/re/progress.py`); el resto corre traducido automáticamente. El registro anterior queda en [saint-seiya-sanctuary-decomp-archivo](https://github.com/Nicolasalucin/saint-seiya-sanctuary-decomp-archivo) (archivado).
 
 Recompilación estática de la versión europea (PAL) de *Saint Seiya: The Sanctuary* (PlayStation 2, `SLES-53201`) a un programa nativo
 de Windows, construida sobre [`ps2-native-recomp`](https://github.com/exoteric33/ps2-native-recomp).
@@ -44,7 +44,8 @@ Los valores de referencia están en `config/reference.json`. Otras versiones del
 ## Requisitos
 
 - Windows 10 u 11 de 64 bits y un procesador con **AVX2** (Intel desde 2013, AMD desde 2015): `saintseiya.exe` viene compilado así.
-- Una placa de video con Direct3D 12 o Vulkan.
+- Una placa de video con Direct3D 12, Vulkan 1.1 u OpenGL 3.3. Con OpenGL el juego se dibuja por software (en el procesador) y la
+  placa solo muestra la imagen: anda en equipos viejos o de gama baja, pero más lento.
 - Unos 2 GB libres para los archivos del juego que se copian de tu imagen (`assets/`, una sola vez).
 - Nada más: ni Git, ni Python, ni compiladores, ni conexión a internet (solo ONLINE la usa).
 
@@ -62,7 +63,7 @@ Las opciones se guardan en `saves/saintseiya.ini` en cuanto las cambiás, y el j
 
 | Pestaña | Opciones |
 |---|---|
-| **Video** | Modo (Ventana / Pantalla completa), relación de aspecto (4:3 Original / 16:9 Panorámico), resolución interna (1x Nativa / 2x / 3x / 4x), velocidad (50 FPS Original / 60 FPS), mostrar contador de FPS |
+| **Video** | Modo (Ventana / Pantalla completa), relación de aspecto (4:3 Original / 16:9 Panorámico), resolución interna (1x Nativa / 2x / 3x / 4x), velocidad (50 FPS Original / 60 FPS), mostrar contador de FPS, renderizador (Auto / Vulkan / Direct3D 12 / OpenGL 3.3) |
 | **Audio y Mods** | Audio HD, texturas personalizadas (`mods/textures`), audio y subtítulos personalizados (las demás carpetas de `mods/`) |
 | **Controles** | Indica si hay un mando conectado, la tabla de teclas del jugador 1 (pulsá una fila y después la tecla nueva) y «Jugador 2 en teclado» |
 
@@ -70,6 +71,10 @@ Con «Jugador 2 en teclado» y un mando conectado, el mando es el jugador 1 y el
 `S` `D` son siempre la palanca izquierda y `F6`–`F11` las teclas del juego, así que no se pueden asignar a botones.
 
 Si el juego se cierra con un error, el launcher lo avisa; el registro queda en `saves/saintseiya.log`.
+
+**Renderizador.** En Auto el juego usa WebGPU sobre Direct3D 12 o Vulkan y, si no encuentra una placa que sirva, pasa solo a OpenGL 3.3
+con dibujo por software. Se puede forzar desde el launcher, con `saintseiya.exe --backend auto|vulkan|dx12|opengl`, con la variable
+`PS2_GPU_BACKEND=vulkan|dx12|opengl` o con `graficos = ...` en `saves/saintseiya.ini`.
 
 ## `saintseiya.exe`
 
@@ -254,6 +259,9 @@ En la HD 620 los menús 3D siguen en unos 17. Detalle en [docs/OPCIONES-DE-JUEGO
 ## Roadmap
 
 El orden puede cambiar y no hay fechas comprometidas.
+
+**Hecho (v0.8.1)**
+- [x] OpenGL 3.3/4.0 como respaldo con dibujo por software y selector de renderizador en el launcher.
 
 **Hecho (v0.8)**
 - [x] Modo Historia jugable, Versus con 1P vs 2P (`--teclado-2p`), ONLINE con sala por código y 3v3 Team Battle.

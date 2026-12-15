@@ -3,6 +3,7 @@
 #include "app/mods_host.hpp"
 #include "app/settings.hpp"
 #include "app/setup.hpp"
+#include "app/vu1_bench.hpp"
 #include "assets/asset_disc.hpp"
 #include "assets/install.hpp"
 #include "interp/recording.hpp"
@@ -10,6 +11,7 @@
 #include "net/code.hpp"
 #include "online/play.hpp"
 #include "platform/entry.hpp"
+#include "platform/gpu.hpp"
 #include "platform/platform.hpp"
 
 #include "big_stack_thread.hpp"
@@ -19,8 +21,10 @@
 #include "ps2/os.hpp"
 #include "ps2/system.hpp"
 #include "ps2/video.hpp"
+#include "ps2/vu_harness.hpp"
 
 #include <atomic>
+#include <cctype>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -29,6 +33,7 @@
 #include <fstream>
 #include <iterator>
 #include <memory>
+#include <optional>
 #include <string>
 #include <thread>
 #include <vector>
@@ -59,6 +64,8 @@ struct Args {
     std::optional<fs::path> export_base;  // --export-mod-base
     std::uint64_t mods_id = 0;
     bool keyboard_p2 = false;  // --teclado-2p
+    std::optional<std::uint32_t> worker;  // --worker-id: registro, partidas y capturas en tmp/vu1_workers/w_N
+    std::uint64_t benchmark = 0;          // --benchmark-frames
 };
 
 int usage(int code) {
@@ -68,7 +75,7 @@ int usage(int code) {
                  "  --assets <carpeta>        dónde está o va la instalación (por omisión, assets junto al programa)\n"
                  "  --saves <carpeta>         memory card, estados y registro (por omisión, saves junto al programa)\n"
                  "  --install-only            instalar y salir\n"
-                 "  --backend auto|opengl     API gráfica de la plataforma; el juego todavía se dibuja siempre con la automática\n"
+                 "  --backend auto|vulkan|dx12|opengl  auto: WebGPU (Direct3D 12 o Vulkan) y, si no hay, OpenGL 3.3; vulkan o dx12: WebGPU solo con esa API; opengl: el juego se dibuja por software y se muestra con OpenGL 3.3 (igual que PS2_GPU_BACKEND=vulkan|dx12|opengl)\n"
                  "  --teclado-2p              el jugador 2 siempre enchufado (quieto si no hay otro mando); con un mando, el teclado es el jugador 2\n"
                  "  --fullscreen, --windowed  pantalla completa sin bordes (por omisión) o ventana; jugando, F11 o Alt+Intro\n"
                  "  --aspect 16:9|4:3         16:9 (por omisión) llena la ventana y muestra más arena a los lados; 4:3 es la imagen original. Jugando, F10\n"
@@ -96,7 +103,9 @@ int usage(int code) {
                  "  --online-press <cuadro:boton[+boton][:cuadros]>   entrada programada, contando desde que empieza la pelea online\n"
                  "  --online-check <n>        comparar y anotar toda la memoria cada n cuadros de la pelea online\n"
                  "  --online-frames <n>       dejar la pelea online en ese cuadro\n"
-                 "  --record <archivo>        guardar las fotos de cámara y luchadores para saintseiya_viewer \n");
+                 "  --record <archivo>        guardar las fotos de cámara y luchadores para saintseiya_viewer \n"
+                 "  --worker-id <n>           aislar registro, partidas e informe en tmp/vu1_workers/w_<n> (varias a la vez)\n"
+                 "  --benchmark-frames <m>    correr m cuadros sin ventana y escribir vu1_report.json (VU1, XGKICK, imagen y tiempos)\n");
     return code;
 }
 
@@ -199,6 +208,7 @@ int run_headless(Watcher *watcher) {
     ps2::init_graphics();
     ps2::g_options.on_vblank = [watcher] {
         ps2::post_present();
+        app::vu1_bench::vblank();
         if (watcher) watcher->frame(static_cast<double>(ps2::frames_run()) / 50.0);
     };
     const std::string folder = std::exchange(ps2::g_options.frames_dir, {});  // las capturas las guarda este hilo, no el del juego
@@ -212,14 +222,25 @@ int run_headless(Watcher *watcher) {
         ps2::wake_render_thread();
     });
     std::function<void(const std::uint32_t *, std::uint32_t, std::uint32_t)> save;
-    if (!folder.empty()) save = [&](const std::uint32_t *rgba, std::uint32_t w, std::uint32_t h) { save_picture(folder, rgba, w, h); };
+    if (!folder.empty())
+        save = [&](const std::uint32_t *rgba, std::uint32_t w, std::uint32_t h) {
+            app::vu1_bench::picture(ps2::picture_frame(), rgba, w, h);
+            save_picture(folder, rgba, w, h);
+        };
     // Sin capturas igual se lee cada imagen: esa lectura es lo unico que hace esperar a la placa sin ventana. Sin ella, en Direct3D 12
     // el trabajo encolado crecia sin tope (de 1,4 a 7 GB en 40 s) hasta "Parent device is lost" (error #149).
-    else save = [](const std::uint32_t *, std::uint32_t, std::uint32_t) {};
+    else save = [](const std::uint32_t *rgba, std::uint32_t w, std::uint32_t h) { app::vu1_bench::picture(ps2::picture_frame(), rgba, w, h); };
     while (!done)
         if (ps2::render_pending(false, save, nullptr, 8.0) == ps2::Rendered::idle) ps2::wait_render_work(4);
     game.join();
     return result;
+}
+
+// PS2_GPU_BACKEND=opengl (o gl) o --backend opengl: el juego se dibuja por software y la ventana lo muestra con OpenGL 3.3, sin WebGPU.
+bool opengl_asked(platform::Backend backend) {
+    std::string v = ps2::os::env("PS2_GPU_BACKEND");
+    for (char &c : v) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return backend == platform::Backend::opengl || v == "opengl" || v == "gl";
 }
 
 bool attach(platform::Window &window) {
@@ -281,7 +302,11 @@ int run_window(const Args &args, Watcher *watcher, online::Play *play) {
     options.keyboard_p2 = args.keyboard_p2 || settings.keyboard_p2;
     options.keys = settings.keys;
     if (settings.aspect == app::Aspect::wide) options.width = 1280;
-    platform::Window window(options);
+    const bool forced_gl = opengl_asked(settings.backend);
+    options.opengl = forced_gl;
+    std::optional<platform::Window> slot;  // se vuelve a abrir con OpenGL si WebGPU no puede: la referencia sigue valiendo
+    slot.emplace(options);
+    platform::Window &window = *slot;
     // La imagen toma la forma de la ventana. Con un tamaño imposible (un sistema que informa cualquier cosa) se deja la anterior.
     const auto shape = [&] {
         constexpr std::uint32_t kLargest = 8192;  // lo más grande que garantiza una GPU con WebGPU
@@ -297,10 +322,30 @@ int run_window(const Args &args, Watcher *watcher, online::Play *play) {
     shape();
     ps2::g_picture_fill = settings.menus == app::Menus::fill;
     ps2::init_graphics();
-    if (!attach(window)) {
-        platform::message(&window, true, options.title, "No se encontró una tarjeta gráfica con Vulkan, Direct3D 12 o Metal, que el juego todavía necesita.");
-        return 1;
+    // Sin WebGPU (ni Direct3D 12 ni Vulkan) o con PS2_GPU_BACKEND=opengl: el juego se dibuja por software y cada imagen se sube como textura
+    // a OpenGL 3.3 (sin sombreadores de computo).
+    std::unique_ptr<platform::PictureScreen> picture;
+    std::uint64_t gl_pictures = 0;
+    if (forced_gl || !attach(window)) {
+        if (!forced_gl) {
+            std::fprintf(stderr, "[gpu] WebGPU no pudo usar la placa (Direct3D 12 / Vulkan): se dibuja por software y se muestra con OpenGL 3.3\n");
+            options.opengl = true;
+            slot.reset();  // una ventana no puede cambiar de API: se abre otra
+            slot.emplace(options);
+            shape();
+        }
+        try {
+            picture = platform::open_opengl_picture(window);
+        } catch (const std::runtime_error &e) {
+            std::fprintf(stderr, "[gpu] %s\n", e.what());
+            platform::message(&window, true, options.title, "No se encontró una tarjeta gráfica con Vulkan, Direct3D 12 u OpenGL 3.3.");
+            return 1;
+        }
+        picture->vsync(false);  // el ritmo lo lleva el juego; esperar al monitor frenaria el dibujo por software
+        picture->smooth(settings.look != app::Look::pixels);
+        std::fprintf(stderr, "[gpu] %s: dibujo por software%s\n", picture->name().c_str(), forced_gl ? " (pedido con PS2_GPU_BACKEND=opengl o --backend opengl)" : "");
     }
+    const auto pictures_shown = [&] { return picture ? gl_pictures : ps2::pictures_shown(); };
     platform::Audio audio;
     if (audio.ok()) ps2::set_audio_sink([&](const std::int16_t *s, std::size_t n) { audio.push(s, n); });
     else std::fprintf(stderr, "[audio] sin sonido: %s\n", audio.why().c_str());
@@ -321,8 +366,8 @@ int run_window(const Args &args, Watcher *watcher, online::Play *play) {
     });
     const bool scripted = !ps2::g_options.presses.empty();  // con entrada programada el teclado no se mezcla
     double told_at = platform::seconds(), fps_at = told_at;
-    std::uint64_t fps_shown = ps2::pictures_shown();
-    std::uint64_t told_frames = 0, told_shown = ps2::pictures_shown();
+    std::uint64_t fps_shown = pictures_shown();
+    std::uint64_t told_frames = 0, told_shown = pictures_shown();
     // La interpolación (gs/gpu/motion.cpp) dibuja entre dos imágenes del juego; el límite solo cuenta con ella encendida.
     bool paced = false;
     const auto smooth = [&] {
@@ -367,6 +412,7 @@ int run_window(const Args &args, Watcher *watcher, online::Play *play) {
         if (window.key_pressed("F6")) {
             settings.look = app::next_look(settings.look);
             ps2::set_video_options(app::look_code(settings.look));
+            if (picture) picture->smooth(settings.look != app::Look::pixels);
             std::fprintf(stderr, "[window] imagen: %s\n", app::look_name(settings.look));
         }
         if (window.key_pressed("F8") || window.key_pressed("F7")) {
@@ -383,15 +429,22 @@ int run_window(const Args &args, Watcher *watcher, online::Play *play) {
         if (!scripted) give_pads(window);
         if (window.resized()) shape();
         const double next = settings.interpolation ? ps2::motion_tick() : 0.004;
-        if (ps2::render_pending(true, nullptr, nullptr, settings.interpolation ? 2.0 : 8.0) == ps2::Rendered::idle) ps2::wait_render_work(std::min(4, static_cast<int>(next * 1000)));
+        if (picture) {
+            // la imagen del juego en la CPU, en este mismo hilo (el del contexto de OpenGL)
+            const auto show = [&](const std::uint32_t *rgba, std::uint32_t w, std::uint32_t h) {
+                if (picture->show(rgba, w, h, ps2::g_picture_aspect.load())) ++gl_pictures;
+            };
+            if (ps2::render_pending(false, show, nullptr, 8.0) == ps2::Rendered::idle) ps2::wait_render_work(4);
+        } else if (ps2::render_pending(true, nullptr, nullptr, settings.interpolation ? 2.0 : 8.0) == ps2::Rendered::idle)
+            ps2::wait_render_work(std::min(4, static_cast<int>(next * 1000)));
         if (const double now = platform::seconds(); settings.fps_counter && now - fps_at >= 1) {
-            const std::uint64_t shown = ps2::pictures_shown();
+            const std::uint64_t shown = pictures_shown();
             show_fps(static_cast<double>(shown - fps_shown) / (now - fps_at));
             fps_at = now, fps_shown = shown;
         }
         if (const double now = platform::seconds(); now - told_at >= 5) {
             const std::uint64_t frames = ps2::frames_run();
-            const std::uint64_t shown = ps2::pictures_shown();
+            const std::uint64_t shown = pictures_shown();
             std::fprintf(stderr, "[window] cuadro %llu: %.2f por segundo, %.1f imágenes por segundo en pantalla, %.0f ms de sonido en espera\n", static_cast<unsigned long long>(frames),
                          static_cast<double>(frames - told_frames) / (now - told_at), static_cast<double>(shown - told_shown) / (now - told_at), audio.queued_ms());
             told_at = now, told_frames = frames, told_shown = shown;
@@ -447,6 +500,15 @@ int platform_main(int argc, char **argv) {
         else if (a == "--frames-dir" && more) ps2::g_options.frames_dir = argv[++i];
         else if (a == "--frame-every" && more) ps2::g_options.frame_every = static_cast<std::uint32_t>(std::strtoul(argv[++i], nullptr, 10));
         else if (a == "--record" && more) args.record = argv[++i];
+        else if (a == "--worker-id" && more) {
+            char *end = nullptr;
+            const unsigned long n = std::strtoul(argv[++i], &end, 10);
+            if (!*argv[i] || *end || n > 9999) return usage(2);
+            args.worker = static_cast<std::uint32_t>(n);
+        } else if (a == "--benchmark-frames" && more) {
+            args.benchmark = std::strtoull(argv[++i], nullptr, 10);
+            if (!args.benchmark) return usage(2);
+        }
         else if (a == "--interpolation" && more) {
             const std::string v = argv[++i];
             if (v != "on" && v != "off") return usage(2);
@@ -503,6 +565,12 @@ int platform_main(int argc, char **argv) {
             return usage(2);
         }
     }
+    if (args.benchmark) {
+        args.setup.headless = true;
+        ps2::g_options.max_frames = args.benchmark;
+    }
+    const fs::path work = args.worker ? fs::path("tmp") / "vu1_workers" / ("w_" + std::to_string(*args.worker)) : fs::path("tmp");
+    if ((args.worker || args.benchmark) && args.saves == home / "saves") args.saves = work / "saves";
     if (!ps2::g_options.frames_dir.empty() && !args.setup.headless) return usage(2);
     platform::log_to(args.saves / "saintseiya.log");
 
@@ -560,8 +628,11 @@ int platform_main(int argc, char **argv) {
         ps2::g_options.memcard_path = memcard.empty() ? assets::utf8(args.saves / "memcard.ps2") : memcard;
         if (ps2::os::env("PS2_OVERRIDES").empty()) ps2::os::set_env("PS2_OVERRIDES", "1");
         if (args.settings.audio_hd && !args.setup.headless && ps2::os::env("PS2_AUDIO_HD").empty()) ps2::os::set_env("PS2_AUDIO_HD", "1");
-        if (args.setup.backend == platform::Backend::opengl)
-            std::fprintf(stderr, "[gpu] el juego todavía no se puede dibujar con OpenGL: se usa la API automática\n");
+        // Con OpenGL pedido, el dibujo del juego va por software desde el arranque (PS2_GS se respeta si ya viene puesto).
+        if (!args.setup.headless && opengl_asked(args.setup.backend) && ps2::os::env("PS2_GS").empty()) ps2::os::set_env("PS2_GS", "software");
+        // Vulkan o Direct3D 12 elegidos en el launcher: se le pasan a WebGPU (PS2_GPU_BACKEND se respeta si ya viene puesto).
+        if ((args.setup.backend == platform::Backend::vulkan || args.setup.backend == platform::Backend::dx12) && ps2::os::env("PS2_GPU_BACKEND").empty())
+            ps2::os::set_env("PS2_GPU_BACKEND", platform::backend_name(args.setup.backend));
         ps2::read_switches();
         // Sin ventana, 1x salvo que se pida: las pruebas comparan con las imágenes del juego.
         if (scale || (!args.setup.headless && ps2::os::env("PS2_SCALE").empty())) ps2::set_video_scale(app::scale_code(args.settings.scale));
@@ -580,7 +651,12 @@ int platform_main(int argc, char **argv) {
             ps2online::g_panel = play.get();
             ps2::netplay::set_host(play.get());
         }
+        if (args.benchmark) {
+            app::vu1_bench::start(work / "vu1_report.json");
+            ps2::vu::harness::observe([](std::uint64_t key, std::uint32_t) { app::vu1_bench::vu1_start(key); }, app::vu1_bench::xgkick, app::vu1_bench::vu1_end);
+        }
         int result = args.setup.headless ? run_headless(active) : run_window(args, active, play.get());
+        if (!app::vu1_bench::finish()) result = 1;
         if (prepare) result = prepare->done() ? 0 : 1;
         play.reset();  // corta el proceso auxiliar y se despide del otro jugador
         if (active) watcher.report();

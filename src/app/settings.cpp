@@ -155,7 +155,7 @@ std::string settings_text(const Settings &s) {
                        "# contador_fps, audio_hd y teclado_2p: si o no. tecla_<boton> = <tecla>: el teclado del jugador 1 (lo arma el launcher).\n") +
            "pantalla = " + (s.fullscreen ? "completa" : "ventana") + "\n" + "aspecto = " + (s.aspect == Aspect::wide ? "16:9" : "4:3") + "\n" +
            "menus = " + (s.menus == Menus::fill ? "completa" : "clasico") + "\n" +
-           "graficos = " + (s.backend == platform::Backend::automatic ? "auto" : "opengl") + "\n" +
+           "graficos = " + platform::backend_name(s.backend) + "\n" +
            "interpolacion = " + (s.interpolation ? "si" : "no") + "\n" + "limite_fps = " + limit_name(s.limit) + "\n" + "escala = " + scale_name(s.scale) + "\n" + "imagen = " + look_name(s.look) + "\n" +
            "online_puerto = " + std::to_string(s.online_port) + "\n" + "online_retraso = " + (s.online_delay ? std::to_string(*s.online_delay) : "auto") + "\n" +
            "online_direccion = " + s.online_address + "\n" + "mods = " + names + "\n" + "contador_fps = " + (s.fps_counter ? "si" : "no") + "\n" +

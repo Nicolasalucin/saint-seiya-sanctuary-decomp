@@ -236,7 +236,7 @@ std::unique_ptr<GpuDevice> open_sdl_gpu(Window &window) { return std::make_uniqu
 
 Screen open_screen(WindowOptions options, Backend backend) {
     Screen s;
-    if (backend == Backend::automatic) {
+    if (backend != Backend::opengl) {
         try {
             options.opengl = false;
             s.window = std::make_unique<Window>(options);

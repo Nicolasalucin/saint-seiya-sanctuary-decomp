@@ -43,6 +43,7 @@ struct Options {
     bool textures = true;  // usar mods/textures
     bool mods = true;      // usar las demás carpetas de mods/ (audio, subtítulos)
     bool keyboard_p2 = false;
+    std::string renderer = "auto";  // auto, vulkan, dx12 u opengl (graficos en el ini)
     std::map<std::string, std::string> keys;  // botón -> tecla de SDL, solo las que no son las de fábrica
     bool operator==(const Options &o) const;
     bool operator!=(const Options &o) const { return !(*this == o); }

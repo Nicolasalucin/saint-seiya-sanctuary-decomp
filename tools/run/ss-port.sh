@@ -24,6 +24,8 @@ if [ -f "$here/src/overrides/overrides.cpp" ]; then
   rm -f runtime/src/overrides_auto*.inc && rm -rf runtime/src/game   # restos de un reparto anterior
   cp "$here"/src/overrides/overrides_auto*.inc "$here/src/overrides/aspect.inc" "$here"/src/overrides/online_menu.{hpp,inc} \
     "$here"/src/overrides/team_battle.inc "$here"/src/overrides/voice_latino.inc runtime/src/
+  # Funciones limpias (F-0188): overrides.cpp incluye overrides_clean.cpp; sus modulos game/<modulo>/*_clean.cpp van con game/
+  if [ -f "$here/src/overrides/overrides_clean.cpp" ]; then cp "$here/src/overrides/overrides_clean.cpp" runtime/src/; fi
   # Modulos (tools/re/modules.py): los incluyen overrides_manual.cpp y overrides_auto.inc con ruta game/<modulo>/...
   if [ -d "$here/src/overrides/game" ]; then cp -r "$here/src/overrides/game" runtime/src/game; fi
   # Rama feat/manual-structs: funciones vectoriales a mano (overrides.cpp las incluye) y sus enganches

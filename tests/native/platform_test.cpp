@@ -7,7 +7,8 @@
 int platform_main(int, char **) {
     using namespace platform;
     CHECK(parse_backend("auto") == Backend::automatic && parse_backend("opengl") == Backend::opengl);
-    CHECK(!parse_backend("vulkan") && !parse_backend(""));
+    CHECK(parse_backend("vulkan") == Backend::vulkan && parse_backend("d3d12") == Backend::dx12 && parse_backend("gl") == Backend::opengl);
+    CHECK(!parse_backend("metal") && !parse_backend(""));
     CHECK(axis_byte(0) == 0x80 && axis_byte(3500) == 0x80 && axis_byte(-3500) == 0x80);
     CHECK(axis_byte(32767) == 0xFF && axis_byte(-32768) == 0x00);
     CHECK(axis_byte(3600) == 0x80 && axis_byte(18133) == 0xC0 && axis_byte(-18133) == 0x40);
@@ -17,7 +18,7 @@ int platform_main(int, char **) {
     for (const bool full : {true, false})
         for (const app::Aspect aspect : {app::Aspect::wide, app::Aspect::classic})
             for (const app::Menus menus : {app::Menus::fill, app::Menus::classic})
-                for (const Backend backend : {Backend::automatic, Backend::opengl}) {
+                for (const Backend backend : {Backend::automatic, Backend::opengl, Backend::vulkan, Backend::dx12}) {
                     std::vector<std::string> problems;
                     const app::Settings s{full, aspect, menus, backend};
                     CHECK(app::parse_settings(app::settings_text(s), problems) == s && problems.empty());

@@ -66,7 +66,7 @@ bool installed(const fs::path &home) {
 
 bool Options::operator==(const Options &o) const {
     return fullscreen == o.fullscreen && wide == o.wide && scale == o.scale && sixty == o.sixty && fps_counter == o.fps_counter && audio_hd == o.audio_hd &&
-           textures == o.textures && mods == o.mods && keyboard_p2 == o.keyboard_p2 && keys == o.keys;
+           textures == o.textures && mods == o.mods && keyboard_p2 == o.keyboard_p2 && renderer == o.renderer && keys == o.keys;
 }
 
 namespace {
@@ -119,6 +119,7 @@ Options read_options(const std::string &ini) {
         else if (key == "aspecto" && (value == "16:9" || value == "4:3")) o.wide = value == "16:9";
         else if (key == "escala" && (value == "1x" || value == "1.5x" || value == "2x" || value == "3x" || value == "4x")) o.scale = value;
         else if (key == "interpolacion" && (value == "si" || value == "no")) o.sixty = value == "si";
+        else if (key == "graficos" && (value == "auto" || value == "vulkan" || value == "dx12" || value == "opengl")) o.renderer = value;
         else if ((key == "contador_fps" || key == "audio_hd" || key == "teclado_2p") && (value == "si" || value == "no"))
             (key == "contador_fps" ? o.fps_counter : key == "audio_hd" ? o.audio_hd : o.keyboard_p2) = value == "si";
         else if (key.rfind("tecla_", 0) == 0 && find_button(key.substr(6)) && !value.empty()) o.keys[key.substr(6)] = value;
@@ -163,6 +164,7 @@ std::string write_options(const std::string &ini, const Options &o, const std::v
         set.emplace_back("interpolacion", yes_no(o.sixty));
         if (o.sixty) set.emplace_back("limite_fps", "60");
     }
+    if (o.renderer != was.renderer) set.emplace_back("graficos", o.renderer);
     if (o.fps_counter != was.fps_counter) set.emplace_back("contador_fps", yes_no(o.fps_counter));
     if (o.audio_hd != was.audio_hd) set.emplace_back("audio_hd", yes_no(o.audio_hd));
     if (o.keyboard_p2 != was.keyboard_p2) set.emplace_back("teclado_2p", yes_no(o.keyboard_p2));

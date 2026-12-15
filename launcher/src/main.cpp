@@ -409,10 +409,18 @@ void tab_video(App &app, float right) {
     row_label("Velocidad");
     ImGui::SameLine(cx);
     if (segmented("velocidad", speed, {"50 FPS Original", "60 FPS"}, cw)) o.sixty = speed == 1;
+    static const char *const kRenderers[] = {"auto", "vulkan", "dx12", "opengl"};
+    int renderer = 0;
+    for (int i = 0; i < 4; ++i)
+        if (o.renderer == kRenderers[i]) renderer = i;
+    row_label("Renderizador");
+    ImGui::SameLine(cx);
+    if (segmented("graficos", renderer, {"Auto", "Vulkan", "Direct3D 12", "OpenGL 3.3"}, cw)) o.renderer = kRenderers[renderer];
     ImGui::Separator();
     toggle_row("Mostrar contador de FPS", nullptr, o.fps_counter, right);
     ImGui::Dummy(ImVec2(0, 4));
     ImGui::TextColored(kDim, "La resolución alta pide una placa de video más potente. En el juego: F11 pantalla completa, F10 aspecto.");
+    ImGui::TextColored(kDim, "Renderizador Auto: Direct3D 12 o Vulkan y, si la placa no sirve, OpenGL 3.3 (dibujo por software, más lento).");
 }
 
 void tab_audio(App &app, float right) {

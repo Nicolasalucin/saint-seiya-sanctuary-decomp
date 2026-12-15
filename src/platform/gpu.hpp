@@ -35,8 +35,23 @@ struct Screen {
 };
 Screen open_screen(WindowOptions options, Backend backend);
 
+// Muestra imagenes RGBA ya hechas en la CPU (el dibujo por software del juego) estiradas a la ventana. Con OpenGL 3.3 core, sin sombreadores
+// de computo: es el camino para placas sin Vulkan ni Direct3D 12 que sirvan (o con PS2_GPU_BACKEND=opengl). La ventana tiene que abrirse con
+// WindowOptions::opengl.
+class PictureScreen {
+public:
+    virtual ~PictureScreen() = default;
+    virtual std::string name() const = 0;
+    virtual bool vsync(bool on) = 0;
+    virtual void smooth(bool on) = 0;  // filtro lineal o pixeles
+    // Sube la imagen (rgba nulo: repite la anterior) y la presenta con bandas negras para `aspect` (ancho/alto; 0, el de la imagen).
+    // false si ahora no se puede dibujar (ventana minimizada).
+    virtual bool show(const std::uint32_t *rgba, std::uint32_t width, std::uint32_t height, float aspect) = 0;
+};
+
 // Implementaciones (gpu_sdl.cpp, gpu_gl.cpp).
 std::unique_ptr<GpuDevice> open_sdl_gpu(Window &window);
 std::unique_ptr<GpuDevice> open_opengl(Window &window);
+std::unique_ptr<PictureScreen> open_opengl_picture(Window &window);  // std::runtime_error si no hay OpenGL 3.3
 
 }

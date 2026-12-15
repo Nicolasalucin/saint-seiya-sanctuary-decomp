@@ -64,6 +64,11 @@ int main() {
     const std::string fresh = write_options("", Options{}, folders);
     CHECK(fresh == "mods = DoblajeLatino, textures\n");
     CHECK(write_options("", Options{}, {}) == "mods = \n");
+    // Renderizador: graficos = auto|vulkan|dx12|opengl; lo desconocido queda en auto
+    CHECK(none.renderer == "auto" && read_options("graficos = dx12\n").renderer == "dx12" && read_options("graficos = metal\n").renderer == "auto");
+    Options gl;
+    gl.renderer = "opengl";
+    CHECK(contains(write_options("graficos = auto\n", gl, {}), "graficos = opengl\n") && !contains(write_options("", Options{}, {}), "graficos"));
     // Con la lista de mods vacía en el archivo, los dos interruptores quedan apagados
     const Options off = read_options("mods =\n");
     CHECK(!off.textures && !off.mods);

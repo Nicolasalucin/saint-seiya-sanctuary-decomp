@@ -56,8 +56,19 @@ std::vector<std::pair<SDL_Scancode, Bit>> key_table(const std::map<std::string, 
 
 std::optional<Backend> parse_backend(const std::string &text) {
     if (text == "auto") return Backend::automatic;
-    if (text == "opengl") return Backend::opengl;
+    if (text == "opengl" || text == "gl") return Backend::opengl;
+    if (text == "vulkan") return Backend::vulkan;
+    if (text == "dx12" || text == "d3d12") return Backend::dx12;
     return std::nullopt;
+}
+
+const char *backend_name(Backend backend) {
+    switch (backend) {
+    case Backend::opengl: return "opengl";
+    case Backend::vulkan: return "vulkan";
+    case Backend::dx12: return "dx12";
+    default: return "auto";
+    }
 }
 
 int key_button(const std::string &name) {

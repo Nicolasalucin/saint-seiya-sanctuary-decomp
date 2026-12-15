@@ -1,0 +1,92 @@
+diff --git a/runtime/src/system.cpp b/runtime/src/system.cpp
+--- a/runtime/src/system.cpp
++++ b/runtime/src/system.cpp
+@@ -354,6 +354,36 @@ void report_load() {
+ 
+ void path1_vblank_fence();
+ void path1_vblank_hand_on();
++bool frame_stages_on();
++extern std::uint64_t g_vu_wait_ns;
++
++// PS2_FRAME_STAGES=<file> (needs PS2_WAIT_STATS=1 and PS2_IOP_LOAD=1 for the wait and sound-side columns): one line per frame of where the
++// emulation thread's real time went, from one vblank hand-over to the next, in ms. vu1_wait: waiting for the vector thread (VU1) at its
++// fences; the gs_* columns: the other waits of gs::queue::wait by kind (the drawing and vector rings); iop: sync_iop (the IOP, the sound
++// chip, the SIF), disc: the disc reads (inside iop). What no column holds is the EE's own work: the game's code, VIF, DMA, GS registers.
++void frame_stages() {
++    if (!frame_stages_on()) return;
++    using gs::queue::Wait;
++    static std::FILE *out = os::open(os::env("PS2_FRAME_STAGES"), "w");
++    if (!out) return;
++    static const Wait kinds[] = {Wait::Other, Wait::Present, Wait::Download, Wait::State, Wait::RingFull, Wait::FetchBehind, Wait::FetchReached, Wait::Freed};
++    static auto last = std::chrono::steady_clock::now();
++    static std::uint64_t last_vu = 0, last_wait[8] = {}, last_iop = 0, last_disc = 0;
++    static const bool header = std::fputs("frame,wall,vu1_wait,gs_other,gs_present,gs_download,gs_state,gs_ring_full,gs_fetch_behind,gs_fetch_reached,gs_freed,iop,disc\n", out) >= 0;
++    (void)header;
++    const auto now = std::chrono::steady_clock::now();
++    const auto ms = [](std::uint64_t ns) { return static_cast<double>(ns) / 1e6; };
++    std::fprintf(out, "%llu,%.3f,%.3f", static_cast<unsigned long long>(g_frames), std::chrono::duration<double, std::milli>(now - last).count(), ms(g_vu_wait_ns - last_vu));
++    for (int k = 0; k < 8; ++k) {
++        std::uint64_t w = gs::queue::emu_wait_ns(kinds[k]);
++        double shown = ms(w - last_wait[k]);
++        if (k == 0) shown -= ms(g_vu_wait_ns - last_vu);  // the fence waits are gs::queue::wait(Wait::Other) too
++        std::fprintf(out, ",%.3f", shown < 0 ? 0.0 : shown);
++        last_wait[k] = w;
++    }
++    std::fprintf(out, ",%.3f,%.3f\n", ms(cost::g_ns[cost::kSync] - last_iop), ms(cost::g_ns[cost::kDisc] - last_disc));
++    last = now, last_vu = g_vu_wait_ns, last_iop = cost::g_ns[cost::kSync], last_disc = cost::g_ns[cost::kDisc];
++}
+ 
+ void vblank() {
+     ++g_frames;
+@@ -454,6 +484,7 @@ void vblank() {
+     path1_vblank_fence();
+     if (g_options.on_vblank) g_options.on_vblank();
+     path1_vblank_hand_on();
++    frame_stages();
+     iop::sio2::flush_cards();
+     if (g_options.trace_iop_modules && g_frames % 25 == 0) std::fprintf(stderr, "[frame] %llu prims %llu\n", static_cast<unsigned long long>(g_frames), static_cast<unsigned long long>(gs::primitives_drawn()));
+     if (!g_options.frames_dir.empty() && frame_capture_requested(g_frames)) dump_frame();
+@@ -577,7 +608,21 @@ std::function<void()> event_action(int id, std::uint64_t at) {
+ std::atomic<std::uint32_t> g_vu_fence{0};  // fences the vector thread has passed (counted here in its place without it)
+ std::uint32_t g_fences_posted = 0;         // the emulation thread's: fences it has posted (or counted)
+ 
++bool frame_stages_on() {
++    static const bool on = !os::env("PS2_FRAME_STAGES").empty();
++    return on;
++}
++std::uint64_t g_vu_wait_ns = 0;  // PS2_FRAME_STAGES: how long the emulation thread waited for the vector thread's fences
++
+ void wait_vu_fence(std::uint32_t fence) {
++    const auto from = frame_stages_on() ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
++    struct Charge {
++        std::chrono::steady_clock::time_point from;
++        ~Charge() {
++            if (from != std::chrono::steady_clock::time_point{})
++                g_vu_wait_ns += static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - from).count());
++        }
++    } charge{from};
+     for (std::uint32_t passed = g_vu_fence.load(); static_cast<std::int32_t>(passed - fence) < 0; passed = g_vu_fence.load())
+         gs::queue::wait(g_vu_fence, passed);
+ }
+diff --git a/runtime/src/gs/queue.cpp b/runtime/src/gs/queue.cpp
+--- a/runtime/src/gs/queue.cpp
++++ b/runtime/src/gs/queue.cpp
+@@ -119,6 +119,7 @@ bool wait_stats() {
+ }
+ 
+ std::uint64_t emu_wait_ns() { return emu_wait_total(); }
++std::uint64_t emu_wait_ns(Wait why) { return g_wait_ns[0][static_cast<int>(why)].load(std::memory_order_relaxed); }
+ 
+ void wait(std::atomic<std::uint32_t> &value, std::uint32_t seen, Wait why) {
+     PS2_COST_SCOPE(kWait);
+diff --git a/runtime/src/gs/queue.hpp b/runtime/src/gs/queue.hpp
+--- a/runtime/src/gs/queue.hpp
++++ b/runtime/src/gs/queue.hpp
+@@ -141,6 +141,7 @@ void notify(std::atomic<std::uint32_t> &value);
+ // (the game's FINISH write to the next frame's first draw). Off unless set; the calls below return at once then.
+ bool wait_stats();
+ std::uint64_t emu_wait_ns();   // entry-heat (patch 23): the emulation thread's wait total so far, ns; counts only with PS2_WAIT_STATS=1
++std::uint64_t emu_wait_ns(Wait why);   // the same, for one kind of wait (PS2_FRAME_STAGES)
+ void note_finish();                                                         // the emulation thread saw a FINISH write
+ void note_window_busy(std::uint64_t ns);                                    // the window thread worked this long on a batch of messages
+ // the emulation thread, at the end of each frame; pictures and refreshes are the game's running totals (kernel pace counters), so the
