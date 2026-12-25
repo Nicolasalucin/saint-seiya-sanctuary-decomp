@@ -77,8 +77,8 @@ ps2::custom_audio::Pcm decode(const fs::path &from, std::uint32_t channels, std:
 }
 
 // El sonido del mod, con la forma del original. Lanza con el motivo si no se puede.
-Bytes convert(const mods::Plan::Sound &sound, const mods::Sound &original, std::uint32_t count) {
-    const ps2::custom_audio::Pcm pcm = decode(sound.file, original.channels, original.rate);
+Bytes convert(const fs::path &file, const mods::Sound &original, std::uint32_t count) {
+    const ps2::custom_audio::Pcm pcm = decode(file, original.channels, original.rate);
     const auto frames = static_cast<std::uint32_t>(pcm.samples.size() / original.channels);
     if (!frames) throw std::runtime_error("no tiene sonido");
     if (original.loop) {
@@ -97,12 +97,17 @@ Bytes convert(const mods::Plan::Bank &bank) {
     const Bytes original = mods::read_file(bank.source);
     const std::vector<mods::BankSample> shape = mods::bank_samples(original);
     std::vector<mods::BankChange> changes;
-    for (const auto &[index, file] : bank.samples) {
-        try {
+    std::map<std::size_t, fs::path> used;
+    for (const auto &[index, first] : bank.samples) {
+        std::vector<fs::path> files = {first};
+        if (const auto more = bank.next.find(index); more != bank.next.end()) files.insert(files.end(), more->second.begin(), more->second.end());
+        for (const fs::path &file : files) try {
             // Cada muestra suena a la frecuencia de su registro: un reemplazo a otra cambiaria de velocidad y de tono.
             const ps2::custom_audio::Pcm pcm = decode(file, 1, 0);
             const std::uint32_t rate = index < shape.size() ? shape[index].rate : 48000;
             changes.push_back({index, mods::resample(pcm.samples, static_cast<std::uint32_t>(pcm.rate), rate), {}});
+            used[index] = file;
+            break;
         } catch (const std::exception &e) {
             reject(file, e.what());
         }
@@ -110,8 +115,22 @@ Bytes convert(const mods::Plan::Bank &bank) {
     if (changes.empty()) return {};
     Bytes made = mods::bank_replace(original, changes, bank.limit);
     for (const mods::BankChange &c : changes)
-        if (!c.why.empty() || made.empty()) reject(bank.samples.at(c.index), c.why.empty() ? "el archivo no es un banco de gritos" : c.why);
+        if (!c.why.empty() || made.empty()) reject(used.at(c.index), c.why.empty() ? "el archivo no es un banco de gritos" : c.why);
     return made;
+}
+
+// Un PNG que llega hasta su final, sin abrirlo entero: de tramo en tramo. Uno cortado deja lugar al del mod siguiente.
+bool whole_png(const fs::path &file) {
+    std::ifstream in(file, std::ios::binary);
+    std::error_code error;
+    const std::uint64_t size = fs::file_size(file, error);
+    for (std::uint64_t at = 8; !error && at + 12 <= size;) {
+        std::uint8_t h[8];
+        if (!in.seekg(static_cast<std::streamoff>(at)) || !in.read(reinterpret_cast<char *>(h), 8)) return false;
+        at += 12 + (std::uint64_t{h[0]} << 24 | std::uint64_t{h[1]} << 16 | std::uint64_t{h[2]} << 8 | h[3]);
+        if (std::equal(h + 4, h + 8, "IEND")) return at <= size;
+    }
+    return false;
 }
 
 void write(const fs::path &file, const Bytes &bytes) {
@@ -139,29 +158,40 @@ bool prepare_mods(const SetupOptions &options, const fs::path &folder, const std
         const mods::Plan::Sound *sound;
         mods::Sound original;
         std::uint32_t count = 0;
-        fs::path made;
+        // De donde puede salir y donde queda convertido, en orden: el del mod que manda y, por si esta dañado, los de los siguientes. Un .ADX entero va tal cual.
+        std::vector<std::pair<fs::path, fs::path>> options;
+        fs::path from, made;
         bool ready = false;
     };
     std::vector<Job> jobs;
     std::set<fs::path> used;
     for (const mods::Plan::Sound &sound : out.plan.sounds) {
-        Job job{.sound = &sound, .original = {}, .count = 0, .made = {}, .ready = false};
+        Job job{.sound = &sound, .original = {}, .count = 0, .options = {}, .from = {}, .made = {}, .ready = false};
         Bytes head(64);
         std::ifstream(sound.original, std::ios::binary).read(reinterpret_cast<char *>(head.data()), 64);
         if (!mods::adx_head(head, job.original, job.count)) {
             std::fprintf(stderr, "[mods] %s: el original no es un sonido conocido\n", sound.key.c_str());
             continue;
         }
-        const std::uint64_t size = fs::file_size(sound.file, error);
-        const auto when = fs::last_write_time(sound.file, error).time_since_epoch().count();
-        const std::uint32_t shape[] = {1, job.original.channels, job.original.rate, job.original.loop, job.original.loop_start, job.original.loop_end, job.count};
-        std::uint64_t h = mix(kSeed, assets::utf8(fs::absolute(sound.file, error)));
-        h = mix(mix(mix(h, &size, sizeof size), &when, sizeof when), shape, sizeof shape);
-        char name[24];
-        std::snprintf(name, sizeof name, "%016llx.adx", static_cast<unsigned long long>(h));
-        job.made = cache / name;
+        std::vector<fs::path> sources = {sound.file};
+        sources.insert(sources.end(), sound.next.begin(), sound.next.end());
+        for (const fs::path &file : sources) {
+            if (assets::lower(assets::utf8(file.extension())) == ".adx") {
+                job.options.emplace_back(file, file);
+                continue;
+            }
+            const std::uint64_t size = fs::file_size(file, error);
+            const auto when = fs::last_write_time(file, error).time_since_epoch().count();
+            const std::uint32_t shape[] = {1, job.original.channels, job.original.rate, job.original.loop, job.original.loop_start, job.original.loop_end, job.count};
+            std::uint64_t h = mix(kSeed, assets::utf8(fs::absolute(file, error)));
+            h = mix(mix(mix(h, &size, sizeof size), &when, sizeof when), shape, sizeof shape);
+            char name[24];
+            std::snprintf(name, sizeof name, "%016llx.adx", static_cast<unsigned long long>(h));
+            job.options.emplace_back(file, cache / name);
+            used.insert(cache / name), used.insert((cache / name).replace_extension(".sum"));
+        }
+        job.from = job.options.front().first, job.made = job.options.front().second;
         job.ready = fs::is_regular_file(job.made, error);
-        used.insert(job.made), used.insert(fs::path(job.made).replace_extension(".sum"));
         jobs.push_back(std::move(job));
     }
     struct Made {
@@ -180,6 +210,8 @@ bool prepare_mods(const SetupOptions &options, const fs::path &folder, const std
         };
         add(~0ull, bank.source);
         for (const auto &[index, file] : bank.samples) add(index, file);
+        for (const auto &[index, files] : bank.next)
+            for (const fs::path &file : files) add(index, file);
         char name[24];
         std::snprintf(name, sizeof name, "%016llx.bin", static_cast<unsigned long long>(h));
         banks.push_back({&bank, cache / name});
@@ -200,14 +232,22 @@ bool prepare_mods(const SetupOptions &options, const fs::path &folder, const std
             std::atomic<std::size_t> done{0};
             mods::in_parallel(todo.size(), workers(), [&](std::size_t i) {
                 Job &job = *todo[i];
-                Bytes made;
-                try {
-                    made = convert(*job.sound, job.original, job.count);
-                } catch (const std::exception &e) {
-                    const std::lock_guard hold(lock);
-                    std::fprintf(stderr, "[mods] %s no se usa: %s\n", assets::utf8(job.sound->file).c_str(), e.what());
+                for (const auto &[from, to] : job.options) {
+                    std::error_code missing;
+                    Bytes made;
+                    if (!(job.ready = fs::is_regular_file(to, missing))) {
+                        try {
+                            made = convert(from, job.original, job.count);
+                        } catch (const std::exception &e) {
+                            const std::lock_guard hold(lock);
+                            std::fprintf(stderr, "[mods] %s no se usa: %s\n", assets::utf8(from).c_str(), e.what());
+                        }
+                        if (!made.empty()) write(to, made), job.ready = true;  // sin lugar en el disco: se corta todo
+                    }
+                    if (!job.ready) continue;
+                    job.from = from, job.made = to;
+                    break;
                 }
-                if (!made.empty()) write(job.made, made), job.ready = true;  // sin lugar en el disco: se corta todo
                 if (!progress(static_cast<double>(++done) / static_cast<double>(todo.size()))) throw std::runtime_error("cancelado");
             });
         };
@@ -233,7 +273,10 @@ bool prepare_mods(const SetupOptions &options, const fs::path &folder, const std
     }
     std::map<std::string, fs::path> source;  // el archivo del autor del mod: el convertido podría variar de una PC a otra en el último bit
     for (const Job &job : jobs)
-        if (const std::string key = assets::lower(job.sound->key); job.ready) out.files[key] = job.made, source[key] = job.sound->file, ++sounds;
+        if (const std::string key = assets::lower(job.sound->key); job.ready) {
+            out.files[key] = job.made, ++sounds;
+            if (job.from != job.made) source[key] = job.from;
+        }
     if (!out.files.empty()) {
         out.id = kSeed;
         for (const auto &[key, file] : out.files) {  // en orden alfabético: igual en las dos PC
@@ -287,13 +330,20 @@ void use_pictures(const mods::Plan &plan) {
                 continue;
             }
             tm::Picture out;
-            Bytes head(24);
-            std::ifstream(p->png, std::ios::binary).read(reinterpret_cast<char *>(head.data()), 24);
-            if (!mods::png_size(head, out.png_w, out.png_h)) {
-                reject(*p, "no es un PNG");
-                continue;
+            std::vector<fs::path> files = {p->png};
+            files.insert(files.end(), p->next.begin(), p->next.end());
+            for (const fs::path &file : files) {
+                Bytes head(24);
+                std::ifstream(file, std::ios::binary).read(reinterpret_cast<char *>(head.data()), 24);
+                if (mods::png_size(head, out.png_w, out.png_h) && (files.size() == 1 || whole_png(file))) {
+                    out.file = assets::utf8(file);
+                    break;
+                }
+                mods::Plan::Picture bad = *p;
+                bad.png = file;
+                reject(bad, "no es un PNG o esta cortado");
             }
-            out.file = assets::utf8(p->png);
+            if (out.file.empty()) continue;
             out.kind = image.format;
             out.w = image.width, out.h = image.height;
             out.pixels = tm::bytes(image.pixels.data(), image.pixels.size());
@@ -322,14 +372,15 @@ bool export_mods(const SetupOptions &options, const fs::path &folder) {
     return true;
 }
 
-void latino_voice(const fs::path &card, const fs::path &folder, std::vector<std::string> &names) {
+void latino_voice(const fs::path &card, const fs::path &folder, std::vector<std::string> &names, const std::vector<std::string> &off) {
     std::ifstream in(fs::path(card).concat(".voz"));
     std::string word;
     if (!(in >> word) || word != "latino") return;
     std::error_code error;
     std::vector<std::string> dubs;
     for (fs::directory_iterator it(folder, error), end; !error && it != end; it.increment(error))
-        if (std::error_code bad; it->is_directory(bad) && fs::is_regular_file(it->path() / "VOZ_LATINA", bad)) dubs.push_back(assets::utf8(it->path().filename()));
+        if (std::error_code bad; it->is_directory(bad) && fs::is_regular_file(it->path() / "VOZ_LATINA", bad))
+            if (const std::string name = assets::utf8(it->path().filename()); std::find(off.begin(), off.end(), name) == off.end()) dubs.push_back(name);
     std::sort(dubs.begin(), dubs.end());
     if (dubs.empty()) return;
     std::vector<std::string> order = dubs;

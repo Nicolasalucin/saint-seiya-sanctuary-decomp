@@ -26,6 +26,7 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <commdlg.h>
+#include <shellapi.h>
 #endif
 
 using namespace launcher;
@@ -225,6 +226,7 @@ struct App {
     // Opciones
     Options options, saved;
     std::vector<std::string> folders;
+    ModList mods;
     std::string notice;  // un aviso bajo las pestañas (por ejemplo, al volver del juego con un error)
     std::string capturing;  // botón esperando una tecla
     std::string key_message;
@@ -232,8 +234,24 @@ struct App {
     void load() {
         options = saved = read_options(read_text(ini_path(home)));
         folders = mod_folders(home);
+        mods = read_mods(home, options);
+    }
+    // El orden y el estado de los mods con mod.json, antes que el ini: si el ini los nombraba, su estado pasa a mods_config.json.
+    void save_mod_list() {
+        if (!save_mods(home, mods.catalog)) notice = "No se pudo guardar la lista de mods en la carpeta saves.";
+        mods = read_mods(home, options);
+    }
+    void open_mods_folder() {
+        std::error_code error;
+        fs::create_directories(home / "mods", error);
+#ifdef _WIN32
+        if (reinterpret_cast<INT_PTR>(ShellExecuteW(nullptr, L"open", (home / "mods").c_str(), nullptr, nullptr, SW_SHOWNORMAL)) <= 32) notice = "No se pudo abrir la carpeta mods.";
+#else
+        if (SDL_OpenURL(("file://" + utf8(home / "mods")).c_str()) != 0) notice = "No se pudo abrir la carpeta mods.";
+#endif
     }
     void save() {
+        save_mod_list();
         folders = mod_folders(home);
         const std::string ini = read_text(ini_path(home));
         const std::string text = write_options(ini, options, folders);
@@ -445,10 +463,69 @@ void tab_mod(App &app, float right) {
     ImGui::TextColored(kDim, "Con cualquiera encendida, la resolución interna queda en 1x.");
 }
 
+// Los mods con mod.json: uno por fila, el de más prioridad arriba.
+void mod_rows(App &app, float right) {
+    std::vector<mods::Mod> &list = app.mods.catalog.mods;
+    if (ImGui::Button("Abrir carpeta mods")) app.open_mods_folder();
+    ImGui::SameLine();
+    if (ImGui::Button("Actualizar lista")) app.load();
+    ImGui::SameLine();
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextColored(kDim, list.empty() ? "Soltá ahí la carpeta de un mod y actualizá la lista." : "Si dos mods cambian lo mismo, gana el de arriba.");
+    for (const std::string &note : app.mods.catalog.notes) ImGui::TextColored(kBad, "%s", note.c_str());
+    int move = 0;
+    std::size_t moved = 0;
+    bool changed = false;
+    const float h = ImGui::GetFrameHeight(), tw = h * 0.85f * 1.9f, gap = ImGui::GetStyle().ItemSpacing.x;
+    for (std::size_t i = 0; i < list.size(); ++i) {
+        mods::Mod &m = list[i];
+        const ModState state = mod_state(app.mods, i, app.options.renderer);
+        const bool usable = state.kind != ModState::broken;
+        ImGui::PushID(static_cast<int>(i));
+        const float wrap = right - tw - (h + 4) * 2 - gap * 3;
+        ImGui::BeginGroup();
+        ImGui::PushTextWrapPos(wrap);
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextUnformatted((m.info.name + (m.info.version.empty() ? "" : "  " + m.info.version) + (m.info.category.empty() ? "" : "  ·  " + m.info.category)).c_str());
+        const ImVec4 color = state.kind == ModState::ready ? kGood : state.kind == ModState::off ? kDim : state.kind == ModState::broken ? kBad : kGold;
+        ImGui::PushStyleColor(ImGuiCol_Text, color);
+        ImGui::TextUnformatted((state.text + (m.enabled && usable && !m.info.online_safe ? "  ·  Apaga ONLINE" : "") + (usable && m.info.locks_1x ? "  ·  Resolución interna en 1x" : "")).c_str());
+        ImGui::PopStyleColor();
+        ImGui::PopTextWrapPos();
+        ImGui::EndGroup();
+        if (ImGui::IsItemHovered() && !m.info.description.empty()) {
+            ImGui::BeginTooltip();
+            ImGui::PushTextWrapPos(460);
+            ImGui::TextUnformatted((m.info.description + "\n" + m.info.author + "  ·  mods/" + m.folder).c_str());
+            ImGui::PopTextWrapPos();
+            ImGui::EndTooltip();
+        }
+        if (usable) {
+            ImGui::SameLine(right - tw - (h + 4) * 2 - gap * 2);
+            ImGui::BeginDisabled(i == 0);
+            if (ImGui::ArrowButton("##sube", ImGuiDir_Up)) move = -1, moved = i;
+            ImGui::EndDisabled();
+            ImGui::SameLine(0, 4);
+            ImGui::BeginDisabled(i + 1 == list.size() || !list[i + 1].problem.empty());
+            if (ImGui::ArrowButton("##baja", ImGuiDir_Down)) move = 1, moved = i;
+            ImGui::EndDisabled();
+            ImGui::SameLine(right - tw);
+            changed = toggle("##usa", m.enabled) || changed;
+        }
+        ImGui::PopID();
+    }
+    if (move) move_mod(app.mods.catalog, moved, move);
+    if (move || changed) app.save_mod_list();
+}
+
 void tab_audio(App &app, float right) {
     Options &o = app.options;
     toggle_row("Audio HD", "Mezcla de sonido de mayor calidad.", o.audio_hd, right);
     ImGui::Separator();
+    mod_rows(app, right);
+    if (app.folders.empty()) return;
+    ImGui::Separator();
+    ImGui::TextColored(kDim, "Carpetas sin mod.json (formato de la v0.9):");
     bool has_textures = false;
     std::string others;
     for (const std::string &name : app.folders) {

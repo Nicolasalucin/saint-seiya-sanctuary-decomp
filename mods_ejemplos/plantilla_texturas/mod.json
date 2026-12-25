@@ -1,0 +1,16 @@
+{
+  "id": "plantilla_texturas",
+  "name": "Plantilla de texturas",
+  "version": "1.0.0",
+  "author": "Tu nombre",
+  "description": "Carpeta vacía para armar un mod de imágenes.",
+  "game_version": ">=0.9.1",
+  "category": "textures",
+  "priority": 100,
+  "requires_renderer": [
+    "any"
+  ],
+  "provides": [
+    "textures"
+  ]
+}

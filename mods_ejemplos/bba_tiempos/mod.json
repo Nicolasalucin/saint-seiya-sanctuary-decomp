@@ -1,0 +1,19 @@
+{
+  "id": "bba_tiempos",
+  "name": "Tiempos de Big Bang Attack",
+  "version": "1.0.0",
+  "author": "Tu nombre",
+  "description": "En qué momento se ve cada golpe. La 0.9.1 lo lee, pero su motor todavía no lo usa.",
+  "game_version": ">=0.9.1",
+  "category": "gameplay_visual",
+  "priority": 100,
+  "requires_renderer": [
+    "vulkan",
+    "d3d12"
+  ],
+  "provides": [
+    "config"
+  ],
+  "locks_resolution_1x": true,
+  "conflict_group": "bba"
+}

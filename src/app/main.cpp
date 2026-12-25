@@ -1,6 +1,7 @@
 // saintseiya: el juego recompilado sobre el host propio (docs/ARCHITECTURE_NATIVE.md). Es el único archivo que conoce a la vez el runtime
 // (ps2/...) y la plataforma. Corre en modo exacto salvo que se pida --light-particles (opcional, apagado por defecto).
 #include "app/mods_host.hpp"
+#include "app/shader_check.hpp"
 #include "app/settings.hpp"
 #include "app/setup.hpp"
 #include "app/vu1_bench.hpp"
@@ -9,6 +10,8 @@
 #include "interp/recording.hpp"
 #include "interp/timeline.hpp"
 #include "mods/characters.hpp"
+#include "mods/manifest.hpp"
+#include "mods/presets.hpp"
 #include "net/code.hpp"
 #include "online/play.hpp"
 #include "overrides/online_menu.hpp"
@@ -65,6 +68,8 @@ struct Args {
     fs::path mods;                        // la carpeta de los mods
     std::optional<fs::path> export_base;  // --export-mod-base
     std::uint64_t mods_id = 0, characters_id = 0;
+    std::vector<std::string> active_mods;  // las carpetas que de verdad se usan, en orden (mod.json, launcher y la clave mods del ini)
+    std::string online_off;                // por que ONLINE queda apagado con los mods de ahora; vacio: anda
     bool keyboard_p2 = false;  // --teclado-2p
     bool light_particles = false;  // --light-particles
     std::optional<std::uint32_t> worker;  // --worker-id: registro, partidas y capturas en tmp/vu1_workers/w_N
@@ -290,6 +295,10 @@ std::unique_ptr<online::Play> make_online(const Args &args) {
         std::ifstream in(args.assets / name, std::ios::binary);
         return std::vector<std::uint8_t>(std::istreambuf_iterator<char>(in), {});
     };
+    if (!args.online_off.empty()) {
+        std::fprintf(stderr, "[online] apagado con estos mods: %s\n", args.online_off.c_str());
+        return nullptr;
+    }
     try {
         std::string program, why;
         std::vector<std::uint8_t> elf;
@@ -298,7 +307,7 @@ std::unique_ptr<online::Play> make_online(const Args &args) {
         o.assets = args.assets, o.saves = args.saves;
         o.build = online::build_id(elf, args.assets, args.mods_id);
         o.characters = args.characters_id;
-        o.mods = args.settings.mods;
+        o.mods = args.active_mods;
         o.port = args.settings.online_port, o.delay = args.settings.online_delay, o.address = args.settings.online_address;
         return std::make_unique<online::Play>(std::move(o), online::Art(bytes("DATA/AFSDATA/CHARSEL/CHARSELPARTS_UK.TPL"), bytes("DATA/AFSDATA/FONT/FONT.BIN")));
     } catch (const std::exception &e) {
@@ -665,8 +674,50 @@ int platform_main(int argc, char **argv) {
         const fs::path cache = (helper ? args.online_prepare.parent_path().parent_path() : args.saves) / "cache" / "audio";
         app::ActiveMods active_mods;
         // Voz «Latino» elegida en Opciones: el auxiliar de ONLINE recibe la lista ya ordenada (o.mods).
-        if (!helper) app::latino_voice(memcard.empty() ? args.saves / "memcard.ps2" : ps2::os::path(memcard), args.mods, args.settings.mods);
-        if (!app::prepare_mods(args.setup, args.mods, args.settings.mods, cache, !helper, active_mods)) return 0;
+        // Las carpetas de mods/ con mod.json, en el orden del launcher (saves/mods_config.json), y despues las de la clave mods del ini.
+        // Con --mods, solo las pedidas. El auxiliar recibe la lista ya hecha.
+        args.active_mods = args.settings.mods;
+        if (!helper) {
+            const std::string api = gl1_asked(args.setup.backend) ? "gl1" : gdi_asked(args.setup.backend) ? "gdi" : opengl_asked(args.setup.backend) ? "opengl" : platform::backend_name(args.setup.backend);
+            const mods::Catalog catalog = mod_names ? mods::scan(args.mods, std::nullopt, {}) : mods::scan_with(args.mods, args.saves / "mods_config.json", args.settings.mods);
+            std::vector<std::string> notes = catalog.notes, off;
+            if (mod_names) {
+                std::erase_if(args.active_mods, [&](const std::string &name) {
+                    const mods::Mod *m = catalog.find(name);
+                    const std::string why = m ? mods::blocked(*m, api) : "";
+                    if (!why.empty()) notes.push_back(name + ": no se carga, " + why);
+                    return !why.empty();
+                });
+            } else {
+                args.active_mods = mods::active(catalog, api, args.settings.mods, &notes);
+                for (const mods::Mod &m : catalog.mods)
+                    if (std::ranges::find(args.active_mods, m.folder) == args.active_mods.end()) off.push_back(m.folder);
+            }
+            for (const std::string &note : notes) std::fprintf(stderr, "[mods] %s\n", note.c_str());
+            app::latino_voice(memcard.empty() ? args.saves / "memcard.ps2" : ps2::os::path(memcard), args.mods, args.active_mods, off);
+            if (catalog.mods.empty()) args.settings.mods = args.active_mods;
+        }
+        const mods::Extras extras = mods::read_extras(args.mods, args.active_mods);
+        for (const std::string &note : extras.notes) std::fprintf(stderr, "[mods] %s\n", note.c_str());
+        for (const std::string &name : extras.online_unsafe) args.online_off += (args.online_off.empty() ? "" : ", ") + name;
+        // Los presets de los mods, solo por esta vez y debajo de lo pedido en la linea de ordenes: el ini conserva lo que eligio el jugador.
+        app::Settings shown = args.settings;
+        if (const mods::Preset &p = extras.preset; !helper) {
+            if (p.sheen && !sheen) shown.armor_sheen = *p.sheen;
+            if (p.sheen_percent && !sheen_percent) shown.armor_sheen_percent = *p.sheen_percent;
+            if (p.damage && !damage) shown.armor_damage = *p.damage;
+            if (p.blood && !blood) shown.blood = *p.blood;
+            if (p.light_particles) shown.light_particles = *p.light_particles;
+            if (p.audio_hd) shown.audio_hd = *p.audio_hd;
+            if (const auto s = p.scale ? app::parse_scale(*p.scale) : std::nullopt; s && !scale) shown.scale = *s;
+            if (p.disc_ram_mb && ps2::os::env("PS2_DISC_RAM").empty()) ps2::os::set_env("PS2_DISC_RAM", std::to_string(*p.disc_ram_mb));
+            if (p.low_power.value_or(false) && ps2::os::env("PS2_GPU_LOW_POWER").empty()) ps2::os::set_env("PS2_GPU_LOW_POWER", "1");
+        }
+        if (!extras.bba.empty()) {
+            if (ps2::os::env("PS2_BBA_SCRIPTS").empty()) ps2::os::set_env("PS2_BBA_SCRIPTS", mods::bba_table(extras.bba));
+            std::fprintf(stderr, "[mods] tiempos de %zu Big Bang Attack leidos; el motor de la %s todavia no los usa\n", extras.bba.size(), mods::kModsVersion);
+        }
+        if (!app::prepare_mods(args.setup, args.mods, args.active_mods, cache, !helper, active_mods)) return 0;
         args.mods_id = active_mods.id;
         if (!helper) app::use_pictures(active_mods.plan);
         auto disc = std::make_shared<assets::AssetDisc>(args.assets, active_mods.files);
@@ -678,14 +729,16 @@ int platform_main(int argc, char **argv) {
             ps2online::g_expect_fighter = [](unsigned id) { kept->expect(id); };
         }
         // mods/characters: que hace cada golpe en la armadura (docs/MODDING_PERSONAJES.md). ONLINE exige los mismos en las dos PC.
-        const mods::Characters characters = mods::read_characters(args.mods / "characters");
+        std::vector<fs::path> character_folders = extras.characters;
+        character_folders.push_back(args.mods / "characters");
+        const mods::Characters characters = mods::read_characters(character_folders);
         for (const std::string &note : characters.notes) std::fprintf(stderr, "[personajes] %s\n", note.c_str());
         args.characters_id = characters.id;
         if (!characters.table.empty()) ps2::os::set_env("PS2_CHARACTERS", characters.table);
         if (app::latino_voice_label(active_mods)) ps2::os::set_env("PS2_VOZ_LATINA", "1");  // Opciones > Voz ofrece «Latino»
         // Paquete del idioma «Latino» (salida de tools/latino/build.py) en latino/ junto al programa: bandera mexicana en la
         // pantalla de idiomas y subtítulos (F-0119). Las voces latinas vienen de los mods de doblaje (VOZ_LATINA).
-        if (const fs::path pack = home / "latino"; ps2::os::env("PS2_LATINO").empty() && fs::is_directory(pack, error) && !fs::is_empty(pack, error))
+        if (const fs::path pack = extras.latino.empty() ? home / "latino" : extras.latino; ps2::os::env("PS2_LATINO").empty() && fs::is_directory(pack, error) && !fs::is_empty(pack, error))
             ps2::os::set_env("PS2_LATINO", assets::utf8(pack));
         // Doblaje por número de entrada: lo resuelve el runtime, que sabe convertir .wav y .ogg al formato del juego.
         if (const fs::path dub = args.assets / assets::kMods / "audio"; fs::is_directory(dub, error) && !fs::is_empty(dub, error) && ps2::os::env("PS2_CUSTOM_AUDIO").empty())
@@ -697,8 +750,8 @@ int platform_main(int argc, char **argv) {
         ps2::g_options.game_dir = ps2::g_options.quick_dir = assets::utf8(args.saves);
         ps2::g_options.memcard_path = memcard.empty() ? assets::utf8(args.saves / "memcard.ps2") : memcard;
         if (ps2::os::env("PS2_OVERRIDES").empty()) ps2::os::set_env("PS2_OVERRIDES", "1");
-        if ((args.light_particles || args.settings.light_particles) && ps2::os::env("PS2_LIGHT_PARTICLES").empty()) ps2::os::set_env("PS2_LIGHT_PARTICLES", "1");
-        if (args.settings.audio_hd && !args.setup.headless && ps2::os::env("PS2_AUDIO_HD").empty()) ps2::os::set_env("PS2_AUDIO_HD", "1");
+        if ((args.light_particles || shown.light_particles) && ps2::os::env("PS2_LIGHT_PARTICLES").empty()) ps2::os::set_env("PS2_LIGHT_PARTICLES", "1");
+        if (shown.audio_hd && !args.setup.headless && ps2::os::env("PS2_AUDIO_HD").empty()) ps2::os::set_env("PS2_AUDIO_HD", "1");
         if (gl1_asked(args.setup.backend) && ps2::os::env("PS2_GS").empty()) ps2::os::set_env("PS2_GS", "gl1");
         // Con OpenGL pedido, el dibujo del juego va por software desde el arranque (PS2_GS se respeta si ya viene puesto).
         if (!args.setup.headless && (opengl_asked(args.setup.backend) || gdi_asked(args.setup.backend)) && ps2::os::env("PS2_GS").empty()) ps2::os::set_env("PS2_GS", "software");
@@ -706,19 +759,30 @@ int platform_main(int argc, char **argv) {
         if ((args.setup.backend == platform::Backend::vulkan || args.setup.backend == platform::Backend::dx12) && ps2::os::env("PS2_GPU_BACKEND").empty())
             ps2::os::set_env("PS2_GPU_BACKEND", platform::backend_name(args.setup.backend));
         // Mod de graficos: solo con la placa dibujando. Una variable que ya viene puesta manda, como en las demas opciones.
-        if (const auto switches = app::armor_switches(args.settings); !switches.empty()) {
+        if (const auto switches = app::armor_switches(shown); !switches.empty()) {
             const std::string gs = ps2::os::env("PS2_GS");
             const bool by_card = !opengl_asked(args.setup.backend) && !gdi_asked(args.setup.backend) && !gl1_asked(args.setup.backend) && (gs.empty() || gs == "gpu");
             if (!by_card) std::fprintf(stderr, "[graficos] brillo, daño y sangre necesitan Vulkan o Direct3D 12: quedan apagados con esta API\n");
             for (const auto &[name, value] : switches)
                 if (by_card && ps2::os::env(name.c_str()).empty()) ps2::os::set_env(name.c_str(), value);
             if (by_card)
-                std::fprintf(stderr, "[graficos] brillo %s (%u), daño %s, sangre %s; la resolución interna queda en 1x\n", args.settings.armor_sheen ? "si" : "no", args.settings.armor_sheen_percent,
-                             args.settings.armor_damage ? "si" : "no", args.settings.blood ? "si" : "no");
+                std::fprintf(stderr, "[graficos] brillo %s (%u), daño %s, sangre %s; la resolución interna queda en 1x\n", shown.armor_sheen ? "si" : "no", shown.armor_sheen_percent,
+                             shown.armor_damage ? "si" : "no", shown.blood ? "si" : "no");
+        }
+        // shaders/ de los mods: solo con la placa por WebGPU, y ya probados. El de la ventana no hace falta sin ventana.
+        if (const std::string gs = ps2::os::env("PS2_GS"); !helper && (gs.empty() || gs == "gpu") && !opengl_asked(args.setup.backend) && !gdi_asked(args.setup.backend) && !gl1_asked(args.setup.backend)) {
+            if (ps2::os::env("PS2_GS_SHADER").empty())
+                if (const fs::path file = app::usable_gs_shader(args.setup, extras.gs_shaders, args.saves / "cache" / "shaders", [](const std::string &file) { ps2::os::set_env("PS2_GS_SHADER", file); }); !file.empty()) {
+                    ps2::os::set_env("PS2_GS_SHADER", assets::utf8(file));
+                    // Lo dibujado puede volver a la memoria del juego: con otro dibujo, las dos PC de ONLINE no serian iguales.
+                    args.online_off += (args.online_off.empty() ? "" : ", ") + assets::utf8(file.parent_path().parent_path().filename()) + " (shaders/gs.wgsl)";
+                }
+            if (!args.setup.headless && ps2::os::env("PS2_BLIT_SHADER").empty())
+                if (const fs::path file = app::usable_screen_shader(args.setup, extras.screens, !ps2::os::env("PS2_GPU_LOW_POWER").empty()); !file.empty()) ps2::os::set_env("PS2_BLIT_SHADER", assets::utf8(file));
         }
         ps2::read_switches();
         // Sin ventana, 1x salvo que se pida: las pruebas comparan con las imágenes del juego.
-        if (scale || (!args.setup.headless && ps2::os::env("PS2_SCALE").empty())) ps2::set_video_scale(app::scale_code(args.settings.scale));
+        if (scale || (!args.setup.headless && ps2::os::env("PS2_SCALE").empty())) ps2::set_video_scale(app::scale_code(shown.scale));
         register_generated_code();
         register_generated_vu();
 

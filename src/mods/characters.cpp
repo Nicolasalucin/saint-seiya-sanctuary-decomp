@@ -94,13 +94,18 @@ std::string parse(const fs::path &file, Row &row) {
 
 }  // namespace
 
-Characters read_characters(const fs::path &folder) {
+Characters read_characters(const fs::path &folder) { return read_characters(std::vector<fs::path>{folder}); }
+
+Characters read_characters(const std::vector<fs::path> &folders) {
     Characters out;
-    std::error_code error;
     std::vector<fs::path> files;
-    for (fs::directory_iterator it(folder, error), end; !error && it != end; it.increment(error))
-        if (it->path().extension() == ".ini") files.push_back(it->path());
-    std::ranges::sort(files);
+    for (const fs::path &folder : folders) {
+        std::error_code error;
+        const auto first = static_cast<std::ptrdiff_t>(files.size());
+        for (fs::directory_iterator it(folder, error), end; !error && it != end; it.increment(error))
+            if (it->path().extension() == ".ini") files.push_back(it->path());
+        std::sort(files.begin() + first, files.end());
+    }
     std::map<int, Row> rows;
     for (const fs::path &file : files) {
         const std::string name = assets::utf8(file.filename());

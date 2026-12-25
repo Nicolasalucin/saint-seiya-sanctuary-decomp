@@ -1,0 +1,2 @@
+Poné acá tus imágenes .png con la misma ruta y el mismo nombre que en el juego, al tamaño original o a 2x, 4x u 8x.
+Hasta 8192 x 8192, sin entrelazar.

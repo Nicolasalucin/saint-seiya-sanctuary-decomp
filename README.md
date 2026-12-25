@@ -1,4 +1,4 @@
-# Saint Seiya: The Sanctuary — port nativo para PC (v0.9, Beta, Windows x64)
+# Saint Seiya: The Sanctuary — port nativo para PC (v0.9.1, Windows x64)
 
 > **Avance de la decompilación a C++20:** 6927 de 10786 funciones escritas a mano en C++ (64,2 %); el resto corre traducido automáticamente. El registro anterior queda en [saint-seiya-sanctuary-decomp-archivo](https://github.com/Nicolasalucin/saint-seiya-sanctuary-decomp-archivo) (archivado).
 
@@ -7,7 +7,7 @@ de Windows, construida sobre [`ps2-native-recomp`](https://github.com/exoteric33
 
 Código fuente y descargas: <https://github.com/Nicolasalucin/saint-seiya-sanctuary-decomp>
 
-**Es una beta pública: se puede jugar, pero falta probarla en muchos equipos.** Notas de esta versión, paso a paso y problemas
+**Se puede jugar, pero falta probarla en muchos equipos.** Novedades de esta versión: [`docs/RELEASE_v0.9.1.md`](docs/RELEASE_v0.9.1.md). Instalación paso a paso y problemas
 conocidos: [`docs/RELEASE_v0.9.md`](docs/RELEASE_v0.9.md). Ver también el [roadmap](#roadmap).
 
 ## Modos de juego
@@ -53,7 +53,7 @@ Los valores de referencia están en `config/reference.json`. Otras versiones del
 - Unos 2 GB libres para los archivos del juego que se copian de tu imagen (`assets/`, una sola vez).
 - Nada más: ni Git, ni Python, ni compiladores, ni conexión a internet (solo ONLINE la usa).
 
-La v0.9 se probó en una sola PC: Ryzen 5 6600U con Radeon integrada y Windows 11.
+La v0.9.1 se probó en una sola PC: Ryzen 5 6600U con Radeon integrada y Windows 11.
 
 ## Cómo jugar
 
@@ -69,7 +69,7 @@ Las opciones se guardan en `saves/saintseiya.ini` en cuanto las cambiás, y el j
 |---|---|
 | **Video** | Modo (Ventana / Pantalla completa), relación de aspecto (4:3 Original / 16:9 Panorámico), resolución interna (1x Nativa / 2x / 3x / 4x), velocidad (50 FPS Original / 60 FPS), renderizador (Auto / Vulkan / DX12 / GL 3.3 / GDI / GL 1.1), mostrar contador de FPS |
 | **Mod de gráficos** | Brillo de las armaduras y su intensidad, daño de las armaduras y sangre, cada uno por separado |
-| **Audio y Mods** | Audio HD, texturas personalizadas (`mods/textures`), audio y subtítulos personalizados (las demás carpetas de `mods/`) |
+| **Audio y Mods** | Audio HD, los mods de `mods/` (encender, ordenar, conflictos) y las carpetas sin `mod.json` |
 | **Controles** | Indica si hay un mando conectado, la tabla de teclas del jugador 1 (pulsá una fila y después la tecla nueva) y «Jugador 2 en teclado» |
 
 Con «Jugador 2 en teclado» y un mando conectado, el mando es el jugador 1 y el teclado el jugador 2 (para 1P vs 2P en una sola PC). `W` `A`
@@ -153,7 +153,11 @@ reemplazar los sonidos que se usan con la voz francesa.
 
 ### Mods
 
-Packs de doblaje y de texturas, sin tocar `assets/` ni la imagen. Son para `saintseiya.exe`.
+Packs de doblaje, texturas y opciones, sin tocar `assets/` ni la imagen. Son para `saintseiya.exe`.
+
+**Desde la v0.9.1** alcanza con soltar en `mods/` la carpeta de un mod con `mod.json` y encenderlo en el launcher, pestaña **Audio y Mods**, donde también se
+elige cuál tiene prioridad. Guía y formato: [docs/MODS_V091.md](docs/MODS_V091.md). Plantillas: `mods_ejemplos/`. Lo que sigue vale para las carpetas sin
+`mod.json`, que funcionan como antes.
 
 **Instalar uno:**
 
@@ -231,7 +235,7 @@ cada dos. La mejora es chica. Medido solo en una i7-7500U, en ventana y con entr
 de 31 a 34 cuadros por segundo en la GeForce 940MX (dos corridas) y de 12,5 a 14 en la Intel HD 620 (una corrida); en otra ruptura no mejoró.
 En la HD 620 los menús 3D siguen en unos 17. Detalle en [docs/OPCIONES-DE-JUEGO.md](docs/OPCIONES-DE-JUEGO.md).
 
-## Problemas conocidos (v0.9)
+## Problemas conocidos (v0.9.1)
 
 - **Micro-tirones al romperse los pilares del escenario.** Están diagnosticados: los provocan los 39 microprogramas de VU1 que el juego
   usa para el polvo y los trozos, que hoy se ejecutan en el procesador. Pasarlos a la GPU estaba anunciado para la v0.9 y sigue pendiente.
@@ -264,6 +268,9 @@ En la HD 620 los menús 3D siguen en unos 17. Detalle en [docs/OPCIONES-DE-JUEGO
 ## Roadmap
 
 El orden puede cambiar y no hay fechas comprometidas.
+
+**Hecho (v0.9.1)**
+- [x] Mods por carpeta: se sueltan en `mods/` y se encienden y ordenan en el launcher.
 
 **Hecho (v0.9)**
 - [x] Funciona en procesadores sin AVX2 (SSE4.1) y suma OpenGL 1.1, experimental, para placas muy viejas.
@@ -340,5 +347,5 @@ the Thousand Days Battle menu (direct connection, UDP port 47201, no room passwo
 voice packs (`.wav`, `.ogg`) and HD textures (`.png`); `--export-mod-base` writes templates from your own copy. The launcher has four tabs (Video, Graphics mod, Audio & Mods, Controls with keyboard remapping).
 `ps2run.exe` (developer build, not shipped) has a `normal` mode that is bit-exact against this port's own reference captures (comparison with PCSX2 is only partial) and a non-exact `fast` mode, HD audio,
 16:9, texture dump/replacement, custom audio, an optional Latin American Spanish text option, and `--smooth-fps`, which keeps gameplay and audio at original speed with frame caps of 60 or higher
-(it does not add displayed frames). v0.9 is a beta (Story, Versus with `--teclado-2p` for 1P vs 2P on one gamepad, 3v3 Team Battle and Online); known issue: micro-stutters when stage pillars break, caused by 39 VU1 microprograms, not fixed yet. Windows only (no Linux, macOS or Android builds yet) and lightly tested; known slowdowns on low-end GPUs. See the roadmap above. Licensed under GPL-3.0.
+(it does not add displayed frames). v0.9.1 is playable (Story, Versus with `--teclado-2p` for 1P vs 2P on one gamepad, 3v3 Team Battle and Online); known issue: micro-stutters when stage pillars break, caused by 39 VU1 microprograms, not fixed yet. Windows only (no Linux, macOS or Android builds yet) and lightly tested; known slowdowns on low-end GPUs. See the roadmap above. Licensed under GPL-3.0.
 The documentation is written in Spanish.

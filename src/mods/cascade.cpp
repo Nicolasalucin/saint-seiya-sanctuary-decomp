@@ -4,6 +4,7 @@
 #include "assets/iso9660.hpp"
 #include "mods/adx.hpp"
 #include "mods/image.hpp"
+#include "mods/manifest.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -216,9 +217,26 @@ std::size_t fill_dub(const std::unordered_map<std::string, const GameFile *> &by
         const std::string key = lower(file->key);
         if (it == mine.end() || from.contains(key) || sounds.contains(key)) continue;
         sounds.emplace(key, true);
-        list.push_back({file->key, file->path, it->second[turn[g]++ % it->second.size()]}), ++added;
+        list.push_back({file->key, file->path, it->second[turn[g]++ % it->second.size()], {}}), ++added;
     }
     return added;
+}
+}  // namespace
+
+namespace {
+// Un archivo entero que se ve roto sin abrir el juego: vacio, o sin el comienzo que tiene ese tipo. "" si pasa.
+std::string damage(const std::string &ext, const fs::path &original, const fs::path &file) {
+    const auto head = [](const fs::path &p, std::uint8_t (&b)[4]) {
+        std::ifstream in(p, std::ios::binary);
+        in.read(reinterpret_cast<char *>(b), 4);
+        return in.gcount() == 4;
+    };
+    std::uint8_t a[4] = {}, b[4] = {};
+    if (!head(file, a)) return "vacio, cortado o no se puede leer";
+    if (ext == ".adx") return a[0] == 0x80 && a[1] == 0 ? "" : "no es un sonido ADX";
+    if (ext == ".sfd") return a[0] == 0 && a[1] == 0 && a[2] == 1 && a[3] == 0xBA ? "" : "no es un video SFD";
+    if (head(original, b) && std::memcmp(b, "FJF", 3) == 0 && std::memcmp(a, "FJF", 3) != 0) return "no es un archivo de textos del juego";
+    return "";
 }
 }  // namespace
 
@@ -238,16 +256,19 @@ Plan plan(const std::vector<GameFile> &game, const fs::path &folder, const std::
         if (n.ext == ".adx") by_sound[n.stem] = &f;
     }
     std::unordered_map<std::string, bool> sounds;             // claves ya decididas
+    std::unordered_map<std::string, std::size_t> sound_at;    // clave -> puesto en out.sounds
     std::unordered_map<std::string, std::size_t> from;        // clave -> puesto del mod que la reemplaza entera
-    std::map<std::pair<std::string, std::size_t>, bool> pictures;
+    std::map<std::pair<std::string, std::size_t>, std::size_t> pictures;  // -> puesto en seen
     struct Seen {
         Plan::Picture picture;
         std::size_t rank;
+        std::vector<std::size_t> ranks;  // de cada picture.next
     };
     std::vector<Seen> seen;
     struct Shout {
         fs::path file;
         std::size_t rank;
+        std::vector<std::pair<fs::path, std::size_t>> next;
     };
     std::map<std::string, std::map<std::size_t, Shout>> shouts;  // banco -> muestra -> con que se cambia
     for (std::size_t rank = 0; rank < names.size(); ++rank) {
@@ -265,14 +286,26 @@ Plan plan(const std::vector<GameFile> &game, const fs::path &folder, const std::
         }
         if (error) note(names[rank] + ": no se puede leer la carpeta entera (" + error.message() + ")");
         std::size_t used = 0;
+        std::error_code there;
+        const bool described = fs::is_regular_file(root / kManifest, there);  // con mod.json: carpetas por tipo y los archivos dañados se saltean
         const auto whole = [&](const std::string &key, const fs::path &path) {  // el archivo tal cual
-            if (from.contains(key) || sounds.contains(key)) return;
+            if (from.contains(key)) return;
+            if (described)
+                if (const std::string why = damage(split(key).ext, by_key.at(key)->path, path); !why.empty()) return note(names[rank] + "/" + key + ": no se usa, " + why);
+            if (sounds.contains(key)) {
+                if (const auto it = sound_at.find(key); it != sound_at.end()) out.sounds[it->second].next.push_back(path);
+                return;
+            }
             out.files[key] = path, from[key] = rank, ++used;
         };
         std::vector<std::pair<std::string, fs::path>> rest;
         const std::size_t first = out.sounds.size();  // los sonidos de este mod empiezan aca
         for (const auto &[found, path] : have) {
             std::string key = found;
+            if (described) {
+                if (key == kManifest || key == "voz_latina" || key.starts_with("shaders/") || key.starts_with("config/") || key.starts_with("plugins/") || key.starts_with("latino/")) continue;
+                if (!by_key.contains(key)) key = strip_kind(key);
+            }
             for (const char *prefix : {"data/afsdata/", "assets/data/afsdata/"})
                 if (key.starts_with(prefix) && !by_key.contains(key)) key.erase(0, std::string_view(prefix).size());
             if (by_key.contains(key)) whole(key, path);
@@ -286,15 +319,21 @@ Plan plan(const std::vector<GameFile> &game, const fs::path &folder, const std::
                 if (it != by_sound.end()) {
                     const std::string game_key = lower(it->second->key);
                     if (from.contains(game_key)) continue;
-                    if (!sounds.emplace(game_key, true).second) continue;  // si estan las tres valen en este orden: .flac, .ogg, .wav
-                    out.sounds.push_back({it->second->key, it->second->path, path}), ++used;
+                    if (!sounds.emplace(game_key, true).second) {  // si estan las tres valen en este orden: .flac, .ogg, .wav
+                        if (const auto at = sound_at.find(game_key); at != sound_at.end()) out.sounds[at->second].next.push_back(path);
+                        continue;
+                    }
+                    sound_at[game_key] = out.sounds.size();
+                    out.sounds.push_back({it->second->key, it->second->path, path, {}}), ++used;
                     continue;
                 }
                 if (const std::size_t cut = n.stem.rfind('/'); cut != std::string::npos && digits(std::string_view(n.stem).substr(cut + 1))) {
                     const std::string bank = n.stem.substr(0, cut) + ".bin";
                     const std::size_t name = bank.rfind('/') + 1;
                     if (by_key.contains(bank) && bank.compare(name, kVoiceBank.size(), kVoiceBank) == 0) {
-                        if (shouts[bank].try_emplace(std::stoul(n.stem.substr(cut + 1)), path, rank).second) ++used;
+                        const auto [at, fresh] = shouts[bank].try_emplace(std::stoul(n.stem.substr(cut + 1)), Shout{path, rank, {}});
+                        if (fresh) ++used;
+                        else at->second.next.emplace_back(path, rank);
                         continue;
                     }
                 }
@@ -309,7 +348,8 @@ Plan plan(const std::vector<GameFile> &game, const fs::path &folder, const std::
                     else if (const auto any = by_key.find(m.stem); any != by_key.end()) file = any->second;
                 }
                 if (file) {
-                    if (pictures.emplace(std::pair{lower(file->key), index}, true).second) seen.push_back({{file->key, index, file->path, path}, rank}), ++used;
+                    if (const auto [at, fresh] = pictures.emplace(std::pair{lower(file->key), index}, seen.size()); fresh) seen.push_back({{file->key, index, file->path, path, {}}, rank, {}}), ++used;
+                    else seen[at->second].picture.next.push_back(path), seen[at->second].ranks.push_back(rank);
                     continue;
                 }
             } else if (n.ext == ".txt" || n.ext == ".md" || n.ext == ".ini" || n.ext == ".url" || n.ext == ".jpg") {
@@ -325,14 +365,21 @@ Plan plan(const std::vector<GameFile> &game, const fs::path &folder, const std::
         if (it != from.end()) {
             if (it->second < s.rank) continue;  // un mod con mas prioridad ya cambio el archivo entero
             s.picture.source = out.files.at(it->first);
+            std::size_t keep = 0;  // los que vienen despues del archivo entero ya no valen
+            while (keep < s.ranks.size() && s.ranks[keep] <= it->second) ++keep;
+            s.picture.next.resize(keep);
         }
         out.pictures.push_back(std::move(s.picture));
     }
     for (const auto &[key, samples] : shouts) {
         const auto it = from.find(key);
-        Plan::Bank bank{by_key.at(key)->key, it == from.end() ? by_key.at(key)->path : out.files.at(key), bank_limit(by_key, out.files, key), {}};
+        Plan::Bank bank{by_key.at(key)->key, it == from.end() ? by_key.at(key)->path : out.files.at(key), bank_limit(by_key, out.files, key), {}, {}};
         for (const auto &[index, shout] : samples)
-            if (it == from.end() || it->second >= shout.rank) bank.samples.emplace(index, shout.file);
+            if (it == from.end() || it->second >= shout.rank) {
+                bank.samples.emplace(index, shout.file);
+                for (const auto &[file, rank] : shout.next)
+                    if (it == from.end() || it->second >= rank) bank.next[index].push_back(file);
+            }
         if (!bank.samples.empty()) out.banks.push_back(std::move(bank));
     }
     if (silent) out.notes.push_back("y " + std::to_string(silent) + " avisos mas");

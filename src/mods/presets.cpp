@@ -1,0 +1,137 @@
+#include "mods/presets.hpp"
+
+#include "mods/manifest.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <system_error>
+
+namespace mods {
+
+namespace fs = std::filesystem;
+using Kind = Json::Kind;
+
+void read_preset(const std::string &text, const std::string &from, Preset &to, std::vector<std::string> &notes) {
+    std::string why;
+    const auto json = parse_json(text, why);
+    if (!json || !json->is(Kind::object)) {
+        notes.push_back(from + ": no se usa, " + (json ? "tiene que empezar con {" : why));
+        return;
+    }
+    for (const auto &[key, v] : json->members) {
+        const auto flag = [&](std::optional<bool> &o) {
+            if (!v.is(Kind::boolean)) return false;
+            if (!o) o = v.boolean;
+            return true;
+        };
+        const auto whole = [&](int most) { return v.is(Kind::number) && v.number >= 0 && v.number <= most && v.number == std::floor(v.number); };
+        bool good = true;
+        if (key == "brillo_armaduras") good = flag(to.sheen);
+        else if (key == "danio_armaduras") good = flag(to.damage);
+        else if (key == "sangre") good = flag(to.blood);
+        else if (key == "efectos_ligeros") good = flag(to.light_particles);
+        else if (key == "audio_hd") good = flag(to.audio_hd);
+        else if (key == "placa_bajo_consumo") good = flag(to.low_power);
+        else if (key == "brillo_intensidad") {
+            if ((good = whole(100)) && !to.sheen_percent) to.sheen_percent = static_cast<std::uint32_t>(v.number);
+        } else if (key == "disco_en_ram_mb") {
+            if ((good = whole(1024)) && !to.disc_ram_mb) to.disc_ram_mb = static_cast<int>(v.number);
+        } else if (key == "escala") {
+            good = v.is(Kind::text) && (v.text == "1x" || v.text == "1.5x" || v.text == "2x" || v.text == "3x" || v.text == "4x");
+            if (good && !to.scale) to.scale = v.text;
+        } else if (key != "comentario") {
+            notes.push_back(from + ": \"" + key + "\" no es una opcion conocida; no se usa");
+        }
+        if (!good) notes.push_back(from + ": el valor de " + key + " no sirve; no se usa");
+    }
+}
+
+bool read_bba(const std::string &text, std::vector<BbaScript> &out, std::string &why) {
+    const auto json = parse_json(text, why);
+    if (!json) return false;
+    const Json *list = json->find("attacks");
+    if (!list || !list->is(Kind::list) || list->list.empty() || list->list.size() > 180) return why = "falta la lista attacks", false;
+    const auto number = [](const Json &of, const char *key, double least, double most, double &v) {
+        const Json *j = of.find(key);
+        if (!j || !j->is(Kind::number) || j->number < least || j->number > most) return false;
+        v = j->number;
+        return true;
+    };
+    const auto whole = [&](const Json &of, const char *key, int least, int most, int &to) {
+        double v = 0;
+        if (!number(of, key, least, most, v) || v != std::floor(v)) return false;
+        to = static_cast<int>(v);
+        return true;
+    };
+    std::vector<BbaScript> made;
+    for (const Json &a : list->list) {
+        BbaScript s;
+        const std::string where = "ataque " + std::to_string(made.size() + 1) + ": ";
+        if (!whole(a, "character", 0, 59, s.character) || !whole(a, "attack", 0, 2, s.attack)) return why = where + "character va de 0 a 59 y attack de 0 a 2", false;
+        if (std::ranges::any_of(made, [&](const BbaScript &o) { return o.character == s.character && o.attack == s.attack; })) return why = where + "repetido", false;
+        const Json *beats = a.find("beats");
+        if (!beats || !beats->is(Kind::list) || beats->list.empty() || beats->list.size() > kMostBeats) return why = where + "beats lleva de 1 a 11 momentos", false;
+        BbaBeat last;
+        for (const Json &b : beats->list) {
+            BbaBeat n;
+            double at = 0;
+            if (!number(b, "at", 0.1, 5000, at) || !whole(b, "damage", 1, 64, n.damage) || !whole(b, "marks", 0, 64, n.marks))
+                return why = where + "cada momento lleva at (0.1 a 5000), damage (1 a 64) y marks (0 a 64)", false;
+            n.at = static_cast<float>(at);
+            if (!(n.at > last.at) || n.damage <= last.damage || n.marks < last.marks) return why = where + "los momentos tienen que avanzar en at y damage, y marks no puede bajar", false;
+            s.beats.push_back(last = n);
+        }
+        if (last.damage != 64 || last.marks != 64) return why = where + "el ultimo momento tiene que ser damage 64 y marks 64", false;
+        made.push_back(std::move(s));
+    }
+    out = std::move(made);
+    return true;
+}
+
+std::string bba_table(const std::vector<BbaScript> &scripts) {
+    std::string out;
+    for (const BbaScript &s : scripts) {
+        out += (out.empty() ? "" : ";") + std::to_string(s.character) + "," + std::to_string(s.attack) + ",";
+        for (std::size_t i = 0; i < s.beats.size(); ++i) {
+            char beat[48];
+            std::snprintf(beat, sizeof beat, "%s%g:%d:%d", i ? "|" : "", static_cast<double>(s.beats[i].at), s.beats[i].damage, s.beats[i].marks);
+            out += beat;
+        }
+    }
+    return out;
+}
+
+Extras read_extras(const fs::path &folder, const std::vector<std::string> &active) {
+    Extras out;
+    for (const std::string &name : active) {
+        const fs::path root = folder / utf8_path(name);
+        std::error_code error;
+        std::string why;
+        const auto text = read_small(root / kManifest, kMostManifest, why);
+        const auto info = text ? parse_manifest(*text, why) : std::nullopt;
+        if (!info) continue;  // sin mod.json solo cambia archivos del juego, como en la v0.9
+        if (!info->online_safe) out.online_unsafe.push_back(info->name);
+        if (info->locks_1x && !out.preset.scale) out.preset.scale = "1x";
+        for (const char *file : {"config/graphics.json", "config/performance.json"})
+            if (fs::exists(root / file, error)) {
+                if (const auto t = read_small(root / file, kMostManifest, why)) read_preset(*t, name + "/" + file, out.preset, out.notes);
+                else out.notes.push_back(name + "/" + file + ": no se usa, " + why);
+            }
+        if (const fs::path file = root / "config" / "bba_timings.json"; fs::exists(file, error)) {
+            std::vector<BbaScript> scripts;
+            const auto t = read_small(file, kMostManifest, why);
+            if (!t || !read_bba(*t, scripts, why)) out.notes.push_back(name + "/config/bba_timings.json: no se usa, " + why);
+            for (BbaScript &s : scripts)
+                if (std::ranges::none_of(out.bba, [&](const BbaScript &o) { return o.character == s.character && o.attack == s.attack; })) out.bba.push_back(std::move(s));
+        }
+        if (const fs::path dir = root / "config" / "characters"; fs::is_directory(dir, error)) out.characters.push_back(dir);
+        if (const fs::path file = root / "shaders" / "gs.wgsl"; fs::is_regular_file(file, error)) out.gs_shaders.push_back(file);
+        if (const fs::path file = root / "shaders" / "blit.wgsl"; fs::is_regular_file(file, error)) out.screens.push_back(file);
+        if (const fs::path dir = root / "latino"; out.latino.empty() && fs::is_directory(dir, error) && !fs::is_empty(dir, error)) out.latino = dir;
+        if (const fs::path dir = root / "plugins"; fs::is_directory(dir, error) && !fs::is_empty(dir, error)) out.notes.push_back(name + "/plugins: esta version no carga programas; no se usa");
+    }
+    return out;
+}
+
+}  // namespace mods

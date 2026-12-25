@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <fstream>
 #include <sstream>
 
 namespace launcher {
@@ -144,10 +145,62 @@ std::vector<std::string> mod_folders(const fs::path &home) {
     for (fs::directory_iterator it(home / "mods", error), end; !error && it != end; it.increment(error)) {
         std::error_code bad;
         const std::string name = utf8(it->path().filename());
-        if (it->is_directory(bad) && !name.empty() && name[0] != '.' && name.find(',') == std::string::npos) out.push_back(name);
+        if (it->is_directory(bad) && !name.empty() && name[0] != '.' && name.find(',') == std::string::npos && !fs::exists(it->path() / mods::kManifest, bad)) out.push_back(name);
     }
     std::sort(out.begin(), out.end(), [](const std::string &a, const std::string &b) { return lower(a) < lower(b); });
     return out;
+}
+
+fs::path mods_config_path(const fs::path &home) { return home / "saves" / "mods_config.json"; }
+
+ModList read_mods(const fs::path &home, const Options &o) {
+    std::string why;
+    const auto ini = mods::read_small(ini_path(home), mods::kMostConfig, why);
+    std::vector<std::string> names;  // un mod que ya estaba en uso antes de tener mod.json sigue encendido
+    if (ini)
+        for (const auto &[key, value] : entries(*ini))
+            if (key == "mods") names = split_list(value);
+    ModList out;
+    out.catalog = mods::scan_with(home / "mods", mods_config_path(home), names);
+    out.clashes = mods::conflicts(home / "mods", out.catalog, o.renderer);
+    return out;
+}
+
+bool save_mods(const fs::path &home, const mods::Catalog &c) {
+    if (c.mods.empty()) return true;
+    const fs::path file = mods_config_path(home);
+    std::string why;
+    const auto before = mods::read_small(file, mods::kMostConfig, why);
+    const std::string text = mods::config_text(c, before);
+    if (before && *before == text) return true;
+    std::error_code error;
+    fs::create_directories(file.parent_path(), error);
+    const fs::path temp = fs::path(file).concat(".nuevo");
+    {
+        std::ofstream out(temp, std::ios::binary | std::ios::trunc);
+        if (!(out << text) || !out.flush()) return false;
+    }
+    fs::rename(temp, file, error);
+    return !error;
+}
+
+void move_mod(mods::Catalog &c, std::size_t from, int step) {
+    const std::size_t to = from + static_cast<std::size_t>(step);
+    if (from < c.mods.size() && to < c.mods.size() && c.mods[from].problem.empty() && c.mods[to].problem.empty()) std::swap(c.mods[from], c.mods[to]);
+}
+
+ModState mod_state(const ModList &list, std::size_t i, const std::string &renderer) {
+    const mods::Mod &m = list.catalog.mods[i];
+    if (!m.problem.empty()) return {ModState::broken, "No se puede usar: " + m.problem};
+    std::string why = mods::blocked(m, renderer);
+    if (!why.empty()) {
+        if (why.rfind("requiere ", 0) == 0) why = "Requiere " + why.substr(9);
+        else why[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(why[0])));
+        return {ModState::blocked, why};
+    }
+    if (!m.enabled) return {ModState::off, "Desactivado"};
+    if (const auto it = list.clashes.find(i); it != list.clashes.end()) return {ModState::clash, "Conflicto: " + it->second};
+    return {ModState::ready, "Compatible"};
 }
 
 std::vector<std::string> active_mods(const Options &o, const std::vector<std::string> &folders) {

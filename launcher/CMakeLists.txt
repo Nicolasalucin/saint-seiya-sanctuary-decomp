@@ -5,8 +5,9 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 # El nucleo (sin SDL ni ImGui) y su prueba: se compilan siempre.
-add_library(launcher_core STATIC src/core.cpp)
-target_include_directories(launcher_core PUBLIC src)
+# manifest.cpp es del juego: los dos leen mods/ con las mismas reglas.
+add_library(launcher_core STATIC src/core.cpp ../src/mods/manifest.cpp)
+target_include_directories(launcher_core PUBLIC src ../src)
 
 enable_testing()
 add_executable(launcher_core_test tests/core_test.cpp)
@@ -44,7 +45,7 @@ if(SDL2_FOUND AND EXISTS "${IMGUI_DIR}/imgui.h")
     target_include_directories(ss-launcher PRIVATE ${IMGUI_DIR} ${IMGUI_DIR}/backends)
     # SDL2main va ANTES que SDL2: usa funciones de SDL2 y el enlazador de GNU resuelve de izquierda a derecha
     if(WIN32)
-        target_link_libraries(ss-launcher PRIVATE launcher_core SDL2::SDL2main SDL2::SDL2 comdlg32)
+        target_link_libraries(ss-launcher PRIVATE launcher_core SDL2::SDL2main SDL2::SDL2 comdlg32 shell32)
     else()
         target_link_libraries(ss-launcher PRIVATE launcher_core SDL2::SDL2)
     endif()

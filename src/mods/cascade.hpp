@@ -6,6 +6,7 @@
 //   SE/SE_BATTLEVOICE_05/12.wav, .ogg o .flac  reemplaza la muestra 12 del banco de gritos 05 (docs/SE_BATTLEVOICE_OVERRIDE.md)
 //   RUTA/NOMBRE.png        reemplaza la imagen de RUTA/NOMBRE.TPL o .TM2; .1.png, .2.png... las siguientes del mismo archivo
 //   RUTA/NOMBRE.EXT.N.png  reemplaza la imagen N de cualquier otro archivo
+// Con un mod.json adentro (docs/MODS_V091.md) esas rutas pueden ir tambien en audio/, text/, textures/ o video/.
 #pragma once
 
 #include "assets/asset_disc.hpp"
@@ -26,18 +27,21 @@ struct Plan {
     struct Sound {
         std::string key;
         std::filesystem::path original, file;
+        std::vector<std::filesystem::path> next;  // los de los mods que siguen, por si `file` esta dañado
     };
     struct Picture {
         std::string key;               // el archivo del juego que la trae
         std::size_t index = 0;         // que imagen es, dentro de el
         std::filesystem::path source;  // de donde sale la imagen que hay que reconocer: el original o el reemplazo
         std::filesystem::path png;
+        std::vector<std::filesystem::path> next;
     };
     struct Bank {
         std::string key;               // el banco de gritos del combate
         std::filesystem::path source;  // el original o el reemplazo entero de otro mod
         std::size_t limit = 0;         // hasta cuantos bytes puede ocupar
         std::map<std::size_t, std::filesystem::path> samples;
+        std::map<std::size_t, std::vector<std::filesystem::path>> next;
     };
     std::map<std::string, std::filesystem::path> files;  // clave en minusculas -> archivo que va tal cual
     std::vector<Sound> sounds;

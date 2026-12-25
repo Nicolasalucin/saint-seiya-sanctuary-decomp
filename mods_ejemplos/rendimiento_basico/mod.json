@@ -1,0 +1,16 @@
+{
+  "id": "rendimiento_basico",
+  "name": "Rendimiento básico",
+  "version": "1.0.0",
+  "author": "Tu nombre",
+  "description": "Menos partículas, archivos del combate en memoria y resolución interna 1x.",
+  "game_version": ">=0.9.1",
+  "category": "performance",
+  "priority": 100,
+  "requires_renderer": [
+    "any"
+  ],
+  "provides": [
+    "config"
+  ]
+}

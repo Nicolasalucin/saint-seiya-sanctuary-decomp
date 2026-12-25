@@ -1,0 +1,47 @@
+{
+  "version": 1,
+  "attacks": [
+    {
+      "character": 10,
+      "attack": 1,
+      "beats": [
+        {
+          "at": 230,
+          "damage": 16,
+          "marks": 22
+        },
+        {
+          "at": 256,
+          "damage": 34,
+          "marks": 43
+        },
+        {
+          "at": 287,
+          "damage": 52,
+          "marks": 64
+        },
+        {
+          "at": 449,
+          "damage": 64,
+          "marks": 64
+        }
+      ]
+    },
+    {
+      "character": 10,
+      "attack": 2,
+      "beats": [
+        {
+          "at": 214,
+          "damage": 44,
+          "marks": 64
+        },
+        {
+          "at": 373,
+          "damage": 64,
+          "marks": 64
+        }
+      ]
+    }
+  ]
+}

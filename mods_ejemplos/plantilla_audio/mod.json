@@ -1,0 +1,17 @@
+{
+  "id": "plantilla_audio",
+  "name": "Plantilla de audio",
+  "version": "1.0.0",
+  "author": "Tu nombre",
+  "description": "Carpeta vacía para armar un mod de voces, música o efectos.",
+  "game_version": ">=0.9.1",
+  "category": "audio",
+  "priority": 100,
+  "requires_renderer": [
+    "any"
+  ],
+  "provides": [
+    "audio",
+    "text"
+  ]
+}

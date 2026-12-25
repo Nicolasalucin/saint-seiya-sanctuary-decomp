@@ -1,0 +1,4 @@
+Poné acá tus sonidos (.ogg Vorbis, .wav o .flac) con la misma ruta y el mismo nombre que en el juego.
+Ejemplo: audio/BGM/B01.ogg reemplaza BGM/B01.ADX.
+Para ver los nombres: saintseiya.exe --export-mod-base (sale de tu copia del juego: no lo publiques).
+Lo que falte suena como en el juego.

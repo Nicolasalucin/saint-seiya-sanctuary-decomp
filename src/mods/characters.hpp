@@ -16,5 +16,7 @@ struct Characters {
 
 // Los .ini de la carpeta, por nombre. Uno con un error no se usa entero y deja una nota; sin la carpeta, vacio.
 Characters read_characters(const std::filesystem::path &folder);
+// Con varias carpetas, la primera que define un personaje manda.
+Characters read_characters(const std::vector<std::filesystem::path> &folders);
 
 }  // namespace mods

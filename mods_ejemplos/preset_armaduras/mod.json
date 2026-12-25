@@ -1,0 +1,19 @@
+{
+  "id": "preset_armaduras",
+  "name": "Preset de armaduras",
+  "version": "1.0.0",
+  "author": "Tu nombre",
+  "description": "Brillo al 60 % y daño de las armaduras, sin sangre.",
+  "game_version": ">=0.9.1",
+  "category": "graphics",
+  "priority": 100,
+  "requires_renderer": [
+    "vulkan",
+    "d3d12"
+  ],
+  "provides": [
+    "config"
+  ],
+  "locks_resolution_1x": true,
+  "conflict_group": "armaduras"
+}

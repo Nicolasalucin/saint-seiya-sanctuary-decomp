@@ -129,6 +129,38 @@ int main() {
     fs::create_directories(home / "assets");
     std::ofstream(home / "assets" / "disc_manifest.tsv") << "x";
     CHECK(installed(home) && ini_path(home) == home / "saves" / "saintseiya.ini");
+
+    // Mods con mod.json: orden, estado y avisos; los de siempre siguen por el ini
+    const auto manifest = [&](const char *id, const std::string &more) {
+        fs::create_directories(home / "mods" / id);
+        std::ofstream(home / "mods" / id / "mod.json") << "{\"id\": \"" << id << "\", \"name\": \"" << id << "\", \"version\": \"1\", \"author\": \"a\", \"description\": \"d\", \"game_version\": \">=0.9.1\", \"category\": \"audio\"" << more << "}";
+    };
+    CHECK(save_mods(home, read_mods(home, Options{}).catalog) && !fs::exists(mods_config_path(home)));  // sin mods con mod.json no se escribe nada
+    manifest("uno", ", \"requires_renderer\": [\"vulkan\", \"d3d12\"]"), manifest("dos", "");
+    fs::create_directories(home / "mods" / "roto");
+    std::ofstream(home / "mods" / "roto" / "mod.json") << "{";
+    for (const char *m : {"uno", "dos"}) fs::create_directories(home / "mods" / m / "config"), std::ofstream(home / "mods" / m / "config" / "graphics.json") << "{}";
+    CHECK((mod_folders(home) == std::vector<std::string>{"alfa", "Zeta"}));
+    fs::create_directories(home / "saves");
+    std::ofstream(ini_path(home)) << "mods = alfa, uno\n";
+    Options picked;
+    ModList list = read_mods(home, picked);
+    CHECK(list.catalog.mods.size() == 3 && list.catalog.mods[0].folder == "dos" && !list.catalog.mods[0].enabled && list.catalog.mods[1].enabled);  // el ini ya usaba «uno»
+    CHECK(mod_state(list, 0, "auto").kind == ModState::off && mod_state(list, 1, "auto").kind == ModState::ready && mod_state(list, 2, "auto").kind == ModState::broken);
+    CHECK(mod_state(list, 1, "gl1").kind == ModState::blocked && contains(mod_state(list, 1, "gl1").text, "Requiere Vulkan o Direct3D 12"));
+    move_mod(list.catalog, 0, 1), move_mod(list.catalog, 0, -1), move_mod(list.catalog, 1, 1);  // la segunda y la tercera no mueven nada
+    list.catalog.mods[1].enabled = true;
+    CHECK(save_mods(home, list.catalog) && fs::exists(mods_config_path(home)));
+    std::ofstream(ini_path(home)) << "mods = alfa\n";
+    list = read_mods(home, picked);
+    CHECK(list.catalog.mods[0].folder == "uno" && list.catalog.mods[0].enabled && list.catalog.mods[1].enabled);
+    CHECK(mod_state(list, 0, "auto").kind == ModState::clash && contains(mod_state(list, 1, "auto").text, "Conflicto"));
+    picked.renderer = "gl1";
+    list = read_mods(home, picked);
+    CHECK(mod_state(list, 0, "gl1").kind == ModState::blocked && mod_state(list, 1, "gl1").kind == ModState::ready);  // el que no carga tampoco choca
+    std::ofstream(mods_config_path(home)) << "{roto";
+    list = read_mods(home, Options{});
+    CHECK(!list.catalog.config_ok && !list.catalog.notes.empty() && list.catalog.mods.size() == 3);
     fs::remove_all(home, error);
 
     if (failures) std::fprintf(stderr, "%d fallas\n", failures);

@@ -1,5 +1,10 @@
 # Carpeta de mods
 
+**Desde la v0.9.1:** soltá acá la carpeta de un mod que traiga `mod.json`, abrí el launcher y encendelo en **Audio y Mods**. La guía completa, para
+usar y para armar mods, está en `docs/MODS_V091.md`, y hay plantillas en `mods_ejemplos/`.
+
+Lo que sigue es para las carpetas sin `mod.json`, que funcionan como en la v0.9.
+
 Cada mod va en su propia carpeta: `mods/<Nombre>/`. Los que estén en la clave `mods` de `saves/saintseiya.ini` se usan, y el primero tiene
 prioridad:
 

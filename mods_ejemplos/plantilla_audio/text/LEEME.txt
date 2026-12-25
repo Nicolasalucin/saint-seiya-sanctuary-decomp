@@ -1,0 +1,1 @@
+Archivos de texto del juego (.BIN) con su ruta original. Conviene que no sean más grandes que el original.

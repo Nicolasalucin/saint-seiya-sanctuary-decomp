@@ -27,8 +27,8 @@ bool prepare_mods(const SetupOptions &options, const std::filesystem::path &fold
 void use_pictures(const mods::Plan &plan);
 
 // Voz «Latino» (F-0172): si <memcard>.voz dice «latino», los mods de `folder` con el archivo VOZ_LATINA pasan al frente de
-// `names` (y se agregan si faltaban). Con otra voz o sin elegir, `names` queda igual.
-void latino_voice(const std::filesystem::path &card, const std::filesystem::path &folder, std::vector<std::string> &names);
+// `names` (y se agregan si faltaban). Con otra voz o sin elegir, `names` queda igual. `off`: los que el jugador apago en el launcher.
+void latino_voice(const std::filesystem::path &card, const std::filesystem::path &folder, std::vector<std::string> &names, const std::vector<std::string> &off = {});
 
 // true si el TITLE/MSG_OPTION.BIN de los mods trae en cada idioma la línea 66 («Latino»): entonces Opciones > Voz la ofrece.
 bool latino_voice_label(const ActiveMods &mods);

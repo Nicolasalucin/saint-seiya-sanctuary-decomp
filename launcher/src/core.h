@@ -9,6 +9,8 @@
 #include <utility>
 #include <vector>
 
+#include "mods/manifest.hpp"
+
 namespace launcher {
 
 namespace fs = std::filesystem;
@@ -63,7 +65,23 @@ Options read_options(const std::string &ini);
 // `folders` que correspondan.
 std::string write_options(const std::string &ini, const Options &o, const std::vector<std::string> &folders);
 
-// Carpetas de mods/ (orden alfabético, sin las ocultas).
+// Los mods con mod.json (docs/MODS_V091.md): su orden y su estado se guardan en saves/mods_config.json.
+fs::path mods_config_path(const fs::path &home);
+struct ModList {
+    mods::Catalog catalog;
+    std::map<std::size_t, std::string> clashes;  // de mods::conflicts()
+};
+ModList read_mods(const fs::path &home, const Options &o);
+// Con la carpeta sin ningún mod con mod.json no escribe nada. false si no se pudo guardar.
+bool save_mods(const fs::path &home, const mods::Catalog &c);
+void move_mod(mods::Catalog &c, std::size_t from, int step);  // -1 sube (más prioridad), 1 baja; los que no se pueden usar quedan al final
+struct ModState {
+    enum Kind { off, ready, blocked, clash, broken } kind;
+    std::string text;
+};
+ModState mod_state(const ModList &list, std::size_t i, const std::string &renderer);
+
+// Carpetas de mods/ sin mod.json (orden alfabético, sin las ocultas): las de siempre, por la clave mods del ini.
 std::vector<std::string> mod_folders(const fs::path &home);
 // La lista de "mods =" según los interruptores: las de audio y subtítulos primero, las texturas al final.
 std::vector<std::string> active_mods(const Options &o, const std::vector<std::string> &folders);
