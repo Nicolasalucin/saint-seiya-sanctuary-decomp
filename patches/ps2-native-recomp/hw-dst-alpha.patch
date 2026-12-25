@@ -1,0 +1,236 @@
+diff --git a/runtime/src/gs/gpu/hwdraw.cpp b/runtime/src/gs/gpu/hwdraw.cpp
+--- a/runtime/src/gs/gpu/hwdraw.cpp
++++ b/runtime/src/gs/gpu/hwdraw.cpp
+@@ -12,7 +12,7 @@
+ // PS2_GPU_BACKEND still wins. It needs the internal scale 1 (no PS2_SCALE); at another scale the painter draws everything. The browser build compiles this file as empty stubs.
+ //
+ // What works. Plain shapes: textured (palettes included) or not, alpha test, depth test and write, the common blend forms, textures that are pictures the game drew itself
+-// (sampled directly from the card's picture). Not on the card, drawn by the painter: lines and points, a blend factor taken from the destination alpha, colour
++// (sampled directly from the card's picture). Not on the card, drawn by the painter: lines and points, a blend factor taken from the destination alpha when the draw also writes the alpha, colour
+ // wrap-around with blending, a destination alpha test, some frame formats, a partial frame mask (the end-of-run summary lists them as "painter keeps"). By default the card also
+ // takes only batches that need no per-pixel proof that the shapes of a run do not overlap (PS2_GPU_HW_INDEP_MAX) and that are big enough to be worth a switch
+ // (PS2_GPU_HW_SWITCH_MIN, 256 shapes), so with the defaults it draws only a few percent of the shapes of a busy scene (God of War II hall: about 12,000 of 620,000 in one test).
+@@ -506,11 +506,12 @@
+     bool blend = false;
+     std::uint32_t premul = 0;  // 1 the shader outputs floor(Cs * C) itself and the card only adds it, 2 the same with the next integer up (the subtract form)
+     bool fix = false;          // the chip's factor C is FIX (setup word 9) and not the shape's alpha
++    bool dst_a = false;        // the chip's factor C is the alpha already in the picture: the shader reads it from a copy of the picture made just before the run
+     std::uint32_t ztest = 0;  // 0 always, 1 greater or equal, 2 greater
+     std::uint32_t mask = 15;  // colour write mask: 1 red, 2 green, 4 blue, 8 alpha
+     float constant = 0;
+     bool operator==(const Look &o) const {
+-        return ok == o.ok && skip == o.skip && two_pass == o.two_pass && alpha_out == o.alpha_out && alpha_two == o.alpha_two && zwrite == o.zwrite && src == o.src && dst == o.dst && op == o.op && blend == o.blend && premul == o.premul && fix == o.fix && ztest == o.ztest && mask == o.mask && constant == o.constant;
++        return ok == o.ok && skip == o.skip && two_pass == o.two_pass && alpha_out == o.alpha_out && alpha_two == o.alpha_two && zwrite == o.zwrite && src == o.src && dst == o.dst && op == o.op && blend == o.blend && premul == o.premul && fix == o.fix && dst_a == o.dst_a && ztest == o.ztest && mask == o.mask && constant == o.constant;
+     }
+ };
+ 
+@@ -523,13 +524,11 @@
+ //   (0,Cs,Cd) = Cd - Cs*c              -> src c, dst 1, reverse subtract
+ //   (Cs,Cd,0) = Cs*c - Cd*c            -> src c, dst c, subtract
+ //   (Cs,0,0) = Cs*c                    -> src c, dst 0, add
+-// and the ones that do not change anything (A = B). Everything else, and C = Ad (the card's alpha factor would be a/255, the chip's a/128), is left out.
++// and the ones that do not change anything (A = B). Everything else is left out.
++// C = Ad: the card's own destination alpha factor would be a/255 and the chip's is a/128, so the shader reads the picture's alpha and gives it out as its
++// output alpha. That is only right when the draw leaves the alpha channel alone (classify checks it): then one copy of the picture serves the whole run.
+ bool blend_of(const std::uint32_t *s, Look &l) {
+     const std::uint32_t modes = s[7], a = (modes >> 12) & 3u, b = (modes >> 14) & 3u, c = (modes >> 16) & 3u, d = (modes >> 18) & 3u;
+-    if (c == 1) {
+-        l.why = "blend factor is destination alpha";
+-        return false;
+-    }
+     if (c == 3 || a == 3 || b == 3 || d == 3) {
+         l.why = "blend reserved value";
+         return false;
+@@ -539,7 +538,7 @@
+         if (s[9] == 128) cf = kOne, ci = kZero;
+         else cf = kConst, ci = kInvConst, l.constant = std::min(1.0f, static_cast<float>(s[9]) / 128.0f);
+     }
+-    l.alpha_out = c == 0;
++    l.alpha_out = c != 2;
+     l.fix = c == 2;
+     l.blend = true;
+     if (a == b) {  // (A - A) * c + D = D
+@@ -562,6 +561,7 @@
+         return false;
+     }
+     if (l.src == kOne && l.dst == kZero && l.op == 0) l.blend = false;
++    l.dst_a = c == 1;
+     return true;
+ }
+ 
+@@ -614,6 +614,10 @@
+             return l;
+         }
+         if (!blend_of(s, l)) return l;
++        if (l.dst_a && (!g_direct || fpsm > 1 || (l.mask & 8u))) {  // the draw would change the factor of the shapes after it, or the picture does not hold it
++            l.why = "blend factor is destination alpha";
++            return l;
++        }
+         if (!l.blend) l.alpha_out = false;  // a plain write (A = B = Cs...) uses no factor: the stored alpha is the raw one
+     }
+     if (((l.alpha_out && l.blend) || keep_alpha) && (l.mask & 8u)) {  // the blend uses the shape alpha as its factor (a/128 here, the stored alpha is a/255), or a failed test keeps the old alpha: dual-source blending or a draw of its own writes the alpha channel
+@@ -1686,12 +1690,14 @@
+                 // ---- textures read from graphics memory: where a texture is a picture the card drew, sample that picture
+                 std::vector<std::uint32_t> dec_src(B.decs.size(), ~0u);
+                 Rect copy_box;  // the part of this batch's target that the batch's own shapes read: copied before the draw
++                bool dst_alpha = false;  // some shapes take their blend factor from the picture's alpha: the copy slot is theirs, so the batch's textures come from memory
++                for (std::uint32_t ri = B.first_run; ri < B.first_run + B.run_count; ++ri) dst_alpha = dst_alpha || P.runs[ri].look.dst_a;
+                 for (std::size_t k = 0; k < B.decs.size(); ++k) {
+                     const auto &d = B.decs[k];
+                     const std::uint32_t *w = P.setups.data() + d.setup * kHwSetup;
+                     // the texel rectangle the shapes of this texture read, in texture (and, for a matching target, pixel) coordinates
+                     Rect used;
+-                    bool used_ok = g_linear;
++                    bool used_ok = g_linear && !dst_alpha;
+                     for (std::uint32_t i = 0; i < B.dec_of.size() && used_ok; ++i) {
+                         if (B.dec_of[i] != static_cast<int>(k)) continue;
+                         const BatchPlan::Used &u = B.used[i];
+@@ -1791,11 +1797,29 @@
+                 op.run_first = static_cast<std::uint32_t>(P.runs.size());
+                 for (std::uint32_t ri = B.first_run; ri < B.first_run + B.run_count; ++ri) {
+                     const Run old = P.runs[ri];
++                    if (old.look.dst_a && (ri == B.first_run || !P.runs[ri - 1].look.dst_a)) {  // the runs before it may have written the alpha: the copy is made here, between two draws
++                        const Rect all{std::max(bd.minx, 0), std::max(bd.miny, 0), std::min(bd.maxx, T.w - 1), std::min(bd.maxy, T.h - 1)};
++                        if (op.run_count) {
++                            op.clear_depth = !T.depth_cleared;
++                            T.depth_cleared = true;
++                            P.ops.push_back(op);
++                            op.run_count = 0;
++                        }
++                        op.run_first = static_cast<std::uint32_t>(P.runs.size());
++                        if (!all.empty()) {
++                            Op cp{kCopy};
++                            cp.target = ti;
++                            cp.param = add_param({static_cast<std::uint32_t>(all.x0), static_cast<std::uint32_t>(all.y0), static_cast<std::uint32_t>(all.x1 - all.x0 + 1), static_cast<std::uint32_t>(all.y1 - all.y0 + 1)});
++                            P.ops.push_back(cp);
++                            ++P.copies;
++                        }
++                        T.shadow_needed = true;
++                    }
+                     Run cur2;
+                     bool open2 = false;
+                     std::uint32_t at = old.first_vertex;
+                     for (std::uint32_t sh = 0; sh < old.shapes; ++sh) {
+-                        const std::uint32_t src = setup_src[old.setups_of[sh]], n = old.counts[sh];
++                        const std::uint32_t src = old.look.dst_a ? static_cast<std::uint32_t>(P.targets.size()) + ti : setup_src[old.setups_of[sh]], n = old.counts[sh];
+                         if (!open2 || cur2.src != src || (!old.cuts.empty() && std::binary_search(old.cuts.begin(), old.cuts.end(), sh))) {
+                             if (open2) P.runs.push_back(cur2), ++op.run_count;
+                             cur2 = Run();
+@@ -1913,7 +1937,7 @@
+ // the live path routes a shape to the painter meanwhile. The keys that were needed are written to games/<name>/hw/pipelines.txt and made at the next start.
+ std::uint32_t pipe_key(const Look &l, bool depth_only, bool alpha_only) {
+     const bool dual = g_dual && l.alpha_two && !depth_only && !alpha_only;
+-    return (l.blend ? 1u : 0u) | (l.src << 1) | (l.dst << 4) | (l.op << 7) | (l.ztest << 9) | ((l.zwrite ? 1u : 0u) << 11) | (l.mask << 12) | ((l.two_pass ? 1u : 0u) << 16) | ((depth_only ? 1u : 0u) << 17) | ((alpha_only ? 1u : 0u) << 18) | ((dual ? 1u : 0u) << 19) | (l.premul << 20) | ((l.fix ? 1u : 0u) << 22);
++    return (l.blend ? 1u : 0u) | (l.src << 1) | (l.dst << 4) | (l.op << 7) | (l.ztest << 9) | ((l.zwrite ? 1u : 0u) << 11) | (l.mask << 12) | ((l.two_pass ? 1u : 0u) << 16) | ((depth_only ? 1u : 0u) << 17) | ((alpha_only ? 1u : 0u) << 18) | ((dual ? 1u : 0u) << 19) | (l.premul << 20) | ((l.fix ? 1u : 0u) << 22) | ((l.dst_a ? 1u : 0u) << 23);
+ }
+ std::mutex g_scope_mutex;
+ std::set<std::uint32_t> g_pending;  // keys whose creation was started
+@@ -1969,7 +1993,7 @@
+     ds.format = WGPUTextureFormat_Depth32Float;
+     ds.depthWriteEnabled = (depth_only ? true : alpha_only ? false : (l.zwrite && !l.two_pass)) ? WGPUOptionalBool_True : WGPUOptionalBool_False;
+     ds.depthCompare = l.ztest == 0 ? WGPUCompareFunction_Always : l.ztest == 1 ? WGPUCompareFunction_GreaterEqual : WGPUCompareFunction_Greater;
+-    WGPUConstantEntry k[8];
++    WGPUConstantEntry k[9];
+     for (auto &e : k) e = WGPU_CONSTANT_ENTRY_INIT;
+     k[0].key = sv("DEPTH_ONLY");
+     k[0].value = depth_only ? 1.0 : 0.0;
+@@ -1993,10 +2017,12 @@
+     rk.key = sv("RND");
+     rk.value = static_cast<double>(g_round);
+     k[7] = rk;
++    k[8].key = sv("DSTA");
++    k[8].value = l.dst_a && !depth_only && !alpha_only ? 1.0 : 0.0;
+     WGPUFragmentState fs = WGPU_FRAGMENT_STATE_INIT;
+     fs.module = g_gpu.render_module;
+     fs.entryPoint = sv(dual ? "fs_dual" : "fs");
+-    fs.constantCount = 8;
++    fs.constantCount = 9;
+     fs.constants = k;
+     fs.targetCount = 1;
+     fs.targets = &ct;
+@@ -3181,7 +3207,7 @@
+         l.blend = k & 1u, l.src = (k >> 1) & 7u, l.dst = (k >> 4) & 7u, l.op = (k >> 7) & 3u, l.ztest = (k >> 9) & 3u, l.zwrite = (k >> 11) & 1u, l.mask = (k >> 12) & 15u, l.two_pass = (k >> 16) & 1u;
+         const bool depth_only = (k >> 17) & 1u, alpha_only = (k >> 18) & 1u, dual = (k >> 19) & 1u;
+         l.alpha_two = dual;  // the key only holds "dual" (alpha_two with dual-source blending); a key made without it has alpha_only set or alpha_two is not part of it
+-        l.premul = (k >> 20) & 3u, l.fix = (k >> 22) & 1u;
++        l.premul = (k >> 20) & 3u, l.fix = (k >> 22) & 1u, l.dst_a = (k >> 23) & 1u;
+         if (pipe_key(l, depth_only, alpha_only) != k) continue;  // made on a device without dual-source blending: not this one's key
+         if (!g_gpu.pipelines.count(k)) pipeline_for(l, depth_only, alpha_only, true), ++made;
+     }
+@@ -3610,7 +3636,9 @@
+     Rect copy_box;
+     Rect need;
+     Pg out_pages;
+-    Tgt *const S = g_feedback && !g_eager ? pick_source(b, T, fed, copy_box, need, out_pages) : nullptr;
++    bool dst_alpha = false;  // some shapes take their blend factor from the picture's alpha, read from its shadow copy: the batch's textures then all come from memory
++    for (std::uint32_t i = 0; i < b.prim_count && !dst_alpha; ++i) dst_alpha = looks[b.prims[static_cast<std::size_t>(i) * kPrimWords]].dst_a;
++    Tgt *const S = g_feedback && !g_eager && !dst_alpha ? pick_source(b, T, fed, copy_box, need, out_pages) : nullptr;
+     if (!g_feedback || g_eager) {
+         for (std::uint32_t i = 0; i < b.read_count; ++i) write_back(pages_bytes(b.reads[2 * i], b.reads[2 * i + 1]), LV.st.by_read);
+     } else {
+@@ -3748,7 +3776,7 @@
+                 if (a.ztest != l.ztest) ++g_cut_why[2];
+                 if (a.zwrite != l.zwrite) ++g_cut_why[3];
+                 if (a.two_pass != l.two_pass || a.alpha_two != l.alpha_two) ++g_cut_why[4];
+-                if (a.blend != l.blend || a.src != l.src || a.dst != l.dst || a.op != l.op || a.premul != l.premul || a.fix != l.fix || a.constant != l.constant) ++g_cut_why[5];
++                if (a.blend != l.blend || a.src != l.src || a.dst != l.dst || a.op != l.op || a.premul != l.premul || a.fix != l.fix || a.dst_a != l.dst_a || a.constant != l.constant) ++g_cut_why[5];
+                 if (a.mask != l.mask || a.alpha_out != l.alpha_out) ++g_cut_why[6];
+             }
+             close();
+@@ -3815,10 +3843,25 @@
+         } else if (S) {
+             ++LV.st.fed_other;
+         }
+-        LOp &o = push_op(LOp::Draw, &G);
+-        o.src = S ? S->g.get() : nullptr;
+-        o.run_first = run_first;
+-        o.run_count = run_count;
++        if (dst_alpha) make_shadow(G);
++        for (std::uint32_t at = run_first, end = run_first + run_count; at < end;) {  // one draw, or with such shapes one per stretch of them and of the others
++            const bool da = LV.runs[at].look.dst_a;
++            std::uint32_t to = at + 1;
++            while (to < end && LV.runs[to].look.dst_a == da) ++to;
++            if (da) {  // the shapes before may have written the alpha: the copy is made now, and the stretch itself leaves the alpha alone
++                const Rect c = clipped(G, B);
++                if (!c.empty()) {
++                    LOp &cp = push_op(LOp::Copy, &G);
++                    cp.rect[0] = static_cast<std::uint32_t>(c.x0), cp.rect[1] = static_cast<std::uint32_t>(c.y0), cp.rect[2] = static_cast<std::uint32_t>(c.x1 - c.x0 + 1), cp.rect[3] = static_cast<std::uint32_t>(c.y1 - c.y0 + 1);
++                }
++                LV.st.copy_px += area(c);
++            }
++            LOp &o = push_op(LOp::Draw, &G);
++            o.src = da ? &G : S ? S->g.get() : nullptr;
++            o.run_first = at;
++            o.run_count = to - at;
++            at = to;
++        }
+         LV.st.runs += run_count;
+     }
+     // 6. the picture is newer than memory where the batch drew
+diff --git a/runtime/src/gs/gpu/hwdraw.wgsl b/runtime/src/gs/gpu/hwdraw.wgsl
+--- a/runtime/src/gs/gpu/hwdraw.wgsl
++++ b/runtime/src/gs/gpu/hwdraw.wgsl
+@@ -37,6 +37,7 @@
+ override DIRECT: bool = false;  // textures are read from graphics memory here instead of from `decoded`
+ override BMODE: u32 = 0u;  // 0 the card blends the colour as it is, 1 the colour is moved down by whole levels (rounding), 2 / 3 the colour is the product floor / ceil(Cs * C)
+ override BFAC: u32 = 0u;  // the chip's factor C: 0 the shape's alpha, 1 FIX (setup word 9); both count 0x80 as 1.0 and may be larger
++override DSTA: bool = false;  // the chip's factor C is the alpha already in the picture: read from the picture's copy bound as src_tex
+ override BINV: bool = false;  // BMODE 1: the card's factor for the colour is one minus the blend factor
+ override RND: f32 = 0.0;  // BMODE 1: the shift, in levels of the result (PS2_GPU_HW_ROUND, 0 = off)
+ override DEPTH_ONLY: bool = false;  // the second draw of a shape whose depth write depends on its alpha test: depth only, discards what failed
+@@ -464,9 +465,13 @@
+     }
+     var s: Shaded;
+     var levels = vec3<f32>(f32(r & 255), f32(g & 255), f32(bl & 255));
+-    s.factor = f32(min(a, 128)) / 128.0;
++    var fa = a;  // the factor C when it is an alpha, 0x80 = 1.0
++    if (DSTA) {  // a 24-bit picture has no alpha of its own: the chip reads 0x80
++        fa = select(i32(textureLoad(src_tex, vec2<i32>(in.pos.xy), 0).a * 255.0 + 0.5), 128, setups[b + 3u] == 1u);
++    }
++    s.factor = f32(min(fa, 128)) / 128.0;
+     if (BMODE != 0u) {
+-        let cf = select(a, i32(setups[b + 9u]), BFAC == 1u);  // the chip's factor, 0x80 = 1.0
++        let cf = select(fa, i32(setups[b + 9u]), BFAC == 1u);  // the chip's factor, 0x80 = 1.0
+         if (BMODE >= 2u) {
+             // The forms Cs * C added to or taken from the target: the product is computed here as the chip does ((Cs * C) >> 7, taken from below or above) and the card only
+             // adds it (its factors are one), so nothing is rounded by the card. A product over 255 saturates the same way in the card.

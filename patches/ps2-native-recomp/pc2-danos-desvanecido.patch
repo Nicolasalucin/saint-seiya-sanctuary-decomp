@@ -1,0 +1,67 @@
+diff --git a/runtime/src/gs/armor_damage_types.hpp b/runtime/src/gs/armor_damage_types.hpp
+--- a/runtime/src/gs/armor_damage_types.hpp
++++ b/runtime/src/gs/armor_damage_types.hpp
+@@ -157,6 +157,13 @@
+     }
+ };
+ 
++// When a body fades away (Shaka and Mu step out of sight) the game blends its lit mesh with a fixed factor, and the vertices of that mesh, that comes right
++// before the reflection, bring alpha 0. The reflection adds nothing over the 0 that this leaves in the picture, and the marks, that go on it, have to go too.
++struct Fade {
++    bool gone = false;
++    void lit(std::uint32_t vertices, std::uint8_t alpha) { gone = vertices != 0 && alpha == 0; }
++};
++
+ // What the shader reads of a fighter (hwdraw.cpp copies it next to the setups of the draw): kHead words and then kMarkWords for each mark.
+ // VU1's thread writes a new slot only when something changes, some times a second at most; a vertex says its slot, so the drawing thread, frames behind,
+ // still finds the one it was made with.
+diff --git a/runtime/src/vu_native.cpp b/runtime/src/vu_native.cpp
+--- a/runtime/src/vu_native.cpp
++++ b/runtime/src/vu_native.cpp
+@@ -432,6 +432,11 @@
+ 
+ #include "vu_wounds.inc"
+ 
++static dmg::Fade g_fade;
++[[gnu::noinline]] static void unmark(gs::Vertex *vertices, std::uint32_t n) noexcept {
++    for (std::uint32_t k = 0; k < n; ++k) vertices[k].u = 0;
++}
++
+ void normals(gs::Vertex *vertices, std::uint32_t n) {
+     // The game draws its armours twice: over the lit and textured mesh goes a second one whose texture is a reflection, placed by the
+     // normal. Only the armours have it, so these two programs say what is metal. Where each finds, for the vertex k, the normal and the
+@@ -443,7 +448,10 @@
+     static constexpr Layout kLayouts[] = {{0x58C69C99B194DBB5ull, 2, 2, 0}, {0xC18DAD1B6B5464ECull, 3, 4, 225}};
+     const std::uint64_t key = vu::entry_key();
+     const Layout *l = key == kLayouts[0].key ? &kLayouts[0] : key == kLayouts[1].key ? &kLayouts[1] : nullptr;
+-    if (!l) return;
++    if (!l) {
++        g_fade.lit(n, vertices[0].a);
++        return;
++    }
+     const std::uint32_t top = vu::top();
+     const auto at = [](std::uint32_t q) { return reinterpret_cast<const float *>(qw(g_vu1_mem, q)); };
+     const auto bone = [](std::uint32_t q, int word) {
+@@ -482,6 +490,7 @@
+         if (const std::uint32_t packed = pack_normal(w.data(), view)) vertices[k].v = packed;
+     }
+     if (gs::armor_damage() || gs::bba_blood()) wounds(vertices, n, l->bones != 0, top, view.axis, view.ahead);
++    if (g_fade.gone) unmark(vertices, n);
+ }
+ 
+ bool on() {
+diff --git a/tests/armor_damage.cpp b/tests/armor_damage.cpp
+--- a/tests/armor_damage.cpp
++++ b/tests/armor_damage.cpp
+@@ -91,6 +91,11 @@
+     }
+     Search nowhere;
+     check(nowhere.again(-1.57f) && !nowhere.again(-1.57f), "it looks again only once");
++    Fade fade;  // the strips as the game sends them: the lit mesh of one body, its reflection, and then the other body
++    fade.lit(31, 0x80), check(!fade.gone, "a body in sight keeps its marks");
++    fade.lit(31, 0), check(fade.gone, "a body that fades away takes them along");
++    fade.lit(31, 0x80), check(!fade.gone, "the one drawn after it keeps its own");
++    fade.lit(0, 0), check(!fade.gone, "an empty strip says nothing");
+     std::fprintf(stderr, bad ? "%d wrong\n" : "the table of the damage is right\n", bad);
+     return bad != 0;
+ }

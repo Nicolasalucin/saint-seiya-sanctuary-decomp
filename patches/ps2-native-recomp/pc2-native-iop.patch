@@ -1,0 +1,316 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -113,6 +113,7 @@
+         runtime/src/iop/sif.cpp
+         runtime/src/iop/romdir.cpp
+         runtime/src/iop/trace.cpp
++        runtime/src/iop/native.cpp
+         runtime/src/iop/cdvdfsv.cpp)
+     target_compile_options(ps2runtime PRIVATE -Wall -Wextra)
+     # Profile of the runtime (runtime/pgo/runtime.proftext, llvm-profdata's text form: no paths of the PC it was taken on): the compiler
+@@ -149,6 +150,12 @@
+     # overrides.cpp partido en unidades (tools/run/split_overrides.py): las partes se compilan en paralelo
+     file(GLOB PS2_OVERRIDE_PARTS CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/runtime/src/overrides_part_*.cpp)
+     target_sources(ps2runtime PRIVATE ${PS2_OVERRIDE_PARTS})
++    # modulos del IOP traducidos en esta PC (tools/run/iop_native.py): se usan solo con PS2_NATIVE_IOP
++    file(GLOB PS2_NATIVE_IOP_PARTS CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/runtime/src/iop/native_*.cpp)
++    if(PS2_NATIVE_IOP_PARTS)
++        target_sources(ps2runtime PRIVATE ${PS2_NATIVE_IOP_PARTS})
++        set_source_files_properties(runtime/src/iop/native.cpp PROPERTIES COMPILE_DEFINITIONS PS2_HAVE_NATIVE_IOP)
++    endif()
+     # Ogg Vorbis for --custom-audio: used when the file is there. The glob is checked on every build, so fetching it later rebuilds
+     file(GLOB PS2_STB_VORBIS CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/third_party/stb/stb_vorbis.c)
+     if(PS2_STB_VORBIS)
+diff --git a/runtime/src/system.cpp b/runtime/src/system.cpp
+--- a/runtime/src/system.cpp
++++ b/runtime/src/system.cpp
+@@ -12,6 +12,7 @@
+ #endif
+ #include "interp.hpp"
+ #include "iop/iop.hpp"
++#include "iop/native.hpp"
+ #include "iop/sif.hpp"
+ #include "iop/sio2.hpp"
+ #include "iop/spu2.hpp"
+@@ -344,6 +345,12 @@
+                  static_cast<unsigned long long>(last_frame), static_cast<unsigned long long>(g_frames), ms(cost::kSync), calls(cost::kSync), ms(cost::kIopRun), ms(cost::kIopExec),
+                  static_cast<double>(cost::g_exec_cycles - last_cycles) / 1000.0 / frames, ms(cost::kIopJobs), ms(cost::kSpuTick), calls(cost::kSpuTick), ms(cost::kSifPump), ms(cost::kDisc),
+                  calls(cost::kDisc), static_cast<double>(cost::g_disc_bytes - last_bytes) / 1024.0 / frames);
++    static std::uint64_t native_cycles = 0, native_entries = 0;
++    if (iop::native::g_entries)
++        std::fprintf(stderr, "[load] native modules: %.1f k cycles in %.0f entries; interpreter runs %.0f\n", static_cast<double>(iop::native::g_cycles - native_cycles) / 1000.0 / frames,
++                     static_cast<double>(iop::native::g_entries - native_entries) / frames, calls(cost::kIopExec));
++    native_cycles = iop::native::g_cycles;
++    native_entries = iop::native::g_entries;
+     for (int p = 0; p < cost::kParts; ++p) {
+         last_ns[p] = cost::g_ns[p];
+         last_count[p] = cost::g_count[p];
+diff --git a/runtime/src/iop/cpu.cpp b/runtime/src/iop/cpu.cpp
+--- a/runtime/src/iop/cpu.cpp
++++ b/runtime/src/iop/cpu.cpp
+@@ -1,5 +1,6 @@
+ #include "iop.hpp"
+ #include "kernel.hpp"
++#include "native.hpp"
+ #include "../cost_diag.hpp"
+ 
+ #include <cstdio>
+@@ -199,6 +200,7 @@
+     std::memset(g_code_lines, 0, sizeof g_code_lines);
+     g_arena.resize(1);
+     ++g_generation;
++    ++g_epoch;  // the lines of native blocks (native.cpp) are marked again when each is compared again
+ }
+ 
+ // builds the block that starts at the physical byte offset p (below kRamSize, word aligned) and returns its arena index; `code` maps
+@@ -229,6 +231,7 @@
+         ops[i] = BlockOp{w, code[decode(w).op], static_cast<std::uint8_t>(i), 0};
+     }
+     ops[n] = BlockOp{n ? 0u : ram32(p), code[kBad], static_cast<std::uint8_t>(n), 0};
++    if (n && native::usable(p, n)) ops[0].code = code[kHle];  // the block starts in native code (kHle is never inside a block)
+     for (std::uint32_t q = p; q < p + (n ? n : 1) * 4; q += 4) g_code_lines[q >> 12] |= std::uint64_t{1} << ((q >> 6) & 63u);
+     g_block_at[first] = at;
+     return at;
+@@ -268,14 +271,14 @@
+         &&op_lb, &&op_lh, &&op_lwl, &&op_lw, &&op_lbu, &&op_lhu, &&op_lwr, &&op_sb, &&op_sh, &&op_swl, &&op_sw, &&op_swr, &&op_hle,
+         &&op_bad};
+     static_assert(std::size(kCode) == kBad + 1);
+-    // the block code of each operation; the ones that never are in a block lead nowhere (kBad is the block's end)
++    // the block code of each operation; the ones that never are in a block lead nowhere (kHle is a native block, kBad the block's end)
+     static const void *const kBlockCode[] = {
+         &&b_nop, &&b_sll, &&b_srl, &&b_sra, &&b_sllv, &&b_srlv, &&b_srav, &&b_jr, &&b_jalr, nullptr, nullptr,
+         &&b_mfhi, &&b_mthi, &&b_mflo, &&b_mtlo, &&b_mult, &&b_multu, &&b_div, &&b_divu,
+         &&b_addu, &&b_subu, &&b_and, &&b_or, &&b_xor, &&b_nor, &&b_slt, &&b_sltu,
+         &&b_regimm, &&b_j, &&b_jal, &&b_beq, &&b_bne, &&b_blez, &&b_bgtz, &&b_addiu, &&b_slti, &&b_sltiu, &&b_andi,
+         &&b_ori, &&b_xori, &&b_lui, nullptr,
+-        &&b_lb, &&b_lh, &&b_lwl, &&b_lw, &&b_lbu, &&b_lhu, &&b_lwr, &&b_sb, &&b_sh, &&b_swl, &&b_sw, &&b_swr, nullptr,
++        &&b_lb, &&b_lh, &&b_lwl, &&b_lw, &&b_lbu, &&b_lhu, &&b_lwr, &&b_sb, &&b_sh, &&b_swl, &&b_sw, &&b_swr, &&b_native,
+         &&b_end};
+     static_assert(std::size(kBlockCode) == kBad + 1);
+     static const std::array<std::int16_t, kBad + 1> kBlockOff = [] {
+@@ -575,6 +578,23 @@
+     if (code_line(p_ & (kRamSize - 1))) ++g_epoch;
+     BNEXT();
+ }
++b_native: {
++    if (base != bp) {  // reached through a mirror of RAM: the native code only knows the physical addresses
++        budget += bn;
++        goto step;
++    }
++    const native::Target &t = native::g_targets[native::g_at[bp >> 2]];
++    ++native::g_entries;
++    native::g_cycles += static_cast<std::uint64_t>(budget + bn);
++    t.run(c, budget + bn, t.k);
++    next = native::g_exit.next;
++    after = native::g_exit.after;
++    budget = native::g_exit.budget;
++    native::g_cycles -= static_cast<std::uint64_t>(budget);
++    if (native::g_exit.how == native::kStep) goto step;
++    from_at = 0;
++    goto block;
++}
+ b_end: {
+     next = bnext;
+     after = bnext + 4;
+diff --git a/runtime/src/iop/kernel.cpp b/runtime/src/iop/kernel.cpp
+--- a/runtime/src/iop/kernel.cpp
++++ b/runtime/src/iop/kernel.cpp
+@@ -1,4 +1,5 @@
+ #include "kernel.hpp"
++#include "native.hpp"
+ 
+ #include "hw.hpp"
+ #include "io.hpp"
+@@ -838,6 +839,7 @@
+         return refuse("a section header or relocation table lies past the end of the file");
+     }
+     link_imports(base, total);
++    native::attach(data.data() + load_off, load_size, base);
+ 
+     // A module the EE sent as a buffer has no file name: it is known by the name in its own header (the iopmod record, version first,
+     // then the name), which is what SearchModuleByName looks for (Tekken 5 asks the IOP for "mcserv" before it starts the memory card).
+diff --git a/runtime/src/iop/native.hpp b/runtime/src/iop/native.hpp
+new file mode 100644
+--- /dev/null
++++ b/runtime/src/iop/native.hpp
+@@ -0,0 +1,60 @@
++// Codigo nativo de modulos del IOP (PS2_NATIVE_IOP=<grupo>[,<grupo>...]; sin la variable no se usa).
++// tools/run/iop_native.py traduce los modulos del juego de esta PC a runtime/src/iop/native_*.cpp, que no se versiona. Un bloque
++// traducido hace lo mismo que el bloque del interprete (cpu.cpp): mismos ciclos, mismos accesos a memoria, mismos puntos donde
++// puede cortarse un tramo. El interprete sigue ejecutando lo demas: llamadas al sistema, bibliotecas, registros de hardware.
++#pragma once
++
++#include "iop.hpp"
++
++namespace ps2::iop::native {
++
++using Run = void (*)(Cpu &__restrict c, std::int64_t budget, std::uint32_t k);
++
++struct Block {
++    std::uint32_t at, n, k;  // comienzo dentro del modulo, instrucciones, numero de entrada en su funcion
++    Run run;
++};
++
++struct Module {
++    const char *group, *name;
++    std::uint64_t hash;  // FNV-1a de lo que el archivo carga en memoria
++    std::uint32_t size, blocks;
++    const Block *block;
++    std::uint32_t *base, *words;  // donde esta cargado; sus palabras ya reubicadas y enlazadas
++    std::uint64_t *epoch;         // por bloque: g_epoch cuando se lo comparo con la memoria por ultima vez
++};
++
++struct Target {
++    Run run;
++    std::uint32_t k, n;
++};
++
++// Como sigue el interprete: kStep ejecuta una instruccion en `next`; kBlock busca el bloque de `next`.
++enum : std::uint32_t { kStep, kBlock };
++struct Exit {
++    std::uint32_t next, after;
++    std::int64_t budget;
++    std::uint32_t how;
++};
++
++// los modulos traducidos (runtime/src/iop/native_*.cpp, si esta)
++extern const Module *const kModules[];
++extern const std::uint32_t kModuleCount;
++
++extern std::uint16_t g_at[kRamSize / 4];  // palabra de memoria -> g_targets, 0 = ahi no empieza un bloque nativo
++extern Target g_targets[1u << 16];
++extern Exit g_exit;
++extern std::uint64_t g_cycles, g_entries;  // ciclos corridos en codigo nativo y veces que se entro
++
++inline void leave(Cpu &, std::uint32_t next, std::uint32_t after, std::int64_t budget, std::uint32_t how) { g_exit = {next, after, budget, how}; }
++
++// compara el bloque con la memoria; si coincide queda valido para este g_epoch
++bool check(std::uint32_t base, const std::uint32_t *words, std::uint64_t *epoch, const Block &b, std::uint32_t number);
++
++// el bloque nativo que empieza en el byte fisico p, si sus palabras son las de la memoria y mide a lo sumo n instrucciones
++bool usable(std::uint32_t p, std::uint32_t n);
++
++// un modulo recien enlazado en `base`; `data` es lo que el archivo carga, `size` sus bytes
++void attach(const std::uint8_t *data, std::uint32_t size, std::uint32_t base);
++
++}
+diff --git a/runtime/src/iop/native.cpp b/runtime/src/iop/native.cpp
+new file mode 100644
+--- /dev/null
++++ b/runtime/src/iop/native.cpp
+@@ -0,0 +1,114 @@
++#include "native.hpp"
++
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <string_view>
++
++namespace ps2::iop::native {
++
++std::uint16_t g_at[kRamSize / 4];
++Target g_targets[1u << 16];
++Exit g_exit;
++std::uint64_t g_cycles = 0, g_entries = 0;
++
++#ifndef PS2_HAVE_NATIVE_IOP
++const Module *const kModules[] = {nullptr};
++const std::uint32_t kModuleCount = 0;
++#endif
++
++namespace {
++
++// PS2_IOP_BLOCKS=0, PS2_IOP_PROBE y PS2_WATCH_IOP miran instruccion por instruccion: con ellas no se usa codigo nativo
++const char *wanted() {
++    static const char *const list = [] {
++        const char *v = std::getenv("PS2_NATIVE_IOP"), *blocks = std::getenv("PS2_IOP_BLOCKS");
++        if (!v || !*v || std::strcmp(v, "0") == 0) return static_cast<const char *>(nullptr);
++        if (std::getenv("PS2_IOP_PROBE") || std::getenv("PS2_WATCH_IOP") || (blocks && blocks[0] == '0')) {
++            std::fprintf(stderr, "[iop] PS2_NATIVE_IOP no se usa junto con PS2_IOP_PROBE, PS2_WATCH_IOP ni PS2_IOP_BLOCKS=0\n");
++            return static_cast<const char *>(nullptr);
++        }
++        if (!kModuleCount) std::fprintf(stderr, "[iop] PS2_NATIVE_IOP: este ejecutable no trae modulos nativos (tools/run/iop_native.py)\n");
++        return v;
++    }();
++    return list;
++}
++
++bool listed(const char *list, std::string_view group) {
++    std::string_view rest = list;
++    while (!rest.empty()) {
++        const std::size_t comma = rest.find(',');
++        if (rest.substr(0, comma) == group) return true;
++        rest = comma == std::string_view::npos ? std::string_view{} : rest.substr(comma + 1);
++    }
++    return false;
++}
++
++struct Loaded {
++    const Module *module;
++    std::uint32_t first;  // su primer lugar en g_targets
++};
++Loaded g_loaded[64];
++std::uint32_t g_loaded_count = 0, g_target_count = 1;
++
++const Loaded *owner(std::uint32_t target) {
++    for (std::uint32_t i = 0; i < g_loaded_count; ++i)
++        if (target >= g_loaded[i].first && target < g_loaded[i].first + g_loaded[i].module->blocks) return &g_loaded[i];
++    return nullptr;
++}
++
++}
++
++bool check(std::uint32_t base, const std::uint32_t *words, std::uint64_t *epoch, const Block &b, std::uint32_t number) {
++    const std::uint32_t p = base + b.at;
++    if (std::memcmp(g_ram + p, words + b.at / 4, std::size_t{b.n} * 4) != 0) return false;
++    // una escritura en estas lineas sube g_epoch, igual que con los bloques del interprete
++    for (std::uint32_t q = p; q < p + b.n * 4; q += 4) g_code_lines[q >> 12] |= std::uint64_t{1} << ((q >> 6) & 63u);
++    epoch[number] = g_epoch;
++    return true;
++}
++
++bool usable(std::uint32_t p, std::uint32_t n) {
++    const std::uint32_t target = g_at[p >> 2];
++    if (!target || g_targets[target].n > n) return false;
++    const Loaded *l = owner(target);
++    const std::uint32_t number = target - l->first;
++    return check(*l->module->base, l->module->words, l->module->epoch, l->module->block[number], number);
++}
++
++void attach(const std::uint8_t *data, std::uint32_t size, std::uint32_t base) {
++    const char *list = wanted();
++    if (!list || !kModuleCount) return;
++    std::uint64_t hash = 0xCBF29CE484222325ull;
++    for (std::uint32_t i = 0; i < size; ++i) hash = (hash ^ data[i]) * 0x100000001B3ull;
++    for (std::uint32_t i = 0; i < kModuleCount; ++i) {
++        const Module &m = *kModules[i];
++        if (m.hash != hash || m.size != size || !listed(list, m.group)) continue;
++        Loaded *l = nullptr;
++        for (std::uint32_t j = 0; j < g_loaded_count; ++j)
++            if (g_loaded[j].module == &m) l = &g_loaded[j];
++        if (l) {
++            // cargado otra vez (el juego reinicia el IOP): la copia anterior deja de usarse
++            for (std::uint32_t b = 0; b < m.blocks; ++b) {
++                std::uint16_t &at = g_at[(*m.base + m.block[b].at) >> 2];
++                if (at == l->first + b) at = 0;
++            }
++        } else {
++            if (g_loaded_count == std::size(g_loaded) || g_target_count + m.blocks > std::size(g_targets)) return;
++            l = &g_loaded[g_loaded_count++];
++            *l = {&m, g_target_count};
++            g_target_count += m.blocks;
++        }
++        *m.base = base;
++        std::memcpy(m.words, ram_cptr(base), size & ~3u);
++        std::memset(m.epoch, 0, m.blocks * sizeof *m.epoch);
++        for (std::uint32_t b = 0; b < m.blocks; ++b) {
++            g_targets[l->first + b] = {m.block[b].run, m.block[b].k, m.block[b].n};
++            g_at[(base + m.block[b].at) >> 2] = static_cast<std::uint16_t>(l->first + b);
++        }
++        std::fprintf(stderr, "[iop] %s: codigo nativo (%u bloques) en 0x%X\n", m.name, m.blocks, base);
++        return;
++    }
++}
++
++}

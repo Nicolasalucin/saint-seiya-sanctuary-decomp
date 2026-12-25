@@ -1,0 +1,472 @@
+diff --git a/runtime/src/gs/gpu/gpu.cpp b/runtime/src/gs/gpu/gpu.cpp
+--- a/runtime/src/gs/gpu/gpu.cpp
++++ b/runtime/src/gs/gpu/gpu.cpp
+@@ -1255,15 +1255,18 @@
+ }
+ 
+ // A palette load (`rec` as load_clut builds it: from slot, to slot, cbp, cpsm, csm, csa, 8-bit, cbw, cou, cov), as the load program in gs.wgsl does it.
+-void id_clut(const std::uint32_t *rec) {
++// Returns true when a block it reads holds what the GS drew.
++bool id_clut(const std::uint32_t *rec) {
+     const std::uint32_t cpsm = rec[3], csm = rec[4], csa = rec[5], entries = rec[6] ? 256u : 16u;
+     std::uint64_t h = 0xC1u;
+     for (int k = 2; k < 10; ++k) h = mix64(h, rec[k]);
+     std::uint32_t f[5];
+     fmt_words(cpsm, rec[2], csm ? rec[7] : 1u, f);
++    bool any_drawn = false;
+     const auto fold = [&](std::uint32_t b, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t) {
+         bool drawn = false;
+         h = mix64(h, block_id(b, drawn));
++        any_drawn = any_drawn || drawn;
+     };
+     if (csm) for_cells(f, rec[8] * 16, rec[9], rec[8] * 16 + entries - 1, rec[9], fold);
+     else if (entries == 256) for_cells(f, 0, 0, 15, 15, fold);
+@@ -1276,6 +1279,7 @@
+         for (std::uint32_t g = 0; g < 16; ++g) next[g] = mix64(h, g);
+     else next[csa & 15u] = h;
+     g_id.slot[rec[1] % kClutSlots] = next;
++    return any_drawn;
+ }
+ 
+ // The palette groups a set-up's texture reads (convert in gs.wgsl): 0 to 255 for 8-bit indices, the 16 entries at CSA for 4-bit ones.
+@@ -2839,19 +2843,22 @@
+ // PS2_NATIVE_RENDER=1 (off by default), with the card path drawing the running game: the textures the game uploaded are decoded once on this side (texels put in
+ // rows, palette applied, the alpha as the chip counts it: 0x80 is 1.0) and kept as plain RGBA outside the 4 MB of graphics memory. A set-up that reads one gets its
+ // place in word 24, so its pixels need no swizzle table, no palette and no graphics memory. What the GS drew is never taken from here: those textures go the old way.
+-// PS2_NATIVE_RENDER alone: the uploads wait here as the game sent them and reach the 1x mirror only when a decode or a palette load reads
+-// those pages. Most of them are the same picture sent again over another one, and are replaced without ever being swizzled.
++// PS2_NATIVE_RENDER alone: the uploads wait here as the game sent them. A texture or a palette that one of them holds whole is read from its bytes (view);
++// the 1x mirror of the 4 MB is only written with those a read could not take that way, and with the oldest when the list is full. Most of them are the
++// same picture sent again over another one, and are replaced without ever being swizzled.
+ namespace waiting {
+ struct Upload {
+     Image im;
+     Range range;
+     std::uint32_t pixels = 0, lead_bits = 0;
+     std::vector<std::uint8_t> bytes;
+-    bool apply = false;
++    bool live = true, apply = false;
+ };
+-constexpr std::size_t kMost = 96;
+-std::vector<Upload> g_list;                       // oldest first
++constexpr std::size_t kMost = 384, kMostBytes = 24u << 20;
++std::vector<Upload> g_list;                       // oldest first; the ones that left stay as holes (live = false) until pack()
++std::vector<std::uint64_t> g_where;              // which texels each one writes, 0 for a hole
+ std::vector<std::vector<std::uint8_t>> g_spare;  // storage of the ones that left
++std::size_t g_live_count = 0, g_live_bytes = 0;
+ std::uint64_t g_asked = 0, g_applied = 0;
+ 
+ bool on() { return nativetex::g_want && !g_tex_mods && !g_tex_overrides_enabled && !g_tex_dump_enabled; }
+@@ -2861,66 +2868,150 @@
+     ++g_applied;
+ }
+ 
+-void drop_marked() {
++void leave(std::size_t i) {
++    Upload &u = g_list[i];
++    if (!u.live) return;
++    u.live = false;
++    g_where[i] = 0;
++    --g_live_count;
++    g_live_bytes -= u.bytes.size();
++    if (g_spare.size() < 64) g_spare.push_back(std::move(u.bytes));
++    u.bytes = {};
++}
++
++void pack() {
+     std::size_t to = 0;
+     for (std::size_t i = 0; i < g_list.size(); ++i) {
+-        if (g_list[i].apply) {
+-            g_spare.push_back(std::move(g_list[i].bytes));
+-            continue;
+-        }
+-        if (to != i) g_list[to] = std::move(g_list[i]);
++        if (!g_list[i].live) continue;
++        if (to != i) g_list[to] = std::move(g_list[i]), g_where[to] = g_where[i];
+         ++to;
+     }
+     g_list.resize(to);
++    g_where.resize(to);
+ }
+ 
+ // Writes what `range` needs: the uploads over it and, of the older ones, those under an upload written here.
+ void need(Range range) {
+-    if (g_list.empty()) return;
++    if (!g_live_count) return;
+     if (range.hi > kMemorySize) range.lo = 0, range.hi = kMemorySize;
+     bool any = false;
+     for (std::size_t i = g_list.size(); i-- > 0;) {
+         Upload &u = g_list[i];
+-        if (!range.overlaps(u.range.lo, u.range.hi)) continue;
++        if (!u.live || !range.overlaps(u.range.lo, u.range.hi)) continue;
+         u.apply = any = true;
+         range.add(u.range.lo, u.range.hi);
+     }
+     if (!any) return;
+-    for (Upload &u : g_list)
+-        if (u.apply) write(u);
+-    drop_marked();
++    for (std::size_t i = 0; i < g_list.size(); ++i)
++        if (g_list[i].live && g_list[i].apply) write(g_list[i]), leave(i);
++    pack();
+ }
+ 
+ void all() { need({0, kMemorySize}); }
+ 
+ void clear() {
+-    for (Upload &u : g_list) u.apply = true;
+-    drop_marked();
++    for (std::size_t i = 0; i < g_list.size(); ++i) leave(i);
++    pack();
++}
++
++std::uint64_t where(const Image &im, std::uint32_t pixels) {
++    std::uint64_t h = 0x3A17ull;
++    for (std::uint32_t v : {im.dbp, im.dbw, im.dpsm, im.dsax, im.dsay, im.rrw, im.done, pixels}) h = mix64(h, v);
++    return h | 1;
+ }
+ 
+ void add(const Image &im, Range range, const std::uint8_t *bytes, std::size_t n, std::uint32_t pixels, std::uint32_t lead_bits) {
+     ++g_asked;
+     if (range.lo >= range.hi) range.hi = ~0ull;
+     if (range.hi > kMemorySize) range.lo = 0, range.hi = kMemorySize;
+-    for (Upload &u : g_list)  // nobody read the older one, and this one writes the same texels
+-        if (u.im.dbp == im.dbp && u.im.dbw == im.dbw && u.im.dpsm == im.dpsm && u.im.dsax == im.dsax && u.im.dsay == im.dsay && u.im.rrw == im.rrw && u.im.done == im.done && u.pixels == pixels)
+-            u.apply = true;
+-    drop_marked();
+-    if (g_list.size() >= kMost) need(g_list.front().range);
+-    Upload u;
+-    u.im.dbp = im.dbp, u.im.dbw = im.dbw, u.im.dpsm = im.dpsm, u.im.dsax = im.dsax, u.im.dsay = im.dsay, u.im.rrw = im.rrw, u.im.done = im.done, u.im.total = im.total, u.im.bpp = im.bpp;
+-    u.range = range;
+-    u.pixels = pixels;
+-    u.lead_bits = lead_bits;
+-    if (!g_spare.empty()) u.bytes = std::move(g_spare.back()), g_spare.pop_back();
+-    u.bytes.assign(bytes, bytes + n);
+-    g_list.push_back(std::move(u));
++    // The next piece of the picture the last one began: one upload again.
++    Upload *back = !g_list.empty() && g_list.back().live ? &g_list.back() : nullptr;
++    std::uint64_t place;
++    if (back && im.done && back->im.id == im.id && back->im.done + back->pixels == im.done && !lead_bits && !back->lead_bits && back->bytes.size() * 8 == static_cast<std::uint64_t>(back->pixels) * im.bpp) {
++        back->bytes.insert(back->bytes.end(), bytes, bytes + n);
++        back->pixels += pixels;
++        back->range.add(range.lo, range.hi);
++        g_live_bytes += n;
++        place = where(back->im, back->pixels);
++        g_where.back() = 0;
++    } else {
++        Upload u;
++        u.im.id = im.id, u.im.dbp = im.dbp, u.im.dbw = im.dbw, u.im.dpsm = im.dpsm, u.im.dsax = im.dsax, u.im.dsay = im.dsay, u.im.rrw = im.rrw, u.im.done = im.done, u.im.total = im.total, u.im.bpp = im.bpp;
++        u.range = range;
++        u.pixels = pixels;
++        u.lead_bits = lead_bits;
++        if (!g_spare.empty()) u.bytes = std::move(g_spare.back()), g_spare.pop_back();
++        u.bytes.assign(bytes, bytes + n);
++        if (g_list.size() >= 2 * kMost) pack();
++        place = where(im, pixels);
++        g_list.push_back(std::move(u));
++        g_where.push_back(0);
++        ++g_live_count;
++        g_live_bytes += n;
++    }
++    for (std::size_t i = 0; i < g_where.size(); ++i)  // nobody read the older one, and this one writes the same texels
++        if (g_where[i] == place) leave(i);
++    g_where.back() = place;
++    if (g_live_count > kMost || (g_live_bytes > kMostBytes && g_live_count > 1)) {
++        std::size_t oldest = 0;
++        while (!g_list[oldest].live) ++oldest;
++        need(g_list[oldest].range);
++    }
++}
++
++// The texels (0, 0) to (w - 1, h - 1) of a format (fmt_words `f`) in the bytes of one waiting upload: rows of `row` texels of `bits` bits.
++struct View {
++    const std::uint8_t *bytes = nullptr;
++    std::uint32_t row = 0, bits = 0;
++    std::uint32_t at(std::uint32_t x, std::uint32_t y) const {
++        const std::size_t n = static_cast<std::size_t>(y) * row + x;
++        if (bits == 4) return (bytes[n >> 1] >> ((n & 1u) * 4)) & 15u;
++        std::uint32_t v = 0;
++        std::memcpy(&v, bytes + n * (bits / 8), bits / 8);
++        return v;
++    }
++};
++
++// Finds that upload: the newest one that writes any of the blocks those texels lie in, when it writes all of the texels and in the same format.
++bool view(const std::uint32_t *f, std::uint32_t w, std::uint32_t h, View &out) {
++    if (!g_live_count) return false;
++    static std::vector<std::uint32_t> mark(kMemorySize / 256, 0);
++    static std::uint32_t turn = 0;
++    ++turn;
++    Range range;
++    for_cells(f, 0, 0, w - 1, h - 1, [&](std::uint32_t b, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t) {
++        b &= kMemorySize / 256 - 1;
++        mark[b] = turn;
++        range.add(static_cast<std::uint64_t>(b) * 256, static_cast<std::uint64_t>(b) * 256 + 256);
++    });
++    const bool one_page = !((w - 1) >> (f[3] & 15u)) && !((h - 1) >> ((f[3] >> 4) & 15u));
++    for (std::size_t i = g_list.size(); i-- > 0;) {
++        const Upload &u = g_list[i];
++        if (!u.live || !range.overlaps(u.range.lo, u.range.hi)) continue;
++        const Image &im = u.im;
++        const std::uint32_t x1 = im.dsax + im.rrw - 1, y0 = im.dsay + im.done / im.rrw, y1 = im.dsay + (im.done + u.pixels - 1) / im.rrw;
++        if (x1 > 2047 || y1 > 2047) return false;
++        std::uint32_t g[5];
++        fmt_words(im.dpsm, im.dbp, im.dbw, g);
++        bool hit = false;
++        for_cells(g, im.dsax, y0, x1, y1, [&](std::uint32_t b, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t) { hit = hit || mark[b & (kMemorySize / 256 - 1)] == turn; });
++        if (!hit) continue;
++        if (g[0] != f[0] || g[2] != f[2] || g[3] != f[3] || g[4] != f[4] || (g[1] != f[1] && !one_page)) return false;
++        if (im.dsax || im.dsay || im.done || u.lead_bits || im.rrw < w || u.pixels / im.rrw < h) return false;
++        if (im.bpp != 4 && im.bpp != 8 && im.bpp != 16 && im.bpp != 24 && im.bpp != 32) return false;
++        if (u.bytes.size() * 8 < static_cast<std::uint64_t>(u.pixels) * im.bpp) return false;
++        out.bytes = u.bytes.data(), out.row = im.rrw, out.bits = im.bpp;
++        return true;
++    }
++    return false;
+ }
+ }  // namespace waiting
+ 
+ namespace nativetex {
+ constexpr std::uint32_t kMostWords = 32u << 20;  // 128 MB
+ constexpr std::uint64_t kIdleFrames = 120;       // a picture unused for this long may be dropped
++constexpr std::uint64_t kShortIdle = 20;         // the same when there is no room left
++constexpr std::size_t kMostColours = 65536;      // groups of 16
+ 
+ struct Kept {
+     std::uint32_t offset = 0, size = 0;  // size 0: seen once, not decoded yet
+@@ -2931,9 +3022,11 @@
+ std::uint32_t g_pool_words = 0, g_pool_at = 0;
+ std::map<std::uint32_t, std::uint32_t> g_free;  // offset -> words
+ std::unordered_map<std::uint64_t, Kept> g_kept;
+-std::uint64_t g_swept = 0;
++std::uint64_t g_swept = 0, g_swept_short = 0;
++std::unordered_map<std::uint64_t, std::array<std::uint32_t, 16>> g_colours;  // a palette group by its number (g_id.slot): the 16 entries as memory has them
+ struct {
+     std::uint64_t asked = 0, hits = 0, first = 0, decoded = 0, words = 0, drawn = 0, format = 0, full = 0, dropped = 0;
++    std::uint64_t direct = 0, loads = 0, read = 0, read_direct = 0, no_palette = 0;
+ } g_count;
+ 
+ // After texmods::init(): the pool comes behind its words.
+@@ -2979,13 +3072,14 @@
+         if (const auto before = std::prev(it); before->first + before->second == it->first) before->second += it->second, g_free.erase(it);
+ }
+ 
+-// Drops what no draw of the last frames, sent or not, may still read; at most once a frame.
+-void sweep() {
+-    if (g_swept == frame_count()) return;
+-    g_swept = frame_count();
++// Drops what no draw of the last `idle` frames, sent or not, may still read; at most once a frame.
++void sweep(std::uint64_t idle = kIdleFrames) {
++    std::uint64_t &swept = idle == kIdleFrames ? g_swept : g_swept_short;
++    if (swept == frame_count()) return;
++    swept = frame_count();
+     for (auto it = g_kept.begin(); it != g_kept.end();) {
+         Kept &k = it->second;
+-        if (k.serial == g_serial || k.frame + kIdleFrames > frame_count()) {
++        if (k.serial == g_serial || k.frame + idle > frame_count()) {
+             ++it;
+             continue;
+         }
+@@ -2994,27 +3088,90 @@
+     }
+ }
+ 
+-// The texture of a set-up as rows of RGBA, the bits convert() of the shaders would give.
+-bool decode(const std::uint32_t *w, std::uint32_t tw, std::uint32_t th, std::vector<std::uint32_t> &out) {
++// A palette load (`rec` of load_clut, after id_clut): the colours of the groups it wrote are read once and found again by their numbers.
++void palette(const std::uint32_t *rec, const Range &range, bool drawn) {
++    ++g_count.loads;
++    const std::uint32_t start = rec[10] & 0xFFFFu, count = rec[10] >> 16;
++    const std::array<std::uint64_t, 32> &ids = g_id.slot[rec[1] % kClutSlots];
++    if (drawn || g_colours.count(ids[(start >> 4) & 31u])) return;  // what the GS drew is not known on this side: a texture with those colours is not taken
++    ++g_count.read;
++    if (g_colours.size() >= kMostColours) g_colours.clear();
++    const bool csm = rec[4] != 0, eight = rec[6] != 0;
++    std::uint32_t f[5];
++    fmt_words(rec[3], rec[2], csm ? rec[7] : 1u, f);
++    waiting::View v;
++    const bool direct = !csm && waiting::view(f, eight ? 16u : 8u, eight ? 16u : 2u, v);
++    if (direct) ++g_count.read_direct;
++    else waiting::need(range);
++    std::array<std::uint32_t, 16> group;
++    for (std::uint32_t k = 0; k < count; ++k) {
++        std::uint32_t x = k & 7u, y = k >> 3u;
++        if (csm) {
++            x = rec[8] * 16u + k;
++            y = rec[9];
++        } else if (eight) {
++            const std::uint32_t j = (k & ~0x18u) | ((k & 0x08u) << 1u) | ((k & 0x10u) >> 1u);
++            x = j & 15u;
++            y = j >> 4u;
++        }
++        group[k & 15u] = direct ? v.at(x, y) : read_pixel_1x(f, x, y);
++        if ((k & 15u) == 15u) g_colours[ids[((start + k) >> 4) & 31u]] = group;
++    }
++}
++
++// A loaded state: the colours of the whole slot, under the new numbers.
++void palette_state(const std::uint32_t *entries) {
++    g_colours.clear();
++    const std::array<std::uint64_t, 32> &ids = g_id.slot[g_clut_slot % kClutSlots];
++    for (std::uint32_t g = 0; g < 32; ++g) std::memcpy(g_colours[ids[g]].data(), entries + g * 16, 64);
++}
++
++// The entries a set-up's indices choose, as RGBA; false when one of the groups is not known.
++bool colours_of(const std::uint32_t *w, bool eight, std::uint32_t *out) {
++    const std::uint32_t entries = eight ? 256u : 16u;
++    if (waiting::on()) {
++        const std::array<std::uint64_t, 32> &ids = g_id.slot[w[22] % kClutSlots];
++        for (std::uint32_t g = 0; g < entries / 16; ++g) {
++            const auto it = g_colours.find(ids[eight ? g : w[17] & 15u]);
++            if (it == g_colours.end()) return false;
++            std::memcpy(out + g * 16, it->second.data(), 64);
++        }
++    } else std::memcpy(out, g_dump_clut[w[22] % kClutSlots].data() + (eight ? 0u : (w[17] & 15u) * 16u), entries * 4);
++    if (w[16] != PSMCT32 && w[16] != PSMCT24)
++        for (std::uint32_t i = 0; i < entries; ++i) out[i] = expand16_1x(out[i], w);
++    return true;
++}
++
++// The texture of a set-up as rows of RGBA, the bits convert() of the shaders would give. `colours`: the palette as RGBA, for indices.
++bool decode(const std::uint32_t *w, std::uint32_t tw, std::uint32_t th, const std::uint32_t *colours, std::vector<std::uint32_t> &out) {
+     static std::vector<std::uint8_t> texels;
+     const std::uint32_t psm = w[14], bw = 1u << tw, bh = 1u << th;
+     const std::uint32_t *f = w + 25;
+-    const std::uint32_t pages = ((bw - 1) >> (f[3] & 15u)) + ((bh - 1) >> ((f[3] >> 4) & 15u)) * f[1] + 1;
+-    waiting::need({f[0], f[0] + static_cast<std::uint64_t>(pages) * 8192u});
+-    if (!read_state_vram(w, bw, bh, texels)) return false;
+     const std::size_t n = static_cast<std::size_t>(bw) * bh;
+-    out.resize(n);
+-    if (psm == PSMCT32) {
+-        std::memcpy(out.data(), texels.data(), n * 4);
+-        return true;
++    waiting::View v;
++    if (waiting::on() && waiting::view(f, bw, bh, v)) ++g_count.direct;
++    else {
++        const std::uint32_t pages = ((bw - 1) >> (f[3] & 15u)) + ((bh - 1) >> ((f[3] >> 4) & 15u)) * f[1] + 1;
++        waiting::need({f[0], f[0] + static_cast<std::uint64_t>(pages) * 8192u});
++        if (!read_state_vram(w, bw, bh, texels)) return false;
++        v.bytes = texels.data();
++        v.row = bw;
++        v.bits = psm == PSMCT32 || psm == PSMCT24 ? 32 : psm == PSMCT16 || psm == PSMCT16S ? 16 : psm == PSMT8 || psm == PSMT8H ? 8 : 4;
+     }
+-    const auto &slot = g_dump_clut[w[22] % kClutSlots];
+-    if (psm == PSMT8 || psm == PSMT8H) {
+-        for (std::size_t i = 0; i < n; ++i) out[i] = slot[texels[i]];
+-        return true;
++    out.resize(n);
++    std::uint32_t *to = out.data();
++    for (std::uint32_t y = 0; y < bh; ++y, to += bw) {
++        const std::size_t first = static_cast<std::size_t>(y) * v.row;
++        if (psm == PSMCT32) std::memcpy(to, v.bytes + first * 4, static_cast<std::size_t>(bw) * 4);
++        else if (v.bits == 8) {
++            const std::uint8_t *from = v.bytes + first;
++            for (std::uint32_t x = 0; x < bw; ++x) to[x] = colours[from[x]];
++        } else if (v.bits == 4) {
++            for (std::uint32_t x = 0; x < bw; ++x) to[x] = colours[v.at(x, y)];
++        } else {
++            for (std::uint32_t x = 0; x < bw; ++x) to[x] = convert_texel_1x(w, v.at(x, y));
++        }
+     }
+-    const std::uint32_t *colours = slot.data() + (w[17] & 15u) * 16u;
+-    for (std::size_t i = 0; i < n; ++i) out[i] = colours[(texels[i >> 1] >> ((i & 1u) * 4)) & 15u];
+     return true;
+ }
+ 
+@@ -3025,7 +3182,8 @@
+     const std::uint32_t psm = w[14], tw = w[15] & 0xFFu, th = w[15] >> 8;
+     const bool eight = psm == PSMT8 || psm == PSMT8H, four = psm == PSMT4 || psm == PSMT4HL || psm == PSMT4HH;
+     const auto inside = [](std::uint32_t mode, std::uint32_t region, std::uint32_t size) { return mode < 2 || ((region & 0x3FFu) < (1u << size) && (region >> 16) < (1u << size)); };
+-    if ((!eight && !four && psm != PSMCT32) || ((eight || four) && w[16] != PSMCT32) || tw > 10 || th > 10 || (four && tw + th == 0) ||
++    const bool direct = psm == PSMCT32 || psm == PSMCT24 || psm == PSMCT16 || psm == PSMCT16S;
++    if ((!eight && !four && !direct) || tw > 10 || th > 10 || (four && tw + th == 0) ||
+         !inside((w[7] >> 24) & 3u, w[18], tw) || !inside((w[7] >> 26) & 3u, w[19], th)) {
+         ++g_count.format;
+         return;
+@@ -3035,7 +3193,9 @@
+         ++g_count.drawn;
+         return;
+     }
+-    const std::uint64_t key = mix64(ident, palette_id(w));
++    std::uint64_t key = mix64(ident, palette_id(w));
++    if (!direct) key = mix64(key, w[16]);
++    if (direct ? psm != PSMCT32 : w[16] != PSMCT32 && w[16] != PSMCT24) key = mix64(mix64(key, w[20]), w[0] & 32768u);  // TEXA and AEM give the alpha
+     const auto it = g_kept.find(key);
+     if (it == g_kept.end()) {  // many are read once: only what comes back is worth a decode
+         ++g_count.first;
+@@ -3053,14 +3213,22 @@
+         std::uint32_t offset = 0;
+         k.serial = g_serial;
+         k.frame = frame_count();
++        std::uint32_t colours[256];
++        if (!direct && !colours_of(w, eight, colours)) {
++            ++g_count.no_palette;
++            return;
++        }
+         if (!take(size, offset)) {
+             sweep();
+             if (!take(size, offset)) {
+-                ++g_count.full;
+-                return;
++                sweep(kShortIdle);  // `k` is of this frame: it stays
++                if (!take(size, offset)) {
++                    ++g_count.full;
++                    return;
++                }
+             }
+         }
+-        if (!decode(w, tw, th, words)) {
++        if (!decode(w, tw, th, colours, words)) {
+             give(offset, size);
+             return;
+         }
+@@ -3078,7 +3246,10 @@
+ void report() {
+     if (!g_want) return;
+     const auto n = [](std::uint64_t v) { return static_cast<unsigned long long>(v); };
+-    std::fprintf(stderr, "[native-render] uploads %llu, written to the mirror %llu\n", n(waiting::g_asked), n(waiting::g_applied));
++    std::fprintf(stderr, "[native-render] uploads %llu, written to the mirror %llu; pictures read from their upload %llu of %llu\n", n(waiting::g_asked), n(waiting::g_applied), n(g_count.direct),
++                 n(g_count.decoded));
++    std::fprintf(stderr, "[native-render] palette loads %llu: read %llu (%llu from their upload), colours the GS drew %llu\n", n(g_count.loads), n(g_count.read), n(g_count.read_direct),
++                 n(g_count.no_palette));
+     std::fprintf(stderr, "[native-render] set-ups %llu: kept %llu, decoded %llu (%.1f MB), first seen %llu, drawn by the GS %llu, other format %llu, no room %llu; dropped %llu\n", n(g_count.asked),
+                  n(g_count.hits), n(g_count.decoded), static_cast<double>(g_count.words) * 4e-6, n(g_count.first), n(g_count.drawn), n(g_count.format), n(g_count.full), n(g_count.dropped));
+ }
+@@ -3869,7 +4040,7 @@
+     queue_pre(op);
+     const bool upload_changed = g_dec_on ? id_upload(op.rec, source ? mix64(g_cache_uid, 0xCAC4Eull) : n < kCacheMinBytes ? bytes_id(bytes, n) : fresh_id()) : true;  // after queue_pre, as hwcache below
+     if (tex_mirror()) {
+-        if (op.range.lo < op.range.hi) {
++        if (op.range.lo < op.range.hi && !waiting::on()) {  // the keys of the texture replacements
+             const std::uint32_t b0 = static_cast<std::uint32_t>(op.range.lo >> 8) & 0x3FFFu;
+             const std::uint32_t b1 = static_cast<std::uint32_t>((op.range.hi - 1) >> 8) & 0x3FFFu;
+             for (std::uint32_t b = b0; b <= b1; ++b) g_dbp_tex_key[b] = 1ull;
+@@ -6308,7 +6479,7 @@
+     op.range = csm ? region(cbp, cbw, cpsm, static_cast<int>(cou * 16), static_cast<int>(cov), static_cast<int>(cou * 16 + 255), static_cast<int>(cov))
+                    : region(cbp, 1, cpsm, 0, 0, 15, 15);
+     queue_pre(op);
+-    if (tex_mirror() && !g_swizzle.empty() && g_state_vram_1x.size() >= kMemorySize) {
++    if (tex_mirror() && !(waiting::on() && g_dec_on) && !g_swizzle.empty() && g_state_vram_1x.size() >= kMemorySize) {
+         waiting::need(op.range);
+         if (g_dump_clut.size() < kClutSlots) g_dump_clut.assign(kClutSlots, {});
+         g_dump_clut[next] = g_dump_clut[g_clut_slot];
+@@ -6333,7 +6504,10 @@
+             g_dump_clut[next][(start + k) & 511u] = read_pixel_1x(f, x, y);
+         }
+     }
+-    if (g_dec_on) id_clut(op.rec);
++    if (g_dec_on) {
++        const bool drawn = id_clut(op.rec);
++        if (waiting::on()) nativetex::palette(op.rec, op.range, drawn);
++    }
+     if (g_live) hw::pal_clut(g_clut_slot, next, cbp, cpsm, csm, static_cast<std::uint32_t>(tex0 >> 56) & 0x1Fu, psm == PSMT8 || psm == PSMT8H);  // after queue_pre (a pending batch that overwrites the palette was flushed by it)
+     if (hwcache::g_on) hwcache::clut_load(g_clut_slot, next, cbp, cpsm, csm, static_cast<std::uint32_t>(tex0 >> 56) & 0x1Fu, (psm == PSMT8 || psm == PSMT8H) ? 1u : 0u, cbw, cou, cov);
+     g_clut_slot = next;
+@@ -6873,6 +7047,7 @@
+     if (tex_mirror() && clut.size() >= kClutEntries) {
+         if (g_dump_clut.size() < kClutSlots) g_dump_clut.assign(kClutSlots, {});
+         std::memcpy(g_dump_clut[g_clut_slot].data(), clut.data(), kClutEntries * 4);
++        if (waiting::on() && g_dec_on) nativetex::palette_state(clut.data());
+     }
+     // A page counts as drawn by the GS when its samples differ within a texel; one that is the same in all of them was uploaded (or
+     // is flat, which reads the same either way).

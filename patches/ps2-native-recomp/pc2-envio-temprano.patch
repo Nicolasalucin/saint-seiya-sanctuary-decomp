@@ -1,0 +1,20 @@
+--- a/runtime/src/gs/gpu/gpu.cpp
++++ b/runtime/src/gs/gpu/gpu.cpp
+@@ -961,9 +961,16 @@
+ // F-0085: early submits help only where the emulation waits for the GPU, i.e. where a download (readback) sits on the critical path; with none,
+ // in Hyoga, they only made the GPU the bottleneck (-40 %) and let the queue grow without bound. So a cut is allowed only when a download was
+ // requested within the last PS2_SUBMIT_EARLY_WINDOW frames (default 4); PS2_SUBMIT_EARLY_ALWAYS=1 cuts everywhere.
++// That was the painter: a compute pass over every pixel. When the card draws (g_live, known before the first shape) its work is a small part of the
++// frame, and handing it over as it is recorded only starts it sooner: every frame may be cut then (PS2_SUBMIT_EARLY_ALWAYS=0: the old rule).
++// Never inlined: draw() asks, and it has to keep the shape its profile (config/pgo) was taken with.
++[[gnu::noinline, gnu::cold]] bool every_frame() noexcept {
++    const char *const asked = std::getenv("PS2_SUBMIT_EARLY_ALWAYS");
++    return asked ? asked[0] != '0' : g_live;
++}
+ std::uint64_t g_last_download = ~0ull;
+ bool recent_download(std::uint64_t frame) {
+-    static const bool always = std::getenv("PS2_SUBMIT_EARLY_ALWAYS") != nullptr;
++    static const bool always = every_frame();
+     static const std::uint64_t window = [] { const char *e = std::getenv("PS2_SUBMIT_EARLY_WINDOW"); return e ? static_cast<std::uint64_t>(std::atoll(e)) : 4ull; }();
+     return always || (g_last_download != ~0ull && frame >= g_last_download && frame - g_last_download <= window);
+ }

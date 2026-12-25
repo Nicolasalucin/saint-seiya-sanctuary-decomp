@@ -1,0 +1,302 @@
+diff --git a/runtime/src/gs/gpu/gpu.cpp b/runtime/src/gs/gpu/gpu.cpp
+--- a/runtime/src/gs/gpu/gpu.cpp
++++ b/runtime/src/gs/gpu/gpu.cpp
+@@ -1165,29 +1165,39 @@
+     std::uint64_t walks = 0, cells = 0, picture_walks = 0, asked = 0, found = 0, decoded = 0, decoded_words = 0, pictures = 0, picture_words = 0, evicted = 0, refused = 0, in_place = 0;
+ } g_dec_count;
+ 
+-struct Identities {
++struct Planes {
+     std::uint64_t block[16384] = {}, block_seq[16384] = {};  // a block's own number and when it was set
+     std::uint64_t page[512] = {}, page_seq[512] = {};        // a page's number and when it was set: newer than a block's own, it is the block's
+     std::uint64_t touched[512] = {};                         // the last write of any kind into the page
+     std::uint64_t block_write[512] = {};                     // the last write of a block's own number in the page
+     bool page_drawn[512] = {};
++    bool block_drawn[16384] = {};  // the block's own number is of something the GS drew (stamp_copy)
++};
++
++struct Identities : Planes {
+     std::uint64_t seq = 0, fresh = 0;
+     std::vector<std::array<std::uint64_t, 32>> slot;  // palette slots: the number of each group of 16 entries
+ } g_id;
+ 
++// The same for bits 24 to 31 of the words alone, where PSMT8H, PSMT4HL and PSMT4HH textures live: what is drawn or uploaded in 24 bits leaves them as
++// they were, so a texture up there stays the one the game uploaded under a frame drawn every time. Kept with PS2_NATIVE_RENDER=1 only.
++Planes g_high;
++bool g_high_on = false;
++
+ std::uint64_t fresh_id() { return mix64(0xF7E5Bull, ++g_id.fresh) | 1; }
+ 
+-inline std::uint64_t block_id(std::uint32_t b, bool &drawn) {
++inline std::uint64_t block_id(std::uint32_t b, bool &drawn, const Planes &of = g_id) {
+     const std::uint32_t p = b >> 5;
+-    if (g_id.page_seq[p] > g_id.block_seq[b]) {
+-        drawn = drawn || g_id.page_drawn[p];
+-        return mix64(g_id.page[p], b);
++    if (of.page_seq[p] > of.block_seq[b]) {
++        drawn = drawn || of.page_drawn[p];
++        return mix64(of.page[p], b);
+     }
+-    return g_id.block[b];
++    drawn = drawn || of.block_drawn[b];
++    return of.block[b];
+ }
+ 
+ // Every page the bytes lo .. hi - 1 lie in gets a new number.
+-void stamp_pages(const Range &r, bool drawn) {
++void stamp_pages(const Range &r, bool drawn, bool high = true) {
+     if (r.hi <= r.lo) return;
+     const std::uint64_t first = r.lo >> 13, last = (r.hi - 1) >> 13;
+     for (std::uint64_t q = first; q <= last && q - first < 512; ++q) {
+@@ -1195,6 +1205,11 @@
+         g_id.page[p] = fresh_id();
+         g_id.page_seq[p] = g_id.touched[p] = ++g_id.seq;
+         g_id.page_drawn[p] = drawn;
++        if (high && g_high_on) {
++            g_high.page[p] = g_id.page[p];
++            g_high.page_seq[p] = g_high.touched[p] = g_id.seq;
++            g_high.page_drawn[p] = drawn;
++        }
+     }
+ }
+ 
+@@ -1207,6 +1222,20 @@
+         for (std::uint32_t cx = x0 / bw; cx <= x1 / bw; ++cx) fn(word_at(f, cx * bw, cy * bh) >> 6, cx * bw, cy * bh, cx * bw + bw - 1, cy * bh + bh - 1);
+ }
+ 
++// What a copy inside graphics memory writes, block by block: the palettes the game keeps in the same page as a copied shadow stay the ones it uploaded.
++void stamp_copy(std::uint32_t dbp, std::uint32_t dbw, std::uint32_t dpsm, std::uint32_t x, std::uint32_t y, std::uint32_t w, std::uint32_t h, bool high) {
++    std::uint32_t f[5];
++    fmt_words(dpsm, dbp, dbw, f);
++    for_cells(f, x, y, x + w - 1, y + h - 1, [&](std::uint32_t b, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t) {
++        for (Planes *of : {static_cast<Planes *>(&g_id), high ? &g_high : nullptr}) {
++            if (!of) continue;
++            of->block[b] = fresh_id();
++            of->block_seq[b] = of->touched[b >> 5] = of->block_write[b >> 5] = ++g_id.seq;
++            of->block_drawn[b] = true;
++        }
++    });
++}
++
+ void everything_fresh() {
+     stamp_pages(Range{0, kMemorySize}, false);
+     for (auto &s : g_id.slot)
+@@ -1238,8 +1267,17 @@
+         const std::uint64_t next = (full ? mix64(chunk, b) : mix64(mix64(prev, chunk), b)) | 1;
+         if (!full || drawn || prev != next) changed = true;
+         g_id.block[b] = next;
++        g_id.block_drawn[b] = false;
+         g_id.block_seq[b] = ++g_id.seq;
+         g_id.touched[b >> 5] = g_id.block_write[b >> 5] = g_id.seq;
++        if (g_high_on && psm != PSMCT24 && psm != PSMZ24) {
++            const bool whole = psm != PSMT4HL && psm != PSMT4HH && cx0 >= x0 && cx1 <= x1 && cy0 >= full0 && cy1 < full_end;
++            bool under = false;
++            const std::uint64_t old = block_id(b, under, g_high);
++            g_high.block[b] = (whole ? mix64(chunk, b) : mix64(mix64(old, chunk), b)) | 1;
++            g_high.block_seq[b] = g_high.touched[b >> 5] = g_high.block_write[b >> 5] = g_id.seq;
++            g_high.block_drawn[b] = false;
++        }
+     });
+     return changed;
+ }
+@@ -1306,15 +1344,16 @@
+ };
+ std::unordered_map<std::uint64_t, TexMemo> g_tex_memo;
+ 
+-bool texture_id(const std::uint32_t *w, std::uint64_t &ident) {
+-    const std::uint64_t key = mix64(mix64(mix64(w[12], w[13]), w[14]), w[15]);
++bool texture_id(const std::uint32_t *w, std::uint64_t &ident, bool high = false) {
++    const Planes &of = high ? g_high : g_id;
++    const std::uint64_t key = mix64(mix64(mix64(w[12], w[13]), w[14]), high ? w[15] | 0x80000000u : w[15]);
+     auto it = g_tex_memo.find(key);
+     if (it != g_tex_memo.end()) {
+         const TexMemo &m = it->second;
+         bool valid = true;
+         for (std::uint16_t p : m.pages) {
+-            if (g_id.page_drawn[p] && g_id.page_seq[p] > g_id.block_write[p]) return false;  // every block of the page is drawn
+-            valid = valid && g_id.touched[p] <= m.seq;
++            if (of.page_drawn[p] && of.page_seq[p] > of.block_write[p]) return false;  // every block of the page is drawn
++            valid = valid && of.touched[p] <= m.seq;
+         }
+         if (valid) {
+             ident = m.ident;
+@@ -1332,7 +1371,7 @@
+     const std::uint32_t tw = w[15] & 0xFFu, th = w[15] >> 8;
+     const std::uint32_t *f = w + 25;  // the texture's format words (fmt_words)
+     for_cells(f, 0, 0, (1u << tw) - 1, (1u << th) - 1, [&](std::uint32_t b, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t) {
+-        h = mix64(h, block_id(b, drawn));
++        h = mix64(h, block_id(b, drawn, of));
+         const std::uint16_t p = static_cast<std::uint16_t>(b >> 5);
+         if (m.pages.empty() || m.pages.back() != p) m.pages.push_back(p);
+     });
+@@ -3022,6 +3061,7 @@
+ };
+ 
+ bool g_want = false;
++bool g_at_once = false;  // a texture is decoded the first time a shape asks for it, so that none is read from graphics memory (PS2_NATIVE_RENDER_TEX=1; off: only what comes back)
+ std::uint32_t g_pool_words = 0, g_pool_at = 0;
+ std::map<std::uint32_t, std::uint32_t> g_free;  // offset -> words
+ std::unordered_map<std::uint64_t, Kept> g_kept;
+@@ -3040,6 +3080,8 @@
+     const char *on = std::getenv("PS2_NATIVE_RENDER");
+     g_want = on && std::atoi(on) != 0 && hw::enabled() && !g_bench.configured && g_scale == 1 && os::env("PS2_GPU_HW_LIVE") != "0";
+     if (!g_want) return;
++    g_high_on = os::env("PS2_NATIVE_RENDER_HIGH") != "0";
++    g_at_once = os::env("PS2_NATIVE_RENDER_TEX") == "1";
+     WGPULimits limits = WGPU_LIMITS_INIT;
+     wgpuDeviceGetLimits(g_device, &limits);
+     const std::uint64_t other = static_cast<std::uint64_t>(kCachedWords) + kDecodedWords + (g_tex_overrides_enabled ? kDecodedOverrideWords : 0) + texmods::g_pool_words;
+@@ -3192,26 +3234,26 @@
+         return;
+     }
+     std::uint64_t ident;
+-    if (!texture_id(w, ident)) {
++    if (!texture_id(w, ident, g_high_on && (psm == PSMT8H || psm == PSMT4HL || psm == PSMT4HH))) {
+         ++g_count.drawn;
+         return;
+     }
+     std::uint64_t key = mix64(ident, palette_id(w));
+     if (!direct) key = mix64(key, w[16]);
+     if (direct ? psm != PSMCT32 : w[16] != PSMCT32 && w[16] != PSMCT24) key = mix64(mix64(key, w[20]), w[0] & 32768u);  // TEXA and AEM give the alpha
+-    const auto it = g_kept.find(key);
+-    if (it == g_kept.end()) {  // many are read once: only what comes back is worth a decode
++    auto it = g_kept.find(key);
++    if (it == g_kept.end()) {  // many are read once: only what comes back is worth a decode, unless graphics memory is not to be read
+         ++g_count.first;
+         if (g_kept.size() >= 32768) sweep();
+         Kept k;
+         k.serial = g_serial;
+         k.frame = frame_count();
+-        g_kept.emplace(key, k);
+-        return;
++        it = g_kept.emplace(key, k).first;
++        if (!g_at_once) return;
+     }
+     Kept &k = it->second;
+     // A large picture whose pixels or colours change every frame is read a few times and never again: decoding it costs more than it saves.
+-    if (!k.size && tw + th > kSmallBits && k.frame == frame_count()) {
++    if (!g_at_once && !k.size && tw + th > kSmallBits && k.frame == frame_count()) {
+         ++g_count.same_frame;
+         return;
+     }
+@@ -3752,6 +3794,16 @@
+ // The tile helper may build the lists (tiles.hpp); see flush_batch. Not with light-particles: the helper would read records before they are thinned.
+ bool tiles_to_helper() { return tiles::threaded() && !light_on() && !g_live && !g_bench.capturing && !g_profile_out && !g_bdump.on && !hw::enabled(); }
+ 
++// Whether the pixels of the batch change bits 24 to 31 of the words of its frame (stamp_pages).
++bool writes_high(const Batch &b) {
++    if (!g_high_on) return true;
++    if (b.fpsm == PSMCT24 || b.fpsm == PSMZ24) return false;
++    if (b.fpsm != PSMCT32) return true;
++    for (std::size_t at = 4; at < b.setups.size(); at += kSetupWords)
++        if (b.setups[at] >> 24 != 0xFFu) return true;
++    return b.setups.empty();
++}
++
+ void flush_batch() {
+     Batch &b = g_batch;
+     if (b.prims.empty()) {
+@@ -3778,8 +3830,8 @@
+                 const Range colour = pages(b.fbp, b.fbw, b.fpsm, b.minx, b.miny, b.maxx, b.maxy), depth = pages(b.zbp, b.fbw, b.zpsm, b.minx, b.miny, b.maxx, b.maxy);
+                 mark_rendered(colour);
+                 if (b.zwrite) mark_rendered(depth);
+-                if (g_dec_on) stamp_pages(colour, true);
+-                if (g_dec_on && b.zwrite) stamp_pages(depth, true);
++                if (g_dec_on) stamp_pages(colour, true, writes_high(b));
++                if (g_dec_on && b.zwrite) stamp_pages(depth, true, b.zpsm != PSMZ24);
+             }
+             reset_batch();
+             return;
+@@ -3840,8 +3892,8 @@
+     mark_rendered(pages(b.fbp, b.fbw, b.fpsm, b.minx, b.miny, b.maxx, b.maxy));
+     if (b.zwrite) mark_rendered(pages(b.zbp, b.fbw, b.zpsm, b.minx, b.miny, b.maxx, b.maxy));
+     if (g_dec_on) {  // the decode cache: this batch's decodes saw memory as it was, its draws are writers
+-        stamp_pages(pages(b.fbp, b.fbw, b.fpsm, b.minx, b.miny, b.maxx, b.maxy), true);
+-        if (b.zwrite) stamp_pages(pages(b.zbp, b.fbw, b.zpsm, b.minx, b.miny, b.maxx, b.maxy), true);
++        stamp_pages(pages(b.fbp, b.fbw, b.fpsm, b.minx, b.miny, b.maxx, b.maxy), true, writes_high(b));
++        if (b.zwrite) stamp_pages(pages(b.zbp, b.fbw, b.zpsm, b.minx, b.miny, b.maxx, b.maxy), true, b.zpsm != PSMZ24);
+     }
+     if (hwcache::g_on) {  // the texture cache (hwcache.hpp): this batch reads its textures as they are now, then its draws are writers
+         if (hwcache::counting()) hwcache::batch_textures(b.setups.data(), static_cast<std::uint32_t>(b.setups.size() / kSetupWords), kSetupWords);
+@@ -6476,11 +6528,14 @@
+     mark_rendered(pages(static_cast<std::uint32_t>(buf >> 32) & 0x3FFFu, static_cast<std::uint32_t>(buf >> 48) & 0x3Fu, static_cast<std::uint32_t>(buf >> 56) & 0x3Fu,
+                         static_cast<int>(pos >> 32) & 0x7FF, static_cast<int>(pos >> 48) & 0x7FF, (static_cast<int>(pos >> 32) & 0x7FF) + static_cast<int>(w) - 1,
+                         (static_cast<int>(pos >> 48) & 0x7FF) + static_cast<int>(h) - 1));
+-    if (g_dec_on)
++    if (g_dec_on && g_high_on && dx + w <= 2048 && dy + h <= 2048)
++        stamp_copy(static_cast<std::uint32_t>(buf >> 32) & 0x3FFFu, static_cast<std::uint32_t>(buf >> 48) & 0x3Fu, static_cast<std::uint32_t>(buf >> 56) & 0x3Fu, static_cast<std::uint32_t>(dx),
++                   static_cast<std::uint32_t>(dy), w, h, (static_cast<std::uint32_t>(buf >> 56) & 0x3Fu) != PSMCT24 && (static_cast<std::uint32_t>(buf >> 56) & 0x3Fu) != PSMZ24);
++    else if (g_dec_on)
+         stamp_pages(pages(static_cast<std::uint32_t>(buf >> 32) & 0x3FFFu, static_cast<std::uint32_t>(buf >> 48) & 0x3Fu, static_cast<std::uint32_t>(buf >> 56) & 0x3Fu,
+                           static_cast<int>(pos >> 32) & 0x7FF, static_cast<int>(pos >> 48) & 0x7FF, (static_cast<int>(pos >> 32) & 0x7FF) + static_cast<int>(w) - 1,
+                           (static_cast<int>(pos >> 48) & 0x7FF) + static_cast<int>(h) - 1),
+-                    true);
++                    true, (static_cast<std::uint32_t>(buf >> 56) & 0x3Fu) != PSMCT24 && (static_cast<std::uint32_t>(buf >> 56) & 0x3Fu) != PSMZ24);
+     if (on_card || depth_out) return;
+     const std::uint32_t read = push_params({static_cast<std::uint32_t>(buf) & 0x3FFFu, static_cast<std::uint32_t>(buf >> 16) & 0x3Fu, static_cast<std::uint32_t>(buf >> 24) & 0x3Fu,
+                                             static_cast<std::uint32_t>(pos) & 0x7FFu, static_cast<std::uint32_t>(pos >> 16) & 0x7FFu, w, h});
+@@ -6831,6 +6886,8 @@
+     bool rendered[512] = {};
+     std::uint64_t block[16384], block_seq[16384], page[512], page_seq[512], touched[512], block_write[512];
+     bool page_drawn[512];
++    bool block_drawn[16384];
++    Planes high;
+     std::array<std::uint64_t, 32> palette;
+     std::vector<std::uint8_t> mirror;  // g_state_vram_1x and the current palette of g_dump_clut, with g_tex_mods
+     std::array<std::uint32_t, kClutEntries> mirror_palette;
+@@ -6886,6 +6943,8 @@
+     std::memcpy(s.touched, g_id.touched, sizeof s.touched);
+     std::memcpy(s.block_write, g_id.block_write, sizeof s.block_write);
+     std::memcpy(s.page_drawn, g_id.page_drawn, sizeof s.page_drawn);
++    std::memcpy(s.block_drawn, g_id.block_drawn, sizeof s.block_drawn);
++    if (g_high_on) s.high = g_high;
+     if (!g_id.slot.empty()) s.palette = g_id.slot[g_clut_slot % kClutSlots];
+     waiting::all();
+     if (g_tex_mods || nativetex::g_want) s.mirror = g_state_vram_1x, s.mirror_palette = g_dump_clut[g_clut_slot % kClutSlots];
+@@ -6905,6 +6964,8 @@
+     std::memcpy(g_id.touched, s.touched, sizeof s.touched);
+     std::memcpy(g_id.block_write, s.block_write, sizeof s.block_write);
+     std::memcpy(g_id.page_drawn, s.page_drawn, sizeof s.page_drawn);
++    std::memcpy(g_id.block_drawn, s.block_drawn, sizeof s.block_drawn);
++    if (g_high_on) g_high = s.high;
+     if (!g_id.slot.empty()) g_id.slot[g_clut_slot % kClutSlots] = s.palette;
+     waiting::clear();
+     if (g_tex_mods || nativetex::g_want) g_state_vram_1x = s.mirror, g_dump_clut[g_clut_slot % kClutSlots] = s.mirror_palette;
+diff --git a/runtime/src/gs/gpu/hwdraw.cpp b/runtime/src/gs/gpu/hwdraw.cpp
+--- a/runtime/src/gs/gpu/hwdraw.cpp
++++ b/runtime/src/gs/gpu/hwdraw.cpp
+@@ -584,6 +584,7 @@
+ inline bool own_alpha(const Look &l) { return g_dsta_write && ((l.dst_a && (l.alpha_two || (l.mask & 8u))) || l.over); }
+ inline bool reads_copy(const Look &l) { return l.dst_a || l.over; }  // the shader reads the picture itself, from its shadow copy
+ // The shapes whose alpha goes over 0x80 (the chip's factor goes over 1.0, the card's stops there) are drawn by the card with the blend in the shader; PS2_NATIVE_RENDER_OVER=0: by the painter.
++std::uint64_t g_mem_tex = 0, g_mem_edge = 0;  // live path: set-ups of textures the card reads from graphics memory; batches that read a picture and, past its edge, graphics memory
+ std::uint64_t g_sun_copies = 0, g_sun_in = 0, g_sun_out = 0, g_sun_read = 0;
+ // PS2_NATIVE_RENDER: a small local copy out of a depth picture goes from the picture to memory in one step (PS2_NATIVE_RENDER_SUN=0: written back, read, written)
+ bool sun_on() {
+@@ -3901,6 +3902,7 @@
+         });
+     }
+     if (S) {
++        if (out_pages.any()) ++g_mem_edge;
+         write_back(out_pages, LV.st.by_read, S);  // texels past the picture's edge come from memory
+         if (!need.empty()) make_current(*S, need);  // the texels read inside the picture: loaded where never loaded or stale
+     }
+@@ -3957,6 +3959,10 @@
+         std::uint32_t *w = LV.setups.data() + static_cast<std::size_t>(base + i) * kHwSetup;
+         std::memcpy(w, b.setups + static_cast<std::size_t>(i) * kSetupWords, kSetupWords * 4);
+         if (!LV.ctx.pictures || fed[i]) w[24] = 0xFFFFFFFFu;
++        if ((w[0] & 2u) && !fed[i] && w[24] == 0xFFFFFFFFu) {
++            ++g_mem_tex;
++            if (g_log) std::fprintf(stderr, "[hw-live] frame %llu: texture %u/%u/%02X %ux%u read from memory\n", static_cast<unsigned long long>(b.frame), w[12], w[13], w[14], 1u << (w[15] & 0xFFu), 1u << (w[15] >> 8));
++        }
+         w[40] = looks[i].alpha_out ? 1u : 0u;
+         w[41] = fed[i] ? 3u : 0u;  // the shader reads this setup's texels from the picture bound as src_tex, and those past its edge from memory
+     }
+@@ -5208,6 +5214,7 @@
+                  static_cast<unsigned long long>(s.fed_other), static_cast<unsigned long long>(s.fed_self), static_cast<unsigned long long>(s.copy_px), static_cast<unsigned long long>(s.fed_refused),
+                  static_cast<unsigned long long>(s.top_byte_kept));
+     if (g_copy_card) std::fprintf(stderr, "[hw-live] local copies made by the card from one picture to another: %llu (%llu px), %llu into a new picture\n", static_cast<unsigned long long>(g_card_copies), static_cast<unsigned long long>(g_card_copy_px), static_cast<unsigned long long>(g_card_copy_new));
++    std::fprintf(stderr, "[hw-live] textures read from graphics memory: %llu set-ups; %llu batches read past the edge of a picture\n", static_cast<unsigned long long>(g_mem_tex), static_cast<unsigned long long>(g_mem_edge));
+     if (sun_on()) std::fprintf(stderr, "[hw-live] small copies of a depth picture made by the card into a buffer of their own: %llu; %llu times pages came in, %llu went back to memory, %llu reads of the EE taken from it\n", static_cast<unsigned long long>(g_sun_copies), static_cast<unsigned long long>(g_sun_in), static_cast<unsigned long long>(g_sun_out), static_cast<unsigned long long>(g_sun_read));
+     if (g_copy_part) std::fprintf(stderr, "[hw-live] palette loads next to a picture on the card that read none of its bytes: %llu\n", static_cast<unsigned long long>(g_clut_exact));
+     if (g_copy_part) std::fprintf(stderr, "[hw-live] local copies out of a picture on the card: %llu rectangles written back (%llu px), %llu copies took the whole picture\n", static_cast<unsigned long long>(g_copy_parts), static_cast<unsigned long long>(g_copy_part_px), static_cast<unsigned long long>(g_copy_whole));

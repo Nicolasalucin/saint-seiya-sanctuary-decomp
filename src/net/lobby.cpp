@@ -9,7 +9,7 @@ namespace net {
 namespace {
 
 constexpr std::uint32_t kMagic = 0x424C5353;  // "SSLB": nunca se confunde con Session ("SSON") ni con STUN
-constexpr std::uint8_t kVersion = 2, kAuto = 0xFF;  // 2: room y go llevan tambien team y revives
+constexpr std::uint8_t kVersion = 3, kAuto = 0xFF;  // 2: room y go llevan tambien team y revives
 
 // seek: busqueda por difusion. offer: la sala la contesta. join: quien se une, cada kEvery. room: el anfitrion, cada kEvery.
 // punch: para abrir el NAT del anfitrion hacia el otro, no se contesta. go: empieza la pelea. leave: se fue.
@@ -51,12 +51,13 @@ const char *describe_lobby(End why) {
     case End::other_state: return "OTHER GAME DATA";
     case End::full: return "ROOM IS FULL";
     case End::desync: return "OUT OF SYNC";
+    case End::other_characters: return "OTHER CHARACTERS";
     }
     return "";
 }
 
-Lobby::Lobby(Link &link, std::uint64_t build, std::uint64_t state, std::optional<Address> host, double now)
-    : link_(link), build_(build), state_(state), hosting_(!host), stage_(Stage::waiting), started_(now), heard_(now) {
+Lobby::Lobby(Link &link, std::uint64_t build, std::uint64_t state, std::optional<Address> host, double now, std::uint64_t characters)
+    : link_(link), build_(build), state_(state), characters_(characters), hosting_(!host), stage_(Stage::waiting), started_(now), heard_(now) {
     if (host) peer_ = *host, nonce_ = random_id();
     else room_id_ = random_id();
 }
@@ -109,7 +110,7 @@ void Lobby::send_join(double now) {
     if (sent_ >= 0 && now - sent_ < kEvery) return;
     sent_ = now;
     Writer w(k_join);
-    w.u32(nonce_), w.u64(build_), w.u64(state_), w.u8(ready_ ? 1 : 0);
+    w.u32(nonce_), w.u64(build_), w.u64(state_), w.u64(characters_), w.u8(ready_ ? 1 : 0);
     w.u32(stamp(now)), w.u32(their_time_ ? their_time_ + static_cast<std::uint32_t>((now - their_time_at_) * 1e6) : 0);
     link_.send(peer_, w.out);
 }
@@ -213,7 +214,7 @@ void Lobby::receive(const Address &from, const std::vector<std::uint8_t> &data, 
         }
         if (kind == k_join) {
             const std::uint32_t nonce = r.u32();
-            const std::uint64_t build = r.u64(), state = r.u64();
+            const std::uint64_t build = r.u64(), state = r.u64(), characters = r.u64();
             const std::uint8_t ready = r.u8();
             const std::uint32_t time = r.u32(), echo = r.u32();
             if (!r.complete() || !nonce || ready > 1) return;
@@ -224,6 +225,7 @@ void Lobby::receive(const Address &from, const std::vector<std::uint8_t> &data, 
                 return;
             }
             if (build != build_) return send_bye(from, nonce, End::other_build);
+            if (characters != characters_) return send_bye(from, nonce, End::other_characters);
             if (state != state_) return send_bye(from, nonce, End::other_state);
             peer_ = from, nonce_ = nonce;
             stage_ = Stage::joined;
@@ -265,7 +267,7 @@ void Lobby::receive(const Address &from, const std::vector<std::uint8_t> &data, 
     if (kind == k_leave) {
         const std::uint32_t nonce = r.u32();
         const std::uint8_t why = r.u8();
-        if (!r.complete() || why == 0 || why > static_cast<std::uint8_t>(End::desync)) return;
+        if (!r.complete() || why == 0 || why > static_cast<std::uint8_t>(End::other_characters)) return;
         if (nonce == nonce_ || (nonce == 0 && stage_ == Stage::waiting)) stage_ = Stage::ended, end_ = static_cast<End>(why);
     }
 }

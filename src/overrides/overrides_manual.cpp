@@ -112,7 +112,7 @@ bool run_manual(Cpu &c, std::uint32_t pc, std::uint32_t depth) {
     case 0x003185A0u: return vec4_from_object_8_or_ones(c, depth);
     case 0x00325430u: return packet_append_block_ref(c, depth);
     case 0x0031F1B0u: return interrupts_unlock_global(c, depth);
-    case 0x0031F240u: return object_clear_flag_4_and_enable_interrupts(c, depth);
+    case 0x0031F240u: return object_clear_flag_4_and_enable_interrupts_0031F240(c, depth);
     case 0x00316640u: return packet_append_block_16(c, depth);
     case 0x003179A0u: return object_spread_vec4s_then_build_304(c, depth);
     case 0x003166C0u: return packet_build_304(c, depth);
@@ -121,13 +121,13 @@ bool run_manual(Cpu &c, std::uint32_t pc, std::uint32_t depth) {
     case 0x0019D5E0u: return vec4_from_vec3_w0_0019D5E0(c, depth);
     case 0x0019D610u: return vec4_from_vec3_w1_0019D610(c, depth);
     case 0x00159920u: return mat4_copy_plain_00159920(c, depth);
-    case 0x00324790u: return object_store_timer0_elapsed(c, depth);
+    case 0x00324790u: return object_store_timer0_elapsed_00324790(c, depth);
     case 0x0028A2F0u: return object_copy_vec4_from_80_48_to_112(c, depth);
-    case 0x001D8530u: return object_set_vec4_432(c, depth);
+    case 0x001D8530u: return object_set_vec4_432_001D8530(c, depth);
     case 0x001AA680u: return object_set_vec4_208(c, depth);
     case 0x001474E0u: return vec4_assign_001474E0(c, depth);
-    case 0x0014DA30u: return set_child_vec4_224(c, depth);
-    case 0x00160E00u: return set_vec4_48_return_object(c, depth);
+    case 0x0014DA30u: return set_child_vec4_224_0014DA30(c, depth);
+    case 0x00160E00u: return set_vec4_48_return_object_00160E00(c, depth);
     case 0x0014ECA0u: return vec4_get_at<512, 8>(c, depth);
     case 0x001AB3A0u: return set_vec4_at<224, 3>(c, depth);
     case 0x001A0110u: return set_vec4_at<1360, 3>(c, depth);

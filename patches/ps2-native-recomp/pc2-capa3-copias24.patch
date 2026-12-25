@@ -1,0 +1,132 @@
+diff --git a/runtime/src/gs/gpu/hwdraw.cpp b/runtime/src/gs/gpu/hwdraw.cpp
+--- a/runtime/src/gs/gpu/hwdraw.cpp
++++ b/runtime/src/gs/gpu/hwdraw.cpp
+@@ -579,7 +579,7 @@
+ bool g_copy_part = false;  // PS2_NATIVE_RENDER: a local copy out of a picture the card holds writes back only the rectangle it reads (PS2_NATIVE_RENDER_COPY=0: the whole picture, as without the flag)
+ std::uint64_t g_copy_parts = 0, g_copy_whole = 0, g_copy_part_px = 0, g_clut_exact = 0;
+ bool g_copy_card = false;  // PS2_NATIVE_RENDER: a local copy between two pictures on the card is made by the card (PS2_NATIVE_RENDER_CARDCOPY=0: through memory)
+-std::uint64_t g_card_copies = 0, g_card_copy_px = 0, g_card_copy_new = 0;
++std::uint64_t g_card_copies = 0, g_card_copy_px = 0, g_card_copy_new = 0, g_card_copy_rgb = 0;
+ std::uint64_t g_live_frame = 0;  // the frame of the last batch on the live path
+ inline bool own_alpha(const Look &l) { return g_dsta_write && ((l.dst_a && (l.alpha_two || (l.mask & 8u))) || l.over); }
+ inline bool reads_copy(const Look &l) { return l.dst_a || l.over; }  // the shader reads the picture itself, from its shadow copy
+@@ -3030,6 +3030,7 @@
+     WGPUTexture dummy_tex = nullptr;
+     WGPUTextureView dummy_view = nullptr;
+     WGPURenderPipeline load_z = nullptr;
++    WGPURenderPipeline blit_rgb = nullptr;  // a 24-bit local copy between two pictures: writes the colour and leaves the alpha
+     std::uint64_t bytes = 0, cap_bytes = 768ull << 20;
+     std::map<std::uint64_t, std::pair<int, std::uint64_t>> heights;  // (fbp, fbw, fpsm) -> the tallest picture seen and when ("height memory")
+     Stats st;
+@@ -4378,7 +4379,11 @@
+ 
+ bool live_copy_card(std::uint32_t sbp, std::uint32_t sbw, std::uint32_t spsm, int sx, int sy, std::uint32_t dbp, std::uint32_t dbw, std::uint32_t dpsm, int dx, int dy, int w, int h) {
+     using namespace live;
+-    if (!LV.on || !g_copy_card || w <= 0 || h <= 0 || spsm != dpsm || spsm != 0) return false;  // 32-bit colour only: the card holds it as it is
++    if (!LV.on || !g_copy_card || w <= 0 || h <= 0 || spsm != dpsm || spsm > 1) return false;  // 32-bit colour: the card holds it as it is
++    // 24-bit colour (the game copies one of its two frame buffers into the other): the same pixels of the same 32-bit pictures, and the destination keeps its alpha
++    const bool rgb = spsm == 1;
++    if (rgb && (!LV.blit_rgb || sx != dx || sy != dy)) return false;
++    if (rgb) spsm = dpsm = 0;
+     Pg ps, pd;
+     pages_of(sbp, sbw, spsm, sx, sy, sx + w - 1, sy + h - 1, ps);
+     pages_of(dbp, dbw, dpsm, dx, dy, dx + w - 1, dy + h - 1, pd);
+@@ -4388,7 +4393,8 @@
+         if (t->g && t->fbp == sbp && t->fbw == sbw && t->fpsm == spsm) src = t.get();
+         if (t->g && t->fbp == dbp && t->fbw == dbw && t->fpsm == dpsm) dst = t.get();
+     }
+-    if (!src || src == dst || src->drawn.empty() || !(src->dpages & ps).any() || src->fmt[30] != sbp * 256u) return false;
++    if (!src || src == dst || src->fmt[30] != sbp * 256u || (rgb && !dst)) return false;
++    if (!rgb && (src->drawn.empty() || !(src->dpages & ps).any())) return false;  // (24 bits: a picture that memory already holds is as good a source)
+     if (!dst) {  // a whole picture of whole pages into memory no picture holds (the shadows): the card keeps it as a new picture
+         if (dx || dy || w != static_cast<int>(dbw * 64) || h % 32 || h > 2048 || find_target(dbp, dbw, dpsm)) return false;
+         std::uint32_t f[kSetupWords];
+@@ -4418,6 +4424,8 @@
+     o.src = src->g.get();
+     o.rect[0] = static_cast<std::uint32_t>(sx), o.rect[1] = static_cast<std::uint32_t>(sy), o.rect[2] = static_cast<std::uint32_t>(w), o.rect[3] = static_cast<std::uint32_t>(h);
+     o.x = static_cast<std::uint32_t>(dx), o.y = static_cast<std::uint32_t>(dy);
++    o.param = rgb;
++    g_card_copy_rgb += rgb;
+     dst->drawn = unite(dst->drawn, rd);
+     dst->dpages |= pd;
+     dst->seq = ++LV.seq;
+@@ -4991,6 +4999,33 @@
+         }
+         case LOp::Blit: {  // a local copy from one picture on the card to another
+             close();
++            if (op.param) {  // 24 bits: a full-screen triangle cut to the rectangle, colour channels only
++                WGPUBindGroupEntry e = WGPU_BIND_GROUP_ENTRY_INIT;
++                e.binding = 0;
++                e.textureView = op.src->color_view;
++                WGPUBindGroupDescriptor gd = WGPU_BIND_GROUP_DESCRIPTOR_INIT;
++                gd.layout = wgpuRenderPipelineGetBindGroupLayout(LV.blit_rgb, 0);
++                gd.entryCount = 1;
++                gd.entries = &e;
++                WGPUBindGroup grp = memlog::new_group(c.device, &gd);
++                wgpuBindGroupLayoutRelease(gd.layout);
++                g_temp_groups.push_back(grp);
++                WGPURenderPassColorAttachment color = WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT;
++                color.view = op.g->color_view;
++                color.loadOp = WGPULoadOp_Load;
++                color.storeOp = WGPUStoreOp_Store;
++                WGPURenderPassDescriptor rd = WGPU_RENDER_PASS_DESCRIPTOR_INIT;
++                rd.colorAttachmentCount = 1;
++                rd.colorAttachments = &color;
++                WGPURenderPassEncoder rp = memlog::begin_render(enc, &rd);
++                wgpuRenderPassEncoderSetPipeline(rp, LV.blit_rgb);
++                wgpuRenderPassEncoderSetBindGroup(rp, 0, grp, 0, nullptr);
++                wgpuRenderPassEncoderSetScissorRect(rp, op.x, op.y, op.rect[2], op.rect[3]);
++                wgpuRenderPassEncoderDraw(rp, 3, 1, 0, 0);
++                wgpuRenderPassEncoderEnd(rp);
++                wgpuRenderPassEncoderRelease(rp);
++                break;
++            }
+             WGPUTexelCopyTextureInfo from = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT, to = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
+             from.texture = op.src->color;
+             from.origin = {op.rect[0], op.rect[1], 0};
+@@ -5213,7 +5248,7 @@
+     std::fprintf(stderr, "[hw-live] textures that are pictures on the card (PS2_GPU_HW_FEEDBACK=%d): %llu batches sampled another picture, %llu a copy of their own (%llu px copied), %llu refused (written back); %llu 24-bit pictures left on the card for textures of the top byte\n", g_feedback,
+                  static_cast<unsigned long long>(s.fed_other), static_cast<unsigned long long>(s.fed_self), static_cast<unsigned long long>(s.copy_px), static_cast<unsigned long long>(s.fed_refused),
+                  static_cast<unsigned long long>(s.top_byte_kept));
+-    if (g_copy_card) std::fprintf(stderr, "[hw-live] local copies made by the card from one picture to another: %llu (%llu px), %llu into a new picture\n", static_cast<unsigned long long>(g_card_copies), static_cast<unsigned long long>(g_card_copy_px), static_cast<unsigned long long>(g_card_copy_new));
++    if (g_copy_card) std::fprintf(stderr, "[hw-live] local copies made by the card from one picture to another: %llu (%llu px), %llu into a new picture, %llu of 24 bits\n", static_cast<unsigned long long>(g_card_copies), static_cast<unsigned long long>(g_card_copy_px), static_cast<unsigned long long>(g_card_copy_new), static_cast<unsigned long long>(g_card_copy_rgb));
+     std::fprintf(stderr, "[hw-live] textures read from graphics memory: %llu set-ups; %llu batches read past the edge of a picture\n", static_cast<unsigned long long>(g_mem_tex), static_cast<unsigned long long>(g_mem_edge));
+     if (sun_on()) std::fprintf(stderr, "[hw-live] small copies of a depth picture made by the card into a buffer of their own: %llu; %llu times pages came in, %llu went back to memory, %llu reads of the EE taken from it\n", static_cast<unsigned long long>(g_sun_copies), static_cast<unsigned long long>(g_sun_in), static_cast<unsigned long long>(g_sun_out), static_cast<unsigned long long>(g_sun_read));
+     if (g_copy_part) std::fprintf(stderr, "[hw-live] palette loads next to a picture on the card that read none of its bytes: %llu\n", static_cast<unsigned long long>(g_clut_exact));
+@@ -5364,6 +5399,36 @@
+         std::fprintf(stderr, "[hw-live] the card path could not be set up: the painter draws everything\n");
+         return false;
+     }
++    if (g_copy_card) {  // the 24-bit copy from picture to picture
++        static const char *text =
++            "@group(0) @binding(0) var t: texture_2d<f32>;\n"
++            "@vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {\n"
++            "    return vec4<f32>(vec2<f32>(f32((i << 1u) & 2u), f32(i & 2u)) * 2.0 - vec2<f32>(1.0, 1.0), 0.0, 1.0);\n}\n"
++            "@fragment fn fs(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> { return textureLoad(t, vec2<i32>(p.xy), 0); }\n";
++        WGPUShaderSourceWGSL src = WGPU_SHADER_SOURCE_WGSL_INIT;
++        src.code = sv(text);
++        WGPUShaderModuleDescriptor md = WGPU_SHADER_MODULE_DESCRIPTOR_INIT;
++        md.nextInChain = &src.chain;
++        WGPUShaderModule mod = wgpuDeviceCreateShaderModule(ctx.device, &md);
++        WGPUColorTargetState ct = WGPU_COLOR_TARGET_STATE_INIT;
++        ct.format = WGPUTextureFormat_RGBA8Unorm;
++        ct.writeMask = WGPUColorWriteMask_Red | WGPUColorWriteMask_Green | WGPUColorWriteMask_Blue;
++        WGPUFragmentState fs = WGPU_FRAGMENT_STATE_INIT;
++        fs.module = mod;
++        fs.entryPoint = sv("fs");
++        fs.targetCount = 1;
++        fs.targets = &ct;
++        WGPURenderPipelineDescriptor d = WGPU_RENDER_PIPELINE_DESCRIPTOR_INIT;
++        d.vertex.module = mod;
++        d.vertex.entryPoint = sv("vs");
++        d.primitive.topology = WGPUPrimitiveTopology_TriangleList;
++        d.primitive.cullMode = WGPUCullMode_None;
++        d.multisample.count = 1;
++        d.multisample.mask = 0xFFFFFFFFu;
++        d.fragment = &fs;
++        LV.blit_rgb = memlog::new_rpipe(ctx.device, &d);
++        wgpuShaderModuleRelease(mod);
++    }
+     // the depth load: a full-screen triangle writes the depth the memory holds
+     {
+         WGPUDepthStencilState ds = WGPU_DEPTH_STENCIL_STATE_INIT;

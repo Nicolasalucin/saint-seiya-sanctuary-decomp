@@ -1,0 +1,111 @@
+diff --git a/runtime/include/ps2/custom_audio.hpp b/runtime/include/ps2/custom_audio.hpp
+--- a/runtime/include/ps2/custom_audio.hpp
++++ b/runtime/include/ps2/custom_audio.hpp
+@@ -33,6 +33,15 @@
+ 
+ bool parse_wav(const std::vector<std::uint8_t> &file, Pcm &out, std::string &why);
+ bool decode_ogg(const std::vector<std::uint8_t> &file, Pcm &out, std::string &why);  // custom_audio_vorbis.cpp
++// One kind of file that can replace a sound. `magic` is the start of the file (what decides, not the extension); `extension` is lower
++// case with its dot. WAVE and Ogg are there from the start; another kind (.flac) is one add_decoder call before the image is opened.
++struct Decoder {
++    const char *extension, *magic;
++    bool (*decode)(const std::vector<std::uint8_t> &file, Pcm &out, std::string &why);
++};
++bool add_decoder(const Decoder &decoder);  // false: that extension or that magic is already there
++const Decoder *decoder_for(const std::vector<std::uint8_t> &file);  // nullptr: no kind starts like this
++
+ Pcm convert(const Pcm &in, int channels, int rate);
+ bool parse_adx_shape(const std::uint8_t *head, std::size_t size, Shape &out);
+ std::vector<std::uint8_t> encode_adx(const Pcm &pcm, bool loop);
+diff --git a/runtime/src/custom_audio.cpp b/runtime/src/custom_audio.cpp
+--- a/runtime/src/custom_audio.cpp
++++ b/runtime/src/custom_audio.cpp
+@@ -185,6 +185,26 @@
+     return id;
+ }
+ 
++namespace {
++std::vector<Decoder> &decoders() {
++    static std::vector<Decoder> kinds = {{".wav", "RIFF", parse_wav}, {".ogg", "OggS", decode_ogg}};
++    return kinds;
++}
++}
++
++bool add_decoder(const Decoder &decoder) {
++    for (const Decoder &d : decoders())
++        if (!std::strcmp(d.extension, decoder.extension) || !std::strcmp(d.magic, decoder.magic)) return false;
++    decoders().push_back(decoder);
++    return true;
++}
++
++const Decoder *decoder_for(const std::vector<std::uint8_t> &file) {
++    for (const Decoder &d : decoders())
++        if (file.size() >= std::strlen(d.magic) && !std::memcmp(file.data(), d.magic, std::strlen(d.magic))) return &d;
++    return nullptr;
++}
++
+ bool parse_wav(const std::vector<std::uint8_t> &f, Pcm &out, std::string &why) {
+     if (f.size() < 12 || std::memcmp(f.data(), "RIFF", 4) != 0 || std::memcmp(f.data() + 8, "WAVE", 4) != 0) {
+         why = "not a RIFF/WAVE file";
+@@ -393,7 +413,13 @@
+     std::map<int, fs::path> chosen;
+     if (!folder.empty()) {
+         std::error_code error;
+-        auto rank = [](const std::string &e) { return e == ".adx" ? 0 : e == ".wav" ? 1 : e == ".ogg" ? 2 : 3; };
++        const std::size_t no_kind = decoders().size() + 1;
++        auto rank = [no_kind](const std::string &e) -> std::size_t {
++            if (e == ".adx") return 0;
++            for (std::size_t i = 0; i + 1 < no_kind; ++i)
++                if (e == decoders()[i].extension) return i + 1;
++            return no_kind;
++        };
+         auto lower = [](std::string s) {
+             for (char &c : s) c = static_cast<char>(c >= 'A' && c <= 'Z' ? c + 32 : c);
+             return s;
+@@ -402,7 +428,7 @@
+             const std::string extension = lower(os::utf8(it->path().extension()));
+             const int id = entry_id(os::utf8(it->path().stem()));
+             std::error_code unreadable;  // one bad entry must not end the walk
+-            if (rank(extension) == 3 || !it->is_regular_file(unreadable)) continue;
++            if (rank(extension) == no_kind || !it->is_regular_file(unreadable)) continue;
+             if (id < 0 || static_cast<std::uint32_t>(id) >= count) {
+                 std::fprintf(stderr, "[audio-files] %s: the name must be an entry id from 0 to %u; not used\n", os::utf8(it->path().filename()).c_str(), count - 1);
+                 continue;
+@@ -449,10 +475,9 @@
+                 else why = "this ADX has other channels than the original, or a kind that is not supported";
+             } else if (!file.empty()) {
+                 Pcm pcm;
+-                const bool wave = file.size() >= 4 && std::memcmp(file.data(), "RIFF", 4) == 0;
+-                const bool vorbis = file.size() >= 4 && std::memcmp(file.data(), "OggS", 4) == 0;
+-                if (!wave && !vorbis) why = "neither a WAVE, an Ogg nor an ADX file";
+-                else if (wave ? parse_wav(file, pcm, why) : decode_ogg(file, pcm, why)) {
++                const Decoder *decoder = decoder_for(file);
++                if (!decoder) why = "not a kind of sound file this build can read (ADX, WAVE, Ogg)";
++                else if (decoder->decode(file, pcm, why)) {
+                     const Pcm fit = convert(pcm, shape.channels, shape.rate);
+                     if (!fit.samples.empty()) stream = encode_adx(fit, shape.loop);
+                     else why = "no samples";
+diff --git a/tests/audio_files.cpp b/tests/audio_files.cpp
+--- a/tests/audio_files.cpp
++++ b/tests/audio_files.cpp
+@@ -288,6 +288,20 @@
+                     ogg.channels ? ogg.samples.size() / double(ogg.channels) / ogg.rate : 0.0, ogg.samples.empty() ? 0.0 : std::sqrt(energy / ogg.samples.size()), why.c_str());
+         CHECK(!custom_audio::decode_ogg(Bytes(200, 7), ogg, why));
+     }
++    {  // another kind of file: one add_decoder call
++        const custom_audio::Decoder flac{".flac", "fLaC", [](const Bytes &f, custom_audio::Pcm &out, std::string &) {
++            out = {1, 8000, std::vector<std::int16_t>(f.size())};
++            return true;
++        }};
++        const Bytes file = {'f', 'L', 'a', 'C', 0};
++        CHECK(!custom_audio::decoder_for(file) && !custom_audio::decoder_for(Bytes{}));
++        CHECK(custom_audio::add_decoder(flac) && !custom_audio::add_decoder(flac));
++        custom_audio::Pcm out;
++        std::string why;
++        const auto *found = custom_audio::decoder_for(file);
++        CHECK(found && found->decode(file, out, why) && out.samples.size() == 5);
++        CHECK(custom_audio::decoder_for(Bytes{'R', 'I', 'F', 'F'}) && custom_audio::decoder_for(Bytes{'O', 'g', 'g', 'S'}));
++    }
+     std::printf("audio files test: %s (%d failures)\n", g_failed ? "FAILED" : "passed", g_failed);
+     return g_failed ? 1 : 0;
+ }

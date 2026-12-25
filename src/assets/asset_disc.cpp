@@ -4,14 +4,19 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <deque>
 #include <fstream>
 #include <map>
 #include <mutex>
 #include <set>
 #include <sstream>
+#include <thread>
 
 namespace assets {
 
@@ -92,7 +97,27 @@ std::vector<GameFile> game_files(const fs::path &folder) {
     return out;
 }
 
+int fighter_of(const std::string &path) {
+    std::string p = path;
+    std::ranges::transform(p, p.begin(), [](unsigned char c) { return c == '\\' ? '/' : static_cast<char>(std::toupper(c)); });
+    const std::string name = p.substr(p.rfind('/') + 1);
+    std::size_t at = std::string::npos;
+    for (const char *start : {"SE_BATTLEVOICE_", "SE_BATTLE_"})
+        if (at == std::string::npos && name.starts_with(start)) at = std::strlen(start);
+    if (at == std::string::npos && ("/" + p).find("/SAINT/") != std::string::npos) at = 0;
+    const auto digit = [&](std::size_t i) { return i < name.size() && name[i] >= '0' && name[i] <= '9'; };
+    if (const std::size_t scene = ("/" + p).find("/SCENE/"); scene != std::string::npos) {  // SCENE/NN/...: las cinematicas de sus golpes
+        const std::string_view rest = std::string_view(p).substr(scene + 6);
+        if (rest.size() < 3 || rest[0] < '0' || rest[0] > '9' || rest[1] < '0' || rest[1] > '9' || rest[2] != '/') return -1;
+        return (rest[0] - '0') * 10 + rest[1] - '0';
+    }
+    if (at == std::string::npos || !digit(at) || !digit(at + 1) || digit(at + 2)) return -1;
+    return (name[at] - '0') * 10 + name[at + 1] - '0';
+}
+
 struct AssetDisc::Impl {
+    using Clock = std::chrono::steady_clock;
+    using Held = std::shared_ptr<const std::vector<std::uint8_t>>;
     struct Span {  // un tramo del disco: de un archivo o de la memoria
         std::uint64_t at = 0, size = 0;
         fs::path file;
@@ -118,8 +143,134 @@ struct AssetDisc::Impl {
     mutable std::set<fs::path> traced;
     const bool trace = std::getenv("PS2_TRACE_MODS") != nullptr;
 
+    // --- la copia en memoria (keep). `slots` va a la par de `spans` y no cambia de tamano despues
+    struct Slot {
+        Held bytes;
+        std::uint64_t used = 0;
+        int fighter = -1;
+        bool keeps = false;
+    };
+    std::size_t budget = 0;  // 0: apagada
+    mutable std::vector<Slot> slots;
+    mutable std::mutex held_lock;
+    mutable std::uint64_t held = 0, held_tick = 0;
+    mutable std::deque<int> wanted;
+    mutable std::condition_variable wake;
+    mutable std::set<int> asked;  // luchadores ya pedidos; vuelve a valer si alguno de sus archivos se solto
+    bool stop = false;
+    std::thread worker;
+    const char *const stats = std::getenv("PS2_DISC_STATS");
+    const bool counts = stats != nullptr, names = stats && *stats == '2';  // 2: ademas, cada archivo leido del disco
+    mutable std::atomic<std::uint64_t> reads{0}, hits{0}, disk_us{0}, worst_us{0}, ahead{0};
+    mutable Use shown;  // lo contado hasta la ultima linea de PS2_DISC_STATS
+    mutable Clock::time_point last_read = Clock::now();
+
+    ~Impl() {
+        {
+            const std::lock_guard guard(held_lock);
+            stop = true;
+        }
+        wake.notify_all();
+        if (worker.joinable()) worker.join();
+    }
+
+    Use use() const {
+        const std::lock_guard guard(held_lock);
+        return {reads, hits, disk_us, worst_us, held, ahead};
+    }
+
+    static Held load(const Span &s) {
+        std::ifstream in(s.file, std::ios::binary);
+        if (!in) return nullptr;
+        auto bytes = std::make_shared<std::vector<std::uint8_t>>(static_cast<std::size_t>(s.size));  // lo que falte queda en cero
+        in.seekg(static_cast<std::streamoff>(s.from));
+        in.read(reinterpret_cast<char *>(bytes->data()), static_cast<std::streamsize>(bytes->size()));
+        return bytes;
+    }
+
+    // Con held_lock tomado. Si no entra, suelta lo que hace mas que no se usa.
+    void store(std::size_t i, Held bytes) const {
+        if (slots[i].bytes || bytes->size() > budget) return;
+        while (held + bytes->size() > budget) {
+            Slot *old = nullptr;
+            for (Slot &s : slots)
+                if (s.bytes && (!old || s.used < old->used)) old = &s;
+            if (!old) return;
+            held -= old->bytes->size(), old->bytes.reset(), asked.erase(old->fighter);
+        }
+        held += bytes->size(), slots[i].bytes = std::move(bytes), slots[i].used = ++held_tick;
+    }
+
+    void want(int fighter) const {  // con held_lock tomado
+        if (fighter < 0 || !asked.insert(fighter).second) return;
+        wanted.push_back(fighter);
+        wake.notify_one();
+    }
+
+    void bring() {  // el hilo que trae lo que se va a necesitar
+        std::unique_lock guard(held_lock);
+        for (;;) {
+            wake.wait(guard, [&] { return stop || !wanted.empty(); });
+            if (stop) return;
+            const int fighter = wanted.front();
+            wanted.pop_front();
+            for (std::size_t i = 0; i < slots.size() && !stop; ++i) {
+                if (slots[i].fighter != fighter || slots[i].bytes) continue;
+                guard.unlock();
+                Held bytes = load(spans[i]);
+                guard.lock();
+                if (bytes) store(i, std::move(bytes)), ++ahead;
+            }
+        }
+    }
+
+    Held held_of(const Span &s) const {  // la copia del archivo entero, leida ahora si no estaba
+        const std::size_t i = static_cast<std::size_t>(&s - spans.data());
+        if (!budget || !slots[i].keeps) return nullptr;
+        {
+            const std::lock_guard guard(held_lock);
+            want(slots[i].fighter);
+            if (slots[i].bytes) {
+                slots[i].used = ++held_tick, ++hits;
+                return slots[i].bytes;
+            }
+        }
+        Held bytes = load(s);
+        const std::lock_guard guard(held_lock);
+        if (bytes) store(i, bytes);
+        return bytes;
+    }
+
+    // PS2_DISC_STATS=1: una linea por tanda de lecturas (separadas por medio segundo o mas), para comparar con y sin keep().
+    void count(Clock::time_point from) const {
+        const auto now = Clock::now();
+        const auto us = static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(now - from).count());
+        const std::lock_guard guard(held_lock);
+        if (from - last_read > std::chrono::milliseconds(500) && reads > shown.reads) {
+            std::fprintf(stderr, "[disco] tanda: %llu lecturas, %llu de memoria, %.1f ms, la peor %.2f ms; en memoria %.1f MB, %llu archivos traidos antes\n",
+                         static_cast<unsigned long long>(reads - shown.reads), static_cast<unsigned long long>(hits - shown.hits), double(disk_us - shown.disk_us) / 1e3,
+                         double(worst_us) / 1e3, double(held) / 1048576.0, static_cast<unsigned long long>(ahead.load()));
+            shown = {reads, hits, disk_us, 0, held, ahead}, worst_us = 0;
+        }
+        ++reads, disk_us += us;
+        if (us > worst_us) worst_us = us;
+        last_read = now;
+    }
+
     void read_span(const Span &s, std::uint64_t at, std::uint8_t *out, std::size_t size) const {
         if (s.bytes) return static_cast<void>(std::memcpy(out, s.bytes->data() + s.from + at, size));
+        const auto from = counts ? Clock::now() : Clock::time_point{};
+        if (const Held kept = held_of(s)) {
+            std::memcpy(out, kept->data() + at, size);
+            if (counts) count(from);
+            return;
+        }
+        read_file(s, at, out, size);
+        if (counts) count(from);
+        if (names) std::fprintf(stderr, "[disco] lee %s +%llu %zu\n", s.file.generic_string().c_str(), static_cast<unsigned long long>(at), size);
+    }
+
+    void read_file(const Span &s, std::uint64_t at, std::uint8_t *out, std::size_t size) const {
         const std::lock_guard guard(lock);
         Open *slot = &open[0];
         for (Open &o : open) {
@@ -278,6 +429,32 @@ AssetDisc::~AssetDisc() = default;
 AssetDisc::AssetDisc(AssetDisc &&) noexcept = default;
 std::uint64_t AssetDisc::bytes() const { return impl_->total; }
 std::size_t AssetDisc::read(std::uint64_t offset, void *out, std::size_t size) const { return impl_->read(offset, out, size); }
+AssetDisc::Use AssetDisc::use() const { return impl_->use(); }
+
+void AssetDisc::keep(std::size_t megabytes) {
+    Impl &d = *impl_;
+    if (d.budget || !megabytes) return;
+    d.slots.resize(d.spans.size());
+    for (std::size_t i = 0; i < d.spans.size(); ++i) {
+        const Impl::Span &s = d.spans[i];
+        if (s.bytes || s.file.empty() || s.size > (8u << 20)) continue;
+        std::string path = "/" + s.file.generic_string();
+        std::ranges::transform(path, path.begin(), [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
+        const auto in = [&](const char *folder) { return path.find(folder) != std::string::npos; };
+        if (in("/BGM/") || in("/COMIC/") || s.file.filename() == kMeta) continue;
+        d.slots[i].keeps = true, d.slots[i].fighter = fighter_of(path);
+    }
+    d.budget = megabytes << 20;
+    d.worker = std::thread([&d] { d.bring(); });
+}
+
+void AssetDisc::expect(unsigned fighter) {
+    Impl &d = *impl_;
+    if (!d.budget) return;
+    const std::lock_guard guard(d.held_lock);
+    d.want(static_cast<int>(fighter));
+}
+
 const std::vector<std::string> &AssetDisc::notes() const { return impl_->notes; }
 std::size_t AssetDisc::replaced() const { return impl_->replaced; }
 std::size_t AssetDisc::files() const { return impl_->files; }

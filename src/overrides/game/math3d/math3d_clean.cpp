@@ -19,7 +19,7 @@ bool set_unit_w(Cpu &c) {
 
 // FUN_003227F0: copia el vec3 de a1 a la diagonal de la matriz 4x4 a0 (+0, +20, +40; f0 queda con z). Devuelve a0.
 // Confianza: alta.
-bool set_diagonal_from_vec3(Cpu &c) {
+bool set_diagonal_from_vec3_003227F0(Cpu &c) {
     const std::uint32_t matrix = argument(c, 0);
     const std::uint32_t from = argument(c, 1);
     const std::uint32_t x = ld32(from), y = ld32(from + 4u);
@@ -44,7 +44,7 @@ bool construct_4cc6b0(Cpu &c) {
 
 // FUN_00322CB0: escribe el vec4 de a1 en la columna a2 de la matriz 4x4 a0 (filas de 16 bytes; v1 queda con la
 // direccion de la columna y f0 con el cuarto valor). Confianza: alta.
-bool set_matrix_column(Cpu &c) {
+bool set_matrix_column_00322CB0(Cpu &c) {
     const std::uint32_t from = argument(c, 1);
     set32(c.r[v1], argument(c, 0) + (argument(c, 2) << 2));
     const std::uint32_t column = c.r[v1].w[0];
@@ -75,7 +75,7 @@ bool set_matrix_16(Cpu &c) {
 // FUN_0015ECB0: interpolacion lineal de vec4: a0 = a1 + f12 * (a2 - a1), con add.s al acumulador, sub.s y madd.s en el
 // orden del original (w, z, y, x; el acumulador queda con 0 + a1.x y f0 con x). Lee todo antes de escribir.
 // Confianza: alta.
-bool lerp_vec4(Cpu &c) {
+bool lerp_vec4_0015ECB0(Cpu &c) {
     const std::uint32_t out = argument(c, 0), from = argument(c, 1), to = argument(c, 2);
     const std::uint32_t t = c.f[12];
     std::uint32_t result[4];

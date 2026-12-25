@@ -1,0 +1,201 @@
+diff --git a/runtime/src/gs/gpu/gpu.cpp b/runtime/src/gs/gpu/gpu.cpp
+--- a/runtime/src/gs/gpu/gpu.cpp
++++ b/runtime/src/gs/gpu/gpu.cpp
+@@ -6438,8 +6438,14 @@
+     const int sx = static_cast<int>(pos) & 0x7FF, sy = static_cast<int>(pos >> 16) & 0x7FF, dx = static_cast<int>(pos >> 32) & 0x7FF, dy = static_cast<int>(pos >> 48) & 0x7FF;
+     const Range from = pages(static_cast<std::uint32_t>(buf) & 0x3FFFu, static_cast<std::uint32_t>(buf >> 16) & 0x3Fu, static_cast<std::uint32_t>(buf >> 24) & 0x3Fu, sx, sy, sx + static_cast<int>(w) - 1, sy + static_cast<int>(h) - 1);
+     const Range to = pages(static_cast<std::uint32_t>(buf >> 32) & 0x3FFFu, static_cast<std::uint32_t>(buf >> 48) & 0x3Fu, static_cast<std::uint32_t>(buf >> 56) & 0x3Fu, dx, dy, dx + static_cast<int>(w) - 1, dy + static_cast<int>(h) - 1);
++    bool on_card = false;  // the card copied it from one of its pictures to another: memory is not touched
+     if (g_live) {  // the copy reads the source rectangle and overwrites the destination rectangle
+         hw::live_position(static_cast<std::uint32_t>(g_commands.size()));
++        on_card = hw::live_copy_card(static_cast<std::uint32_t>(buf) & 0x3FFFu, static_cast<std::uint32_t>(buf >> 16) & 0x3Fu, static_cast<std::uint32_t>(buf >> 24) & 0x3Fu, sx, sy,
++                                     static_cast<std::uint32_t>(buf >> 32) & 0x3FFFu, static_cast<std::uint32_t>(buf >> 48) & 0x3Fu, static_cast<std::uint32_t>(buf >> 56) & 0x3Fu, dx, dy,
++                                     static_cast<int>(w), static_cast<int>(h));
++    }
++    if (g_live && !on_card) {
+         if (!hw::live_copy_source(static_cast<std::uint32_t>(buf) & 0x3FFFu, static_cast<std::uint32_t>(buf >> 16) & 0x3Fu, static_cast<std::uint32_t>(buf >> 24) & 0x3Fu, sx, sy, static_cast<int>(w), static_cast<int>(h)))
+             hw::live_reader(from.lo, from.hi);
+         hw::live_writer(to.lo, to.hi);
+@@ -6459,6 +6465,7 @@
+                           static_cast<int>(pos >> 32) & 0x7FF, static_cast<int>(pos >> 48) & 0x7FF, (static_cast<int>(pos >> 32) & 0x7FF) + static_cast<int>(w) - 1,
+                           (static_cast<int>(pos >> 48) & 0x7FF) + static_cast<int>(h) - 1),
+                     true);
++    if (on_card) return;
+     const std::uint32_t read = push_params({static_cast<std::uint32_t>(buf) & 0x3FFFu, static_cast<std::uint32_t>(buf >> 16) & 0x3Fu, static_cast<std::uint32_t>(buf >> 24) & 0x3Fu,
+                                             static_cast<std::uint32_t>(pos) & 0x7FFu, static_cast<std::uint32_t>(pos >> 16) & 0x7FFu, w, h});
+     const std::uint32_t write = push_params({static_cast<std::uint32_t>(buf >> 32) & 0x3FFFu, static_cast<std::uint32_t>(buf >> 48) & 0x3Fu, static_cast<std::uint32_t>(buf >> 56) & 0x3Fu,
+diff --git a/runtime/src/gs/gpu/hwdraw.cpp b/runtime/src/gs/gpu/hwdraw.cpp
+--- a/runtime/src/gs/gpu/hwdraw.cpp
++++ b/runtime/src/gs/gpu/hwdraw.cpp
+@@ -576,6 +576,9 @@
+ bool g_dsta_write = false;
+ bool g_copy_part = false;  // PS2_NATIVE_RENDER: a local copy out of a picture the card holds writes back only the rectangle it reads (PS2_NATIVE_RENDER_COPY=0: the whole picture, as without the flag)
+ std::uint64_t g_copy_parts = 0, g_copy_whole = 0, g_copy_part_px = 0;
++bool g_copy_card = false;  // PS2_NATIVE_RENDER: a local copy between two pictures on the card is made by the card (PS2_NATIVE_RENDER_CARDCOPY=0: through memory)
++std::uint64_t g_card_copies = 0, g_card_copy_px = 0, g_card_copy_new = 0;
++std::uint64_t g_live_frame = 0;  // the frame of the last batch on the live path
+ inline bool own_alpha(const Look &l) { return g_dsta_write && l.dst_a && (l.alpha_two || (l.mask & 8u)); }
+ 
+ Look classify(const std::uint32_t *s, bool decodable) {
+@@ -2954,12 +2957,12 @@
+ };
+ 
+ struct LOp {
+-    enum Kind { Load, Store, StoreZ, LoadZ, Draw, Display, Copy } kind = Load;
++    enum Kind { Load, Store, StoreZ, LoadZ, Draw, Display, Copy, Blit } kind = Load;
+     std::uint32_t after = 0;  // number of compute commands of the submit that run before it
+     Gen *g = nullptr;
+     Gen *src = nullptr;       // Draw: the picture the shapes marked in setup word 41 sample (g itself: its shadow copy), or none
+     std::uint32_t param = 0, x = 0, y = 0, run_first = 0, run_count = 0;
+-    std::uint32_t rect[4] = {};  // LoadZ, Copy: x, y, width, height
++    std::uint32_t rect[4] = {};  // LoadZ, Copy, Blit: x, y, width, height (Blit: of `src`, to x, y of g)
+ };
+ 
+ struct Stats {
+@@ -3120,6 +3123,7 @@
+     td.sampleCount = 1;
+     td.format = WGPUTextureFormat_RGBA8Unorm;
+     td.usage = WGPUTextureUsage_RenderAttachment | WGPUTextureUsage_StorageBinding | WGPUTextureUsage_TextureBinding | WGPUTextureUsage_CopySrc;
++    if (g_copy_card) td.usage = static_cast<WGPUTextureUsage>(td.usage | WGPUTextureUsage_CopyDst);
+     g->color = memlog::new_texture(c.device, &td);
+     td.format = WGPUTextureFormat_Depth32Float;
+     td.usage = WGPUTextureUsage_RenderAttachment | WGPUTextureUsage_TextureBinding;
+@@ -3733,6 +3737,7 @@
+     Tgt &T = target_of(b.fbp, b.fbw, b.fpsm, b.setups);
+     T.used = ++LV.use;
+     ensure_gen(T, B.y1 + 1, b.frame);
++    g_live_frame = b.frame;
+     evict_for(&T);
+     Gen &G = *T.g;
+     // 1. the textures the batch reads come from memory: whatever the card holds newer there goes back first, except a picture the shapes sample directly (above)
+@@ -4140,6 +4145,76 @@
+     return true;
+ }
+ 
++// A local copy whose source and destination are both whole pictures on the card (the 512x512 copies between the two screen buffers): the card copies the rectangle
++// from one texture to the other and memory is left as it is; the destination picture is then the newer one there, as after a draw. False: the copy goes through memory.
++// The bytes of memory a 32 or 24 bit picture spans when its picture is whole pages wide and tall: exact, unlike its 8 KB pages (the two
++// 128x128 shadows at 0x3AD8 and 0x3BD8 share one page)
++bool span_of(const live::Tgt &t, std::uint64_t &lo, std::uint64_t &hi) {
++    if (!t.g || t.fpsm > 1 || t.g->w != static_cast<int>(t.fbw * 64) || t.g->h % 32) return false;
++    lo = static_cast<std::uint64_t>(t.fbp) * 256;
++    hi = lo + static_cast<std::uint64_t>(t.fbw) * 8192 * static_cast<std::uint64_t>(t.g->h / 32);
++    return true;
++}
++// Two pictures that share pages but no byte
++bool apart(const live::Tgt &a, const live::Tgt &b) {
++    std::uint64_t al, ah, bl, bh;
++    return span_of(a, al, ah) && span_of(b, bl, bh) && (ah <= bl || bh <= al);
++}
++
++bool live_copy_card(std::uint32_t sbp, std::uint32_t sbw, std::uint32_t spsm, int sx, int sy, std::uint32_t dbp, std::uint32_t dbw, std::uint32_t dpsm, int dx, int dy, int w, int h) {
++    using namespace live;
++    if (!LV.on || !g_copy_card || w <= 0 || h <= 0 || spsm != dpsm || spsm != 0) return false;  // 32-bit colour only: the card holds it as it is
++    Pg ps, pd;
++    pages_of(sbp, sbw, spsm, sx, sy, sx + w - 1, sy + h - 1, ps);
++    pages_of(dbp, dbw, dpsm, dx, dy, dx + w - 1, dy + h - 1, pd);
++    if ((ps & pd).any()) return false;
++    Tgt *src = nullptr, *dst = nullptr;
++    for (auto &t : LV.targets) {
++        if (t->g && t->fbp == sbp && t->fbw == sbw && t->fpsm == spsm) src = t.get();
++        if (t->g && t->fbp == dbp && t->fbw == dbw && t->fpsm == dpsm) dst = t.get();
++    }
++    if (!src || src == dst || src->drawn.empty() || !(src->dpages & ps).any() || src->fmt[30] != sbp * 256u) return false;
++    if (!dst) {  // a whole picture of whole pages into memory no picture holds (the shadows): the card keeps it as a new picture
++        if (dx || dy || w != static_cast<int>(dbw * 64) || h % 32 || h > 2048 || find_target(dbp, dbw, dpsm)) return false;
++        std::uint32_t f[kSetupWords];
++        std::memcpy(f, src->fmt, sizeof f);
++        f[1] = dbp, f[2] = dbw, f[3] = dpsm, f[30] = dbp * 256u, f[31] = std::max(1u, dbw);
++        Tgt &n = target_of(dbp, dbw, dpsm, f);
++        n.used = ++LV.use;
++        ensure_gen(n, h, g_live_frame);
++        evict_for(&n);
++        if (!n.g || std::none_of(LV.targets.begin(), LV.targets.end(), [&](const std::unique_ptr<Tgt> &q) { return q.get() == src; }) || !src->g) return false;
++        dst = &n;
++        ++g_card_copy_new;
++    }
++    Rect rs, rd;
++    rs.add(sx, sy, sx + w - 1, sy + h - 1);
++    rd.add(dx, dy, dx + w - 1, dy + h - 1);
++    if (sx + w > src->g->w || sy + h > src->g->h || dx + w > dst->g->w || dy + h > dst->g->h || !covers(src->valid, rs) || inter(src->stale, rs)) return false;
++    const Pg both = ps | pd;
++    for (auto &t : LV.targets) {  // anything else the card holds newer over these pages decides the order: the general way
++        const Pg cp = t.get() == src ? pd : t.get() == dst ? ps : both;
++        const bool own = t.get() == src || t.get() == dst;
++        const bool c = !t->drawn.empty() && (t->dpages & cp).any() && !(own ? apart(*src, *dst) : apart(*t, *src) && apart(*t, *dst)), z = !t->zdrawn.empty() && (t->zdpages & both).any();
++        if (c || z) return false;
++    }
++    make_current(*dst, rd);
++    LOp &o = push_op(LOp::Blit, dst->g.get());
++    o.src = src->g.get();
++    o.rect[0] = static_cast<std::uint32_t>(sx), o.rect[1] = static_cast<std::uint32_t>(sy), o.rect[2] = static_cast<std::uint32_t>(w), o.rect[3] = static_cast<std::uint32_t>(h);
++    o.x = static_cast<std::uint32_t>(dx), o.y = static_cast<std::uint32_t>(dy);
++    dst->drawn = unite(dst->drawn, rd);
++    dst->dpages |= pd;
++    dst->seq = ++LV.seq;
++    for (auto &t : LV.targets) {  // memory there is now older than the destination picture: the other pictures over it load again after it is written back
++        if (t.get() != dst && (t->pages & pd).any() && !apart(*t, *dst)) t->stale = t->valid;
++        if ((t->zpages & pd).any()) t->zstale = t->zvalid;
++    }
++    ++g_card_copies;
++    g_card_copy_px += static_cast<std::uint64_t>(w) * h;
++    return true;
++}
++
+ // The same for a reader that stays inside one 8 KB page (a palette load: the game leaves one at address 0, where the depth buffer is, once per frame): only the 64x32 pixels of that page go back.
+ bool live_page_source(std::uint64_t lo, std::uint64_t hi) {
+     using namespace live;
+@@ -4668,6 +4743,17 @@
+             wgpuCommandEncoderCopyTextureToTexture(enc, &from, &to, &size);
+             break;
+         }
++        case LOp::Blit: {  // a local copy from one picture on the card to another
++            close();
++            WGPUTexelCopyTextureInfo from = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT, to = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
++            from.texture = op.src->color;
++            from.origin = {op.rect[0], op.rect[1], 0};
++            to.texture = op.g->color;
++            to.origin = {op.x, op.y, 0};
++            const WGPUExtent3D size = {op.rect[2], op.rect[3], 1};
++            wgpuCommandEncoderCopyTextureToTexture(enc, &from, &to, &size);
++            break;
++        }
+         case LOp::Draw: {
+             close();
+             Gen &g = *op.g;
+@@ -4836,7 +4922,7 @@
+         for (std::size_t i = 1; i < LV.ops.size(); ++i) {
+             const LOp &a = LV.ops[i - 1], &b = LV.ops[i];
+             if (b.kind != LOp::Draw) continue;
+-            const int k = a.kind == LOp::Copy ? 10 : a.kind != LOp::Draw ? a.kind : 6 + (a.g == b.g ? 0 : 2) + (a.after == b.after ? 0 : 1);
++            const int k = a.kind >= LOp::Copy ? 10 : a.kind != LOp::Draw ? a.kind : 6 + (a.g == b.g ? 0 : 2) + (a.after == b.after ? 0 : 1);
+             ++g_before_draw[k];
+         }
+     }
+@@ -4875,6 +4961,7 @@
+     std::fprintf(stderr, "[hw-live] textures that are pictures on the card (PS2_GPU_HW_FEEDBACK=%d): %llu batches sampled another picture, %llu a copy of their own (%llu px copied), %llu refused (written back); %llu 24-bit pictures left on the card for textures of the top byte\n", g_feedback,
+                  static_cast<unsigned long long>(s.fed_other), static_cast<unsigned long long>(s.fed_self), static_cast<unsigned long long>(s.copy_px), static_cast<unsigned long long>(s.fed_refused),
+                  static_cast<unsigned long long>(s.top_byte_kept));
++    if (g_copy_card) std::fprintf(stderr, "[hw-live] local copies made by the card from one picture to another: %llu (%llu px), %llu into a new picture\n", static_cast<unsigned long long>(g_card_copies), static_cast<unsigned long long>(g_card_copy_px));
+     if (g_copy_part) std::fprintf(stderr, "[hw-live] local copies out of a picture on the card: %llu rectangles written back (%llu px), %llu copies took the whole picture\n", static_cast<unsigned long long>(g_copy_parts), static_cast<unsigned long long>(g_copy_part_px), static_cast<unsigned long long>(g_copy_whole));
+     if (g_dsta_write) std::fprintf(stderr, "[hw-live] batches with a shape blended by an alpha over 0x80 that went to the painter: %llu\n", static_cast<unsigned long long>(g_over_alpha));
+     if (g_dsta_write) std::fprintf(stderr, "[hw-live] destination alpha written by the card: %llu copies of the picture made between two segments\n", static_cast<unsigned long long>(s.dsta_copies));
+@@ -5007,6 +5094,7 @@
+     g_check_chunk = g_pool ? 1024u : 0u;  // chunks only pay when helpers can take them at once (PS2_HW_CHECK_CHUNK=<shapes>, 0: one chunk per run)
+     if (const std::string t = os::env("PS2_HW_CHECK_CHUNK"); !t.empty()) g_check_chunk = static_cast<std::uint32_t>(std::atoi(t.c_str()));
+     g_copy_part = g_dsta_write && os::env("PS2_NATIVE_RENDER_COPY") != "0";
++    g_copy_card = g_copy_part && os::env("PS2_NATIVE_RENDER_CARDCOPY") != "0";
+     g_switch_min = g_dsta_write ? 1 : g_indep_max == ~0u ? 8 : 256;  // PS2_NATIVE_RENDER: small batches go to the card too, so the final picture comes from it
+     if (const std::string m = os::env("PS2_GPU_HW_SWITCH_MIN"); !m.empty()) g_switch_min = static_cast<std::uint32_t>(std::atoll(m.c_str()));
+     if (const std::string m = os::env("PS2_GPU_HW_INDEP_PIXELS"); !m.empty()) g_indep_pix = static_cast<std::uint64_t>(std::atoll(m.c_str()));
+diff --git a/runtime/src/gs/gpu/hwdraw.hpp b/runtime/src/gs/gpu/hwdraw.hpp
+--- a/runtime/src/gs/gpu/hwdraw.hpp
++++ b/runtime/src/gs/gpu/hwdraw.hpp
+@@ -98,6 +98,7 @@
+ void live_reader(std::uint64_t lo, std::uint64_t hi);  // someone reads graphics memory [lo, hi) at this point of the command stream
+ bool live_copy_source(std::uint32_t bp, std::uint32_t bw, std::uint32_t psm, int x, int y, int w, int h);  // a local copy reads this rectangle here: true when the card wrote just it to memory, false: call live_reader
+ bool live_page_source(std::uint64_t lo, std::uint64_t hi);
++bool live_copy_card(std::uint32_t sbp, std::uint32_t sbw, std::uint32_t spsm, int sx, int sy, std::uint32_t dbp, std::uint32_t dbw, std::uint32_t dpsm, int dx, int dy, int w, int h);  // true: the card made the copy
+ void live_writer(std::uint64_t lo, std::uint64_t hi);  // someone overwrites graphics memory [lo, hi) here
+ bool live_display(const LiveDisplay &d, const std::uint32_t *params, std::uint32_t count);  // the picture comes from a target (the display op is queued); false: the old way
+ void live_memory_replaced();                   // a scene of motion.cpp went into memory: the pictures are kept, what they hold is read again, nothing is written back

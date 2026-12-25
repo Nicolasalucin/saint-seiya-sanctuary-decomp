@@ -29,7 +29,7 @@ int main() {
 
     // Opciones por omisión: las del juego
     const Options none = read_options("");
-    CHECK(none.fullscreen && none.wide && none.scale == "1x" && none.sixty && !none.fps_counter && !none.audio_hd && none.textures && none.mods && !none.keyboard_p2 && none.keys.empty());
+    CHECK(none.fullscreen && none.wide && none.scale == "1x" && none.sixty && !none.fps_counter && !none.audio_hd && !none.light_particles && none.textures && none.mods && !none.keyboard_p2 && none.keys.empty());
 
     // Un ini como el que escribe el juego, con líneas que el launcher no toca
     const std::string game_ini =
@@ -48,10 +48,10 @@ int main() {
     CHECK(read_options(out) == o);
 
     // Cambios: 50 FPS, 3x, 16:9, contador, audio HD, texturas, segundo jugador en teclado
-    o.sixty = false, o.scale = "3x", o.wide = true, o.fps_counter = o.audio_hd = o.textures = o.keyboard_p2 = true;
+    o.sixty = false, o.scale = "3x", o.wide = true, o.fps_counter = o.audio_hd = o.light_particles = o.textures = o.keyboard_p2 = true;
     out = write_options(game_ini, o, folders);
     CHECK(contains(out, "interpolacion = no\n") && contains(out, "limite_fps = vsync\n") && contains(out, "escala = 3x\n") && contains(out, "aspecto = 16:9\n"));
-    CHECK(contains(out, "contador_fps = si\n") && contains(out, "audio_hd = si\n") && contains(out, "teclado_2p = si\n"));
+    CHECK(contains(out, "contador_fps = si\n") && contains(out, "audio_hd = si\n") && contains(out, "efectos_ligeros = si\n") && contains(out, "teclado_2p = si\n"));
     CHECK(contains(out, "mods = DoblajeLatino, textures\n"));
     CHECK(read_options(out) == o);
     // Volver a 60 FPS pone el límite en 60
@@ -69,6 +69,14 @@ int main() {
     Options gl;
     gl.renderer = "opengl";
     CHECK(contains(write_options("graficos = auto\n", gl, {}), "graficos = opengl\n") && !contains(write_options("", Options{}, {}), "graficos"));
+    // Mod de graficos: tres interruptores sueltos y la intensidad; sin cambios no se escribe nada, y no toca la lista de mods
+    CHECK(!none.armor_sheen && !none.armor_damage && !none.blood && none.sheen_percent == 100);
+    Options look = read_options("brillo_armaduras = si\nbrillo_intensidad = 40\nmods = DoblajeLatino\n");
+    CHECK(look.armor_sheen && !look.armor_damage && !look.blood && look.sheen_percent == 40 && look.mods);
+    look.blood = true, look.sheen_percent = 55;
+    const std::string shone = write_options("brillo_armaduras = si\nbrillo_intensidad = 40\nmods = DoblajeLatino\n", look, folders);
+    CHECK(contains(shone, "sangre = si\n") && contains(shone, "brillo_intensidad = 55\n") && contains(shone, "mods = DoblajeLatino\n") && !contains(shone, "danio_armaduras"));
+    CHECK(read_options(shone) == look && read_options("brillo_intensidad = 101\n").sheen_percent == 100);
     // Con la lista de mods vacía en el archivo, los dos interruptores quedan apagados
     const Options off = read_options("mods =\n");
     CHECK(!off.textures && !off.mods);

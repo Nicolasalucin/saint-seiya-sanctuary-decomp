@@ -1,0 +1,332 @@
+diff --git a/runtime/src/gs/gpu/hwdraw.cpp b/runtime/src/gs/gpu/hwdraw.cpp
+--- a/runtime/src/gs/gpu/hwdraw.cpp
++++ b/runtime/src/gs/gpu/hwdraw.cpp
+@@ -584,7 +584,7 @@
+ inline bool own_alpha(const Look &l) { return g_dsta_write && ((l.dst_a && (l.alpha_two || (l.mask & 8u))) || l.over); }
+ inline bool reads_copy(const Look &l) { return l.dst_a || l.over; }  // the shader reads the picture itself, from its shadow copy
+ // The shapes whose alpha goes over 0x80 (the chip's factor goes over 1.0, the card's stops there) are drawn by the card with the blend in the shader; PS2_NATIVE_RENDER_OVER=0: by the painter.
+-std::uint64_t g_sun_copies = 0;
++std::uint64_t g_sun_copies = 0, g_sun_in = 0, g_sun_out = 0, g_sun_read = 0;
+ // PS2_NATIVE_RENDER: a small local copy out of a depth picture goes from the picture to memory in one step (PS2_NATIVE_RENDER_SUN=0: written back, read, written)
+ bool sun_on() {
+     static const bool on = std::atoi(os::env("PS2_NATIVE_RENDER").c_str()) != 0 && os::env("PS2_NATIVE_RENDER_SUN") != "0";
+@@ -1979,6 +1979,7 @@
+     WGPUBindGroupLayout render_layout = nullptr, load_layout = nullptr, store_layout = nullptr;
+     WGPUPipelineLayout render_pl = nullptr;
+     WGPUShaderModule render_module = nullptr;
++    WGPUBindGroupLayout sun_layout = nullptr;
+     WGPUComputePipeline depth_out = nullptr;  // sun_on(): a rectangle of a depth picture into 32-bit memory
+     WGPUComputePipeline load = nullptr, store = nullptr, store_z = nullptr, display = nullptr;  // display: the picture of a target into the display buffer
+     WGPUBindGroupLayout store_z_layout = nullptr;
+@@ -2259,6 +2260,13 @@
+     G.store_layout = make_layout(c, {sl});
+     sl.texture.sampleType = WGPUTextureSampleType_Depth;
+     G.store_z_layout = make_layout(c, {sl});
++    if (sun_on()) {
++        WGPUBindGroupLayoutEntry sb = WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT;
++        sb.binding = 1;
++        sb.visibility = WGPUShaderStage_Compute;
++        sb.buffer.type = WGPUBufferBindingType_Storage;
++        G.sun_layout = make_layout(c, {sl, sb});
++    }
+     const auto pipeline_layout = [&](std::initializer_list<WGPUBindGroupLayout> ls) {
+         std::vector<WGPUBindGroupLayout> v(ls);
+         WGPUPipelineLayoutDescriptor d = WGPU_PIPELINE_LAYOUT_DESCRIPTOR_INIT;
+@@ -2282,7 +2290,7 @@
+     scale[1].value = static_cast<double>(c.scale);
+     for (int which = 0; which < (sun_on() ? 5 : 4); ++which) {
+         WGPUComputePipelineDescriptor d = WGPU_COMPUTE_PIPELINE_DESCRIPTOR_INIT;
+-        d.layout = pipeline_layout({c.layout, which == 0 ? G.load_layout : which == 2 || which == 4 ? G.store_z_layout : G.store_layout});
++        d.layout = pipeline_layout({c.layout, which == 0 ? G.load_layout : which == 4 ? G.sun_layout : which == 2 ? G.store_z_layout : G.store_layout});
+         d.compute.module = sync_module;
+         d.compute.entryPoint = sv(which == 0 ? "hw_load" : which == 1 ? "hw_store" : which == 2 ? "hw_store_z" : which == 3 ? "hw_display" : "hw_depth_out");
+         d.compute.constantCount = 2;
+@@ -2943,7 +2951,7 @@
+     WGPUTexture shadow = nullptr;  // a copy of a box of the colour picture, for batches that sample the picture they draw on (made on first use)
+     WGPUTextureView shadow_view = nullptr;
+     WGPUBuffer view_buf = nullptr;
+-    WGPUBindGroup load_group = nullptr, store_group = nullptr, store_z_group = nullptr, render_group = nullptr;
++    WGPUBindGroup load_group = nullptr, store_group = nullptr, store_z_group = nullptr, sun_group = nullptr, render_group = nullptr;
+     std::uint64_t render_gen = 0;
+     struct SrcGroup {
+         std::uint64_t src = 0, gen = 0;  // the id of the sampled picture (this one's own id: the shadow copy), and LV.render_gen when it was made
+@@ -2958,6 +2966,7 @@
+         if (load_group) memlog::del_group(load_group);
+         if (store_group) memlog::del_group(store_group);
+         if (store_z_group) memlog::del_group(store_z_group);
++        if (sun_group) memlog::del_group(sun_group);
+         if (render_group) memlog::del_group(render_group);
+         if (view_buf) memlog::del_buffer(view_buf);
+         if (color_view) wgpuTextureViewRelease(color_view);
+@@ -2982,7 +2991,7 @@
+ };
+ 
+ struct LOp {
+-    enum Kind { Load, Store, StoreZ, LoadZ, Draw, Display, Copy, Blit, DepthOut } kind = Load;
++    enum Kind { Load, Store, StoreZ, LoadZ, Draw, Display, Copy, Blit, DepthOut, SunIn, SunOut } kind = Load;
+     std::uint32_t after = 0;  // number of compute commands of the submit that run before it
+     Gen *g = nullptr;
+     Gen *src = nullptr;       // Draw: the picture the shapes marked in setup word 41 sample (g itself: its shadow copy), or none
+@@ -3091,6 +3100,45 @@
+     t.zdpages.reset();
+ }
+ 
++// The 24 squares of 8x8 of the depth picture with which the game sees every frame whether the sun is covered are words that only the EE reads. They go to a buffer that
++// stands for kSunPages pages of graphics memory from `base`; `held` says which of them are newest there. A page is copied from memory when it comes in (its other
++// words), and all the held ones go back to memory if anything but the EE's read touches one. The EE's read takes the bytes from this buffer (live_sun_holds).
++constexpr std::uint32_t kSunPages = 16;
++struct Sun {
++    WGPUBuffer buffer = nullptr;
++    std::uint32_t base = 0;  // page
++    Pg held;
++} g_sun;
++void sun_pages(LOp::Kind kind, const Pg &p) {
++    for (std::uint32_t i = 0; i < 512; ++i) {
++        if (!p[i]) continue;
++        std::uint32_t n = 1;
++        while (i + n < 512 && p[i + n]) ++n;
++        LOp &o = push_op(kind, nullptr);
++        o.x = i, o.y = n, o.param = g_sun.base;
++        i += n;
++    }
++}
++void sun_spill(const Pg &p) {
++    if (g_sun.held.none() || (g_sun.held & p).none()) return;
++    sun_pages(LOp::SunOut, g_sun.held);
++    g_sun.held.reset();
++    ++g_sun_out;
++}
++// The buffer stands for these pages from here on. False: they do not fit in it
++bool sun_hold(const Pg &p) {
++    std::uint32_t lo = 0, hi = 511;
++    while (lo < 512 && !p[lo]) ++lo;
++    while (hi > lo && !p[hi]) --hi;
++    if (lo == 512 || hi - lo >= kSunPages) return false;
++    if (g_sun.held.any() && (lo < g_sun.base || hi >= g_sun.base + kSunPages)) sun_spill(g_sun.held);
++    if (g_sun.held.none()) g_sun.base = lo;
++    const Pg fresh = p & ~g_sun.held;
++    if (fresh.any()) sun_pages(LOp::SunIn, fresh), ++g_sun_in;
++    g_sun.held |= p;
++    return true;
++}
++
+ // Everything the card holds newer in these pages of memory goes back, in the order the chip drew it, except the pictures `skip(target, kind)` (kind 0 colour, 1 depth) leaves on the card.
+ template <class Skip>
+ void write_back_if(const Pg &p, std::uint64_t &why, Skip skip) {
+@@ -3099,6 +3147,7 @@
+         int kind;
+         Tgt *t;
+     };
++    sun_spill(p);
+     std::vector<E> v;
+     for (auto &t : LV.targets) {
+         if (!t->drawn.empty() && (t->dpages & p).any() && !skip(*t, 0)) v.push_back({t->seq, 0, t.get()});
+@@ -3859,6 +3908,7 @@
+     Pg Pc, Pz;
+     pages_of(b.fbp, b.fbw, b.fpsm, B.x0, B.y0, B.x1, B.y1, Pc);
+     if (need_z) pages_of(b.zbp, b.fbw, b.zpsm, B.x0, B.y0, B.x1, B.y1, Pz);
++    sun_spill(Pc | Pz);
+     Rect clr;  // depth the batch starts by clearing: what another picture or memory holds there is never read again
+     Pg Pclr;
+     if (zw && g_z_clear) {
+@@ -4219,6 +4269,7 @@
+     Tm tm(2);
+     Pg p;
+     pages_of(bp, bw, psm, x, y, x + w - 1, y + h - 1, p);
++    sun_spill(p);
+     Tgt *src = nullptr;
+     int kind = 0;
+     for (auto &t : LV.targets) {
+@@ -4277,14 +4328,48 @@
+     Rect r;
+     r.add(sx, sy, sx + w - 1, sy + h - 1);
+     if (!src || !src->g || src->fbw != sbw || src->zbp != sbp || src->zpsm != spsm || sx + w > src->g->w || sy + h > src->g->h || !covers(src->zvalid, r) || inter(src->zstale, r)) return false;
+-    live_writer(lo, hi);
++    // whatever else holds those pages goes back first, as before any writer; what this buffer holds stays in it
++    for (auto &t : LV.targets)
++        if ((t->pages & pd).any() || (t->zpages & pd).any()) {
++            live_writer(lo, hi);
++            break;
++        }
++    if (!sun_hold(pd)) return false;
++    Context &c = *g_gpu.ctx;
++    if (!g_sun.buffer) g_sun.buffer = make_buffer(c, std::uint64_t{kSunPages} * 8192, static_cast<WGPUBufferUsage>(WGPUBufferUsage_Storage | WGPUBufferUsage_CopyDst | WGPUBufferUsage_CopySrc));
++    if (!src->g->sun_group) {
++        WGPUBindGroupEntry e[2] = {WGPU_BIND_GROUP_ENTRY_INIT, WGPU_BIND_GROUP_ENTRY_INIT};
++        e[0].binding = 0;
++        e[0].textureView = src->g->depth_view;
++        e[1].binding = 1;
++        e[1].buffer = g_sun.buffer;
++        e[1].size = std::uint64_t{kSunPages} * 8192;
++        WGPUBindGroupDescriptor d = WGPU_BIND_GROUP_DESCRIPTOR_INIT;
++        d.layout = g_gpu.sun_layout;
++        d.entryCount = 2;
++        d.entries = e;
++        src->g->sun_group = memlog::new_group(c.device, &d);
++    }
+     LOp &o = push_op(LOp::DepthOut, src->g.get());
+-    o.param = add_p({dbp, dbw, dpsm, static_cast<std::uint32_t>(dx), static_cast<std::uint32_t>(dy), static_cast<std::uint32_t>(w), static_cast<std::uint32_t>(h), static_cast<std::uint32_t>(sx), static_cast<std::uint32_t>(sy)});
++    o.param = add_p({dbp, dbw, dpsm, static_cast<std::uint32_t>(dx), static_cast<std::uint32_t>(dy), static_cast<std::uint32_t>(w), static_cast<std::uint32_t>(h), static_cast<std::uint32_t>(sx), static_cast<std::uint32_t>(sy), g_sun.base * 2048u});
+     o.x = static_cast<std::uint32_t>((w + 7) / 8), o.y = static_cast<std::uint32_t>((h + 7) / 8);
+     ++g_sun_copies;
+     return true;
+ }
+ 
++bool live_sun_holds(std::uint64_t lo, std::uint64_t hi, WGPUBuffer &buffer, std::uint64_t &at) {
++    using namespace live;
++    if (!LV.on || hi <= lo || g_sun.held.none()) return false;
++    const Pg p = pages_bytes(lo, hi);
++    if ((p & ~g_sun.held).any()) return false;
++    for (auto &t : LV.targets)
++        if ((t->dpages & p).any() || (t->zdpages & p).any()) return false;
++    ++g_sun_read;
++    buffer = g_sun.buffer;
++    at = lo - std::uint64_t{g_sun.base} * 8192;
++    return true;
++}
++
+ bool live_copy_card(std::uint32_t sbp, std::uint32_t sbw, std::uint32_t spsm, int sx, int sy, std::uint32_t dbp, std::uint32_t dbw, std::uint32_t dpsm, int dx, int dy, int w, int h) {
+     using namespace live;
+     if (!LV.on || !g_copy_card || w <= 0 || h <= 0 || spsm != dpsm || spsm != 0) return false;  // 32-bit colour only: the card holds it as it is
+@@ -4364,6 +4449,7 @@
+     const std::uint64_t xlo = std::uint64_t{cbp} * 256, xhi = xlo + (wide ? 1024u : 512u);
+     if (xlo / 8192 != (xhi - 1) / 8192) return live_page_source(lo, hi);
+     const Pg p = pages_bytes(xlo, xhi);
++    sun_spill(p);
+     for (auto &t : LV.targets) {
+         const bool c = !t->drawn.empty() && (t->dpages & p).any(), z = !t->zdrawn.empty() && (t->zdpages & p).any();
+         if (!c && !z) continue;
+@@ -4459,6 +4545,7 @@
+     using namespace live;
+     if (!LV.on) return;
+     ++g_live_work;
++    g_sun.held.reset();
+     for (auto &t : LV.targets) {
+         t->drawn = t->zdrawn = Rect();
+         t->dpages.reset();
+@@ -4472,6 +4559,7 @@
+     using namespace live;
+     if (!LV.on) return;
+     ++LV.st.state_drops;
++    g_sun.held.reset();
+     for (auto &t : LV.targets) retire(*t);
+     LV.targets.clear();
+     LV.heights.clear();
+@@ -4848,7 +4936,7 @@
+             const std::uint32_t offset = op.param * 256u;
+             wgpuComputePassEncoderSetPipeline(cp, op.kind == LOp::Load ? g_gpu.load : op.kind == LOp::Store ? g_gpu.store : op.kind == LOp::StoreZ ? g_gpu.store_z : op.kind == LOp::DepthOut ? g_gpu.depth_out : g_gpu.display);
+             wgpuComputePassEncoderSetBindGroup(cp, 0, LV.group, 1, &offset);
+-            wgpuComputePassEncoderSetBindGroup(cp, 1, op.kind == LOp::Load ? op.g->load_group : op.kind == LOp::StoreZ || op.kind == LOp::DepthOut ? op.g->store_z_group : op.g->store_group, 0, nullptr);
++            wgpuComputePassEncoderSetBindGroup(cp, 1, op.kind == LOp::Load ? op.g->load_group : op.kind == LOp::DepthOut ? op.g->sun_group : op.kind == LOp::StoreZ ? op.g->store_z_group : op.g->store_group, 0, nullptr);
+             wgpuComputePassEncoderDispatchWorkgroups(cp, op.x, op.y, 1);
+             break;
+         }
+@@ -4887,6 +4975,14 @@
+             wgpuCommandEncoderCopyTextureToTexture(enc, &from, &to, &size);
+             break;
+         }
++        case LOp::SunIn:
++        case LOp::SunOut: {  // op.y pages from page op.x, between memory and the buffer of the small depth copies
++            close();
++            const std::uint64_t mem = std::uint64_t{op.x} * 8192, own = std::uint64_t{op.x - op.param} * 8192, size = std::uint64_t{op.y} * 8192;
++            if (op.kind == LOp::SunIn) wgpuCommandEncoderCopyBufferToBuffer(enc, c.vram, mem, g_sun.buffer, own, size);
++            else wgpuCommandEncoderCopyBufferToBuffer(enc, g_sun.buffer, own, c.vram, mem, size);
++            break;
++        }
+         case LOp::Blit: {  // a local copy from one picture on the card to another
+             close();
+             WGPUTexelCopyTextureInfo from = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT, to = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
+@@ -5112,7 +5208,7 @@
+                  static_cast<unsigned long long>(s.fed_other), static_cast<unsigned long long>(s.fed_self), static_cast<unsigned long long>(s.copy_px), static_cast<unsigned long long>(s.fed_refused),
+                  static_cast<unsigned long long>(s.top_byte_kept));
+     if (g_copy_card) std::fprintf(stderr, "[hw-live] local copies made by the card from one picture to another: %llu (%llu px), %llu into a new picture\n", static_cast<unsigned long long>(g_card_copies), static_cast<unsigned long long>(g_card_copy_px), static_cast<unsigned long long>(g_card_copy_new));
+-    if (sun_on()) std::fprintf(stderr, "[hw-live] small copies of a depth picture made by the card straight into memory: %llu\n", static_cast<unsigned long long>(g_sun_copies));
++    if (sun_on()) std::fprintf(stderr, "[hw-live] small copies of a depth picture made by the card into a buffer of their own: %llu; %llu times pages came in, %llu went back to memory, %llu reads of the EE taken from it\n", static_cast<unsigned long long>(g_sun_copies), static_cast<unsigned long long>(g_sun_in), static_cast<unsigned long long>(g_sun_out), static_cast<unsigned long long>(g_sun_read));
+     if (g_copy_part) std::fprintf(stderr, "[hw-live] palette loads next to a picture on the card that read none of its bytes: %llu\n", static_cast<unsigned long long>(g_clut_exact));
+     if (g_copy_part) std::fprintf(stderr, "[hw-live] local copies out of a picture on the card: %llu rectangles written back (%llu px), %llu copies took the whole picture\n", static_cast<unsigned long long>(g_copy_parts), static_cast<unsigned long long>(g_copy_part_px), static_cast<unsigned long long>(g_copy_whole));
+     if (g_dsta_write) std::fprintf(stderr, "[hw-live] batches with a shape blended by an alpha over 0x80 that went to the painter: %llu\n", static_cast<unsigned long long>(g_over_alpha));
+@@ -5359,6 +5455,7 @@
+ void live_painter(const LiveBatch &) {}
+ void live_reader(std::uint64_t, std::uint64_t) {}
+ bool live_copy_source(std::uint32_t, std::uint32_t, std::uint32_t, int, int, int, int) { return false; }
++bool live_sun_holds(std::uint64_t, std::uint64_t, WGPUBuffer &, std::uint64_t &) { return false; }
+ bool live_copy_depth(std::uint32_t, std::uint32_t, std::uint32_t, int, int, std::uint32_t, std::uint32_t, std::uint32_t, int, int, int, int, std::uint64_t, std::uint64_t) { return false; }
+ bool live_page_source(std::uint64_t, std::uint64_t) { return false; }
+ bool live_clut_source(std::uint64_t, std::uint64_t, std::uint32_t, std::uint32_t, std::uint32_t) { return false; }
+diff --git a/runtime/src/gs/gpu/hwdraw.hpp b/runtime/src/gs/gpu/hwdraw.hpp
+--- a/runtime/src/gs/gpu/hwdraw.hpp
++++ b/runtime/src/gs/gpu/hwdraw.hpp
+@@ -100,6 +100,7 @@
+ bool live_page_source(std::uint64_t lo, std::uint64_t hi);
+ bool live_clut_source(std::uint64_t lo, std::uint64_t hi, std::uint32_t cbp, std::uint32_t cpsm, std::uint32_t csm);  // a palette load: as above, by its exact bytes
+ // true: the card copied the rectangle of one of its depth pictures straight into 32-bit memory at [lo, hi) (what it held newer there went back first)
++bool live_sun_holds(std::uint64_t lo, std::uint64_t hi, WGPUBuffer &buffer, std::uint64_t &at);  // [lo, hi) is newest in the buffer of the small depth copies: read it there, at `at`
+ bool live_copy_depth(std::uint32_t sbp, std::uint32_t sbw, std::uint32_t spsm, int sx, int sy, std::uint32_t dbp, std::uint32_t dbw, std::uint32_t dpsm, int dx, int dy, int w, int h, std::uint64_t lo, std::uint64_t hi);
+ bool live_copy_card(std::uint32_t sbp, std::uint32_t sbw, std::uint32_t spsm, int sx, int sy, std::uint32_t dbp, std::uint32_t dbw, std::uint32_t dpsm, int dx, int dy, int w, int h);  // true: the card made the copy
+ void live_writer(std::uint64_t lo, std::uint64_t hi);  // someone overwrites graphics memory [lo, hi) here
+diff --git a/runtime/src/gs/gpu/hwdraw_sync.wgsl b/runtime/src/gs/gpu/hwdraw_sync.wgsl
+--- a/runtime/src/gs/gpu/hwdraw_sync.wgsl
++++ b/runtime/src/gs/gpu/hwdraw_sync.wgsl
+@@ -47,6 +47,9 @@
+ }
+ 
+ //SUN_BEGIN
++// The words it writes live in a buffer of their own that stands for some pages of graphics memory (hwdraw.cpp, sun_hold); prm(9) = the first word of those pages.
++@group(1) @binding(1) var<storage, read_write> sun: array<atomic<u32>>;
++
+ // hw_depth_out: a local copy of a rectangle of the target's depth into 32- or 24-bit memory, in one step (hw_store_z, then the chip's copy, give the same words: a 24-bit read
+ // has its top byte 0). Parameters: prm(0), prm(1), prm(2) = base, width and format of the destination, prm(3), prm(4) = x, y there, prm(5), prm(6) = size, prm(7), prm(8) = x, y in the picture.
+ @compute @workgroup_size(8, 8)
+@@ -55,7 +58,9 @@
+         return;
+     }
+     let d = textureLoad(depth_in, vec2<i32>(i32(prm(7u) + gid.x), i32(prm(8u) + gid.y)), 0);
+-    write_sample(prm(2u), prm(0u), prm(1u), prm(3u) + gid.x, prm(4u) + gid.y, 0u, u32(clamp(d * 16777216.0, 0.0, 16777215.0)));
++    let l = locate(prm(2u), prm(0u), prm(1u), prm(3u) + gid.x, prm(4u) + gid.y);
++    let w = l.word - prm(9u);
++    atomicXor(&sun[w], (atomicLoad(&sun[w]) ^ u32(clamp(d * 16777216.0, 0.0, 16777215.0))) & l.mask);
+ }
+ //SUN_END
+ 
+diff --git a/runtime/src/gs/gpu/gpu.cpp b/runtime/src/gs/gpu/gpu.cpp
+--- a/runtime/src/gs/gpu/gpu.cpp
++++ b/runtime/src/gs/gpu/gpu.cpp
+@@ -6663,13 +6663,18 @@
+         slot.buffer = make_buffer(bytes, WGPUBufferUsage_MapRead | WGPUBufferUsage_CopyDst);
+     }
+     flush_all();
+-    if (g_live) hw::live_position(static_cast<std::uint32_t>(g_commands.size())), hw::live_reader(offset, static_cast<std::uint64_t>(offset) + bytes);
++    WGPUBuffer from = g_scale == 1 ? g_vram : g_scratch;
++    std::uint64_t at = offset;
++    if (g_live) {
++        hw::live_position(static_cast<std::uint32_t>(g_commands.size()));
++        if (g_scale != 1 || !hw::live_sun_holds(offset, std::uint64_t{offset} + bytes, from, at)) hw::live_reader(offset, static_cast<std::uint64_t>(offset) + bytes);
++    }
+     if (g_scale != 1) dispatch_linear(kResolve, bytes / 4, push_params({offset / 4}));
+     submit();
+     post::drain();
+     wt::Scope s(wt::kCopy);
+     WGPUCommandEncoder enc = wgpuDeviceCreateCommandEncoder(g_device, nullptr);
+-    wgpuCommandEncoderCopyBufferToBuffer(enc, g_scale == 1 ? g_vram : g_scratch, offset, slot.buffer, 0, bytes);
++    wgpuCommandEncoderCopyBufferToBuffer(enc, from, at, slot.buffer, 0, bytes);
+     WGPUCommandBuffer cmd = wgpuCommandEncoderFinish(enc, nullptr);
+     slot.index = wgpuQueueSubmitForIndex(g_queue, 1, &cmd);
+     wgpuCommandBufferRelease(cmd);
+@@ -6740,10 +6745,15 @@
+ void download(std::uint8_t *memory, std::uint32_t offset, std::uint32_t bytes) {
+     submit_early::g_last_download = frame_count();
+     flush_all();
+-    if (g_live) hw::live_position(static_cast<std::uint32_t>(g_commands.size())), hw::live_reader(offset, static_cast<std::uint64_t>(offset) + bytes);
++    WGPUBuffer from = g_vram;
++    std::uint64_t at = offset;
++    if (g_live) {
++        hw::live_position(static_cast<std::uint32_t>(g_commands.size()));
++        if (g_scale != 1 || !hw::live_sun_holds(offset, std::uint64_t{offset} + bytes, from, at)) hw::live_reader(offset, static_cast<std::uint64_t>(offset) + bytes);
++    }
+     if (g_scale == 1) {
+         submit();
+-        read_back(g_vram, bytes, memory + offset, offset);
++        read_back(from, bytes, memory + offset, at);
+         return;
+     }
+     dispatch_linear(kResolve, bytes / 4, push_params({offset / 4}));

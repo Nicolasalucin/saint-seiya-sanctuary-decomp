@@ -1,0 +1,31 @@
+diff --git a/runtime/src/gs/gs.cpp b/runtime/src/gs/gs.cpp
+--- a/runtime/src/gs/gs.cpp
++++ b/runtime/src/gs/gs.cpp
+@@ -2613,13 +2613,15 @@
+ #ifdef PS2_GPU
+     // settle-fast (patch 21): the emulation thread is waiting for the parked 8x8 bytes; settle them now (waiting for the card if needed)
+     const auto serve_settle = [](bool wait) {
+-        if (!g_settle_ask.load(std::memory_order_acquire)) return;
+-        const std::uint32_t asked = g_settle_ask.load(std::memory_order_relaxed);  // the ticket (never 0)
++    for (std::uint32_t asked; (asked = g_settle_ask.load(std::memory_order_acquire)) != 0;) {  // the ticket (never 0)
+         const bool was = !nonblock::g_parked.empty();
+         if (wait) settle_parked(2, asked);
+         else settle_parked(1);
++        bool again = false;
+         if (nonblock::g_parked.empty() || static_cast<std::int32_t>(nonblock::g_parked.front().ticket - asked) > 0) {
+-            g_settle_ask.store(0, std::memory_order_relaxed);
++            // landing the asked ticket lets the emulation thread go on: it may have asked for the next one already, and that ask must stay
++            std::uint32_t expected = asked;
++            again = !g_settle_ask.compare_exchange_strong(expected, 0, std::memory_order_seq_cst);
+             ++g_settle_fast_n[!was ? 2 : wait ? 0 : 1];
+             const std::uint64_t all = g_settle_fast_n[0] + g_settle_fast_n[1] + g_settle_fast_n[2];
+             if (all % 500 == 0)
+@@ -2627,6 +2629,8 @@
+                              static_cast<unsigned long long>(all), static_cast<unsigned long long>(g_settle_fast_n[0]),
+                              static_cast<unsigned long long>(g_settle_fast_n[1]), static_cast<unsigned long long>(g_settle_fast_n[2]));
+         }
++        if (!again) return;
++    }
+     };
+     serve_settle(true);
+ #endif

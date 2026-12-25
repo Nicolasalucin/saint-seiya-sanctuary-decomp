@@ -1,0 +1,110 @@
+diff --git a/runtime/src/gs/armor_damage_types.hpp b/runtime/src/gs/armor_damage_types.hpp
+--- a/runtime/src/gs/armor_damage_types.hpp
++++ b/runtime/src/gs/armor_damage_types.hpp
+@@ -1,6 +1,7 @@
+ // SPDX-License-Identifier: GPL-3.0-or-later
+ #pragma once
+ 
++#include <cmath>
+ #include <cstdint>
+ #include <cstdio>
+ #include <cstdlib>
+@@ -171,6 +172,47 @@ struct Home {
+     }
+ };
+ 
++inline constexpr std::uint32_t kNeedles = 15;
++
++// A needle moves aside from each of the others in turn, and away from one can be onto another. If it ends nearer than kClear to one, `find` takes it to the
++// nearest place along the armour where it is not; with no such place it stays.
++struct Room {
++    static constexpr float kClear = 0.5f;  // a hole and its rim are some 0.34 across
++    float at[kNeedles][3]{};
++    int count = 0;
++    void add(const float *p) {
++        if (count == static_cast<int>(kNeedles)) return;
++        for (int i = 0; i < 3; ++i) at[count][i] = p[i];
++        ++count;
++    }
++    bool clear(const float *p) const {
++        for (int k = 0; k < count; ++k) {
++            float far = 0.0f;
++            for (int i = 0; i < 3; ++i) far += (p[i] - at[k][i]) * (p[i] - at[k][i]);
++            if (far < kClear * kClear) return false;
++        }
++        return true;
++    }
++    bool find(float *p, const float *n) const {  // n: out of the armour, of length 1
++        if (clear(p)) return false;
++        const int least = std::fabs(n[0]) < std::fabs(n[1]) ? (std::fabs(n[0]) < std::fabs(n[2]) ? 0 : 2) : (std::fabs(n[1]) < std::fabs(n[2]) ? 1 : 2);
++        float u[3] = {}, size = 0.0f;
++        for (int i = 0; i < 3; ++i) u[i] = (i == least ? 1.0f : 0.0f) - n[least] * n[i], size += u[i] * u[i];
++        size = std::sqrt(size);
++        for (float &x : u) x /= size;
++        const float w[3] = {n[1] * u[2] - n[2] * u[1], n[2] * u[0] - n[0] * u[2], n[0] * u[1] - n[1] * u[0]};
++        for (int ring = 1; ring <= 10; ++ring)
++            for (int k = 0; k < 16; ++k) {
++                const float turn = 0.3926991f * static_cast<float>(k), c = 0.1f * ring * std::cos(turn), s = 0.1f * ring * std::sin(turn);
++                const float to[3] = {p[0] + c * u[0] + s * w[0], p[1] + c * u[1] + s * w[1], p[2] + c * u[2] + s * w[2]};
++                if (!clear(to)) continue;
++                for (int i = 0; i < 3; ++i) p[i] = to[i];
++                return true;
++            }
++        return false;
++    }
++};
++
+ // When a body fades away (Shaka and Mu step out of sight) the game blends its lit mesh with a fixed factor, and the vertices of that mesh, that comes right
+ // before the reflection, bring alpha 0. The reflection adds nothing over the 0 that this leaves in the picture, and the marks, that go on it, have to go too.
+ struct Fade {
+@@ -181,7 +223,7 @@ struct Fade {
+ // What the shader reads of a fighter (hwdraw.cpp copies it next to the setups of the draw): kHead words and then kMarkWords for each mark.
+ // VU1's thread writes a new slot only when something changes, some times a second at most; a vertex says its slot, so the drawing thread, frames behind,
+ // still finds the one it was made with.
+-inline constexpr std::uint32_t kNeedles = 15, kOthers = 8, kMarks = kNeedles + kOthers, kHead = 6, kMarkWords = 6, kWords = 144, kSlots = 256;
++inline constexpr std::uint32_t kOthers = 8, kMarks = kNeedles + kOthers, kHead = 6, kMarkWords = 6, kWords = 144, kSlots = 256;
+ static_assert(kHead + kMarks * kMarkWords == kWords);
+ inline std::uint32_t g_slots[kSlots][kWords];
+ 
+diff --git a/runtime/src/vu_wounds.inc b/runtime/src/vu_wounds.inc
+--- a/runtime/src/vu_wounds.inc
++++ b/runtime/src/vu_wounds.inc
+@@ -612,6 +612,12 @@ bool carries(Mark &m, const Fighter &f, std::uint16_t b, std::uint32_t v, std::u
+ }
+ 
+ constexpr float kApart = 0.95f;  // between two needles on the same bone
++[[gnu::noinline]] void make_room(const Fighter &f, Mark &m) {
++    if (m.type != dmg::kNeedle) return;
++    dmg::Room room;
++    for (const Mark &o : f.marks) if (&o != &m && o.type == dmg::kNeedle && o.group == m.group) room.add(o.p);
++    room.find(m.p, m.n);
++}
+ void place(Fighter &f, Aim &a) {  // a mark where the search ended
+     if (astray(f, a)) return;
+     const bool needle = a.type == dmg::kNeedle;
+@@ -659,6 +665,7 @@ void place(Fighter &f, Aim &a) {  // a mark where the search ended
+             for (int i = 0; i < 3; ++i) m.p[i] += (kApart - far) * v[i];
+         }
+     }
++    make_room(f, m);
+     if (logging())
+         std::fprintf(stderr, "[marca] cuadro %u id %u tipo %u forma %u.%u grupo %u hueso %u alto=%.2f medio=%.2f puntaje=%.2f p=%.2f,%.2f,%.2f\n",
+                      g_frames.load(), f.id, static_cast<unsigned>(m.type), static_cast<unsigned>(m.shape), static_cast<unsigned>(a.many),
+diff --git a/tests/armor_damage.cpp b/tests/armor_damage.cpp
+--- a/tests/armor_damage.cpp
++++ b/tests/armor_damage.cpp
+@@ -96,6 +96,14 @@ int main() {
+     fade.lit(31, 0), check(fade.gone, "a body that fades away takes them along");
+     fade.lit(31, 0x80), check(!fade.gone, "the one drawn after it keeps its own");
+     fade.lit(0, 0), check(!fade.gone, "an empty strip says nothing");
++    // Antares on Shiryu, with threads: the sixth needle moved aside from the first two and ended 0.21 from the first
++    Room room;
++    const float out[3] = {0.0f, -1.0f, 0.0f}, five[5][3] = {{-0.10f, -0.93f, -0.08f}, {0.07f, -0.84f, 0.93f}, {-0.84f, -1.03f, 0.73f}, {0.17f, -0.80f, -0.99f}, {-0.72f, -1.20f, -1.03f}};
++    float sixth[3] = {0.09f, -0.92f, 0.01f}, alone[3] = {2.0f, -0.92f, 0.01f};
++    for (const float *p : five) room.add(p);
++    check(!room.clear(sixth) && room.find(sixth, out) && room.clear(sixth), "two needles never end one onto the other");
++    check(std::fabs(sixth[0] - 0.09f) < 0.6f && sixth[1] == -0.92f && std::fabs(sixth[2] - 0.01f) < 0.6f, "it goes to a place near, along the armour");
++    check(!room.find(alone, out) && alone[0] == 2.0f, "one with room of its own does not move");
+     // Shiryu thrown by the claws of Shaina: the bone of his chest went 2.5 from one frame to the next, and the older mark was still where it had been
+     Home older, claws, other;
+     check(!older.same(claws), "until their bones are seen, nothing is known");

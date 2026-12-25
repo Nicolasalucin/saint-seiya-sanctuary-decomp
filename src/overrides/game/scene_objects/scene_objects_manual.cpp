@@ -7535,7 +7535,7 @@ bool object_handle_event_1001_1000_5(Cpu &c, std::uint32_t depth) {
 }
 
 // FUN_001D8530 y FUN_001AA680: *(a0 + 432) = *a1 y *(a0 + 208) = *a1 (Vec4). FUN_001474E0: *a0 = *a1; devuelve a0.
-bool object_set_vec4_432(Cpu &c, std::uint32_t) {
+bool object_set_vec4_432_001D8530(Cpu &c, std::uint32_t) {
     ld128(reg(c, a1) & ~15u, c.r[v1]);
     c.budget -= 3;
     const std::uint32_t back = reg(c, ra);
@@ -11211,7 +11211,7 @@ L_001E47A0:;
 }
 
 // FUN_001E48A0: pone a0+724 = 0, +728 = a2, +704 = 1, +680 = 0, +702 = 0; recorre u16(+700) elementos de 48 bytes a partir de
-// *(a0+672) (byte +36 = 0 y FUN_0032F1C0 sobre *(a0+676)+112); llama FUN_0021CE90(a0, a1, 0); si *(a0+728) != 0 copia 4 filas
+// *(a0+672) (byte +36 = 0 y FUN_0032F1C0 sobre *(a0+676)+112); llama call_method128_0021CE90(a0, a1, 0); si *(a0+728) != 0 copia 4 filas
 // de *(a0+728)+64.. a una Mat4 de FUN_00322CE0 y guarda un Vec4 en +736; deja +680 = 0xC2C60000 (float -99.0). Confianza: baja.
 bool object_reset_slots_and_load_mat4(Cpu &c, std::uint32_t depth) {
     enter(c, 160, 64);
@@ -17328,7 +17328,7 @@ bool object_advance_and_update_matrix(Cpu &c, std::uint32_t depth) {
 // FUN_001EE410(a0, a1, a2): llama FUN_001AF5B0() cuatro veces y convierte cada resultado n a float (si n < 0, como (n>>1 | n&1) * 2): r1 -> *(a0+720) = 0.0 + c0 * (float(r1) / 4294967296.0)
 // con c0 = el float 0x40490FDB; r2 -> *(a0+724) = c1 + c1 * (float(r2) / 4294967296.0) con c1 = el float 0x3BA3D70A; si el bit 0 de r3 es 1, niega el bit de signo de *(a0+724);
 // con r4: FUN_00323B10(sp+96, sp+80) con f12 = float(r4) / 4294967296.0 y sp+80 = (el float 0x3DCCCCCD, el float 0x3D4CCCCD, 0, 1.0); copia 16 bytes de sp+96 a a0+656 y
-// (0, 0, 0, 1.0) a a0+672, pone *(a0+644) = 0 y llama FUN_0021E740(a0, a1, a2). El valor de retorno (v0) es el que deje FUN_0021E740. Evidencia: traduccion. Confianza: baja.
+// (0, 0, 0, 1.0) a a0+672, pone *(a0+644) = 0 y llama call_method120_0021E740(a0, a1, a2). El valor de retorno (v0) es el que deje call_method120_0021E740. Evidencia: traduccion. Confianza: baja.
 bool object_scale_four_results_and_call(Cpu &c, std::uint32_t depth) {
     enter(c, 128, 48);
     save(c, s2, 32);
@@ -41282,7 +41282,7 @@ bool vec_func_00216DF0(Cpu &c, std::uint32_t depth) {
 // ejecuta el bloque siguiente (si no, se lo salta y la funcion sigue en FUN_001FB1A0). Bloque: si 16.0 < f < 45.0, a los floats de
 // a0+16, +20 y +24 les suma 0.0, 2.0*f12 y 0.0 y escribe 1.0 en a0+28 (f12 no se inicializa aqui; quien lo fija no esta comprobado).
 // Despues llama FUN_001FB1A0(a0); si *(gp-28968) != 0: llama *(*(*(a0+176)+144)+80) (si *(a0+176) != 0; si devuelve 0 pone
-// *(a0+176) = 0), FUN_001F9CC0(a0+180) y FUN_001F9AA0(a0+188). Evidencia: traduccion. Confianza: baja.
+// *(a0+176) = 0), clear_slot_if_method80_zero_001F9CC0(a0+180) y FUN_001F9AA0(a0+188). Evidencia: traduccion. Confianza: baja.
 bool object_update_position_and_clear(Cpu &c, std::uint32_t depth) {
     enter(c, 48, 16);
     c.f[1] = 0u;

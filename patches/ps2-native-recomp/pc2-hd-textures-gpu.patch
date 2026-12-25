@@ -1,0 +1,165 @@
+diff --git a/runtime/src/gs/gpu/gpu.cpp b/runtime/src/gs/gpu/gpu.cpp
+--- a/runtime/src/gs/gpu/gpu.cpp
++++ b/runtime/src/gs/gpu/gpu.cpp
+@@ -2682,7 +2682,7 @@
+ void init() {
+     g_tex_mods = false;
+     g_pool_words = 0;
+-    if (texture_mods::list().empty() || hw::enabled()) return;
++    if (texture_mods::list().empty() || (hw::enabled() && g_bench.configured)) return;  // the replay of one frame on the card stays as it was: it has no pictures
+     WGPULimits limits = WGPU_LIMITS_INIT;
+     wgpuDeviceGetLimits(g_device, &limits);
+     const std::uint64_t other = static_cast<std::uint64_t>(kCachedWords) + kDecodedWords + (g_tex_overrides_enabled ? kDecodedOverrideWords : 0);
+@@ -3334,12 +3334,21 @@
+     const std::uint32_t prims = static_cast<std::uint32_t>(b.prims.size() / kPrimWords);
+     if (g_live) {  // the card takes the batch, or the painter does and the card's pictures are told what it reads and writes
+         static_assert(sizeof(Range) == 16, "the card path reads the texture ranges as pairs of 64-bit numbers");
++        if (g_tex_mods && b.route == 1)  // the mods' larger pictures: set-up word 24 gets their place in `decoded`, for the card (hw::Context::pictures) and the painter alike
++            for (std::size_t i = 0; i + kSetupWords <= b.setups.size(); i += kSetupWords) texmods::resolve(b.setups.data() + i);
+         hw::live_position(static_cast<std::uint32_t>(g_commands.size()));
+         const hw::LiveBatch lb{b.prims.data(), prims, b.setups.data(), static_cast<std::uint32_t>(b.setups.size() / kSetupWords), b.fbp, b.fbw, b.fpsm, b.zbp, b.zpsm, b.zte, b.zwrite,
+                                b.minx, b.miny, b.maxx, b.maxy, reinterpret_cast<const std::uint64_t *>(g_batch_reads.data()), static_cast<std::uint32_t>(g_batch_reads.size()), frame_count()};
+         hw::pal_write(b.fbp, b.fbw, b.fpsm, b.minx, b.miny, b.maxx, b.maxy);  // the palette record sees what this batch overwrites
+         if (b.zwrite) hw::pal_write(b.zbp, b.fbw, b.zpsm, b.minx, b.miny, b.maxx, b.maxy);
+         if (b.route == 1 && hw::live_batch(lb)) {
++            if (tex_mirror()) {  // the mirror on this side does not see what the card draws: a texture over these pages is not the one that was uploaded
++                const Range colour = pages(b.fbp, b.fbw, b.fpsm, b.minx, b.miny, b.maxx, b.maxy), depth = pages(b.zbp, b.fbw, b.zpsm, b.minx, b.miny, b.maxx, b.maxy);
++                mark_rendered(colour);
++                if (b.zwrite) mark_rendered(depth);
++                if (g_dec_on) stamp_pages(colour, true);
++                if (g_dec_on && b.zwrite) stamp_pages(depth, true);
++            }
+             reset_batch();
+             return;
+         }
+@@ -5462,6 +5471,8 @@
+     ensure_capacity();
+     if (hw::enabled() && !g_bench.configured && os::env("PS2_GPU_HW_LIVE") != "0") {  // PS2_GPU_HW=1 without the bench draws the running game's plain shapes on the card
+         hw::Context hc{g_device, g_queue, g_vram, g_tables, g_clut, g_scratch, g_cache, g_layout, {}, kUpload, kLoadClut, kRaster, kDecode, kSnapshot, g_scale, nullptr, bytes_of_vram(), kGsShader};
++        hc.pictures = g_tex_mods ? g_decoded : nullptr;
++        hc.pictures_alpha = g_tex_mods;
+         g_live = hw::live_init(hc);
+     }
+     g_mode = m;
+diff --git a/runtime/src/gs/gpu/hwdraw.hpp b/runtime/src/gs/gpu/hwdraw.hpp
+--- a/runtime/src/gs/gpu/hwdraw.hpp
++++ b/runtime/src/gs/gpu/hwdraw.hpp
+@@ -47,6 +47,8 @@
+     void (*read_vram)(std::vector<std::uint32_t> &out) = nullptr;  // copies graphics memory to the processor (for the judge)
+     const std::vector<std::uint32_t> *painter_vram = nullptr;  // graphics memory after the painter's replay of the same frame
+     void (*read_before)(std::vector<std::uint32_t> &out) = nullptr;  // graphics memory as it was before the frame (the copy the replays start from)
++    WGPUBuffer pictures = nullptr;  // decoded textures that set-up word 24 may point into (null: no set-up has one)
++    bool pictures_alpha = false;  // the alpha of such a picture may differ from that of the texture in graphics memory
+ };
+ 
+ // PS2_GPU_HW_DIFF=1 makes the replay of a captured frame do only what tests/hwalpha.cpp needs: the painter once, the card path once,
+diff --git a/runtime/src/gs/gpu/hwdraw.cpp b/runtime/src/gs/gpu/hwdraw.cpp
+--- a/runtime/src/gs/gpu/hwdraw.cpp
++++ b/runtime/src/gs/gpu/hwdraw.cpp
+@@ -2037,7 +2037,7 @@
+     ds.format = WGPUTextureFormat_Depth32Float;
+     ds.depthWriteEnabled = (depth_only ? true : alpha_only ? false : (l.zwrite && !l.two_pass)) ? WGPUOptionalBool_True : WGPUOptionalBool_False;
+     ds.depthCompare = l.ztest == 0 ? WGPUCompareFunction_Always : l.ztest == 1 ? WGPUCompareFunction_GreaterEqual : WGPUCompareFunction_Greater;
+-    WGPUConstantEntry k[9];
++    WGPUConstantEntry k[10];
+     for (auto &e : k) e = WGPU_CONSTANT_ENTRY_INIT;
+     k[0].key = sv("DEPTH_ONLY");
+     k[0].value = depth_only ? 1.0 : 0.0;
+@@ -2063,10 +2063,12 @@
+     k[7] = rk;
+     k[8].key = sv("DSTA");
+     k[8].value = l.dst_a && !depth_only && !alpha_only ? 1.0 : 0.0;
++    k[9].key = sv("PICTURES");
++    k[9].value = g_gpu.ctx && g_gpu.ctx->pictures ? 1.0 : 0.0;
+     WGPUFragmentState fs = WGPU_FRAGMENT_STATE_INIT;
+     fs.module = g_gpu.render_module;
+     fs.entryPoint = sv(dual ? "fs_dual" : "fs");
+-    fs.constantCount = 9;
++    fs.constantCount = 10;
+     fs.constants = k;
+     fs.targetCount = 1;
+     fs.targets = &ct;
+@@ -3402,6 +3404,7 @@
+ // without the test (one pass, no cut). `refinable` says the setup is worth looking at, `alt_look_of` gives the look without the test.
+ bool refinable(const std::uint32_t *s, const Look &l) {
+     if (!l.ok || l.skip || !split_draws(l)) return false;
++    if (g_gpu.ctx && g_gpu.ctx->pictures_alpha) return false;  // the palette's alpha range says nothing about a replacement picture
+     const std::uint32_t atst = s[7] & 7u;
+     static const std::string only_tbp = os::env("PS2_GPU_HW_PAL_TBP");  // debugging aid: only textures at these bases (comma separated) are refined
+     if (!only_tbp.empty() && ("," + only_tbp + ",").find("," + std::to_string(s[12]) + ",") == std::string::npos) return false;
+@@ -3791,7 +3794,7 @@
+     for (std::uint32_t i = 0; i < nset; ++i) {
+         std::uint32_t *w = LV.setups.data() + static_cast<std::size_t>(base + i) * kHwSetup;
+         std::memcpy(w, b.setups + static_cast<std::size_t>(i) * kSetupWords, kSetupWords * 4);
+-        w[24] = 0xFFFFFFFFu;
++        if (!LV.ctx.pictures || fed[i]) w[24] = 0xFFFFFFFFu;
+         w[40] = looks[i].alpha_out ? 1u : 0u;
+         w[41] = fed[i] ? 3u : 0u;  // the shader reads this setup's texels from the picture bound as src_tex, and those past its edge from memory
+     }
+@@ -4449,7 +4452,7 @@
+     WGPUBindGroupEntry re[7] = {};
+     for (int i = 0; i < 7; ++i) re[i] = WGPU_BIND_GROUP_ENTRY_INIT, re[i].binding = static_cast<std::uint32_t>(i), re[i].size = WGPU_WHOLE_SIZE;
+     re[0].buffer = LV.sbuf;
+-    re[1].buffer = LV.dummy_buf;
++    re[1].buffer = LV.ctx.pictures ? LV.ctx.pictures : LV.dummy_buf;
+     re[2].buffer = view_buf ? view_buf : g.view_buf;
+     re[3].buffer = c.vram;
+     re[4].buffer = c.tables;
+@@ -4483,7 +4486,7 @@
+     WGPUBindGroupEntry re[7] = {};
+     for (int i = 0; i < 7; ++i) re[i] = WGPU_BIND_GROUP_ENTRY_INIT, re[i].binding = static_cast<std::uint32_t>(i), re[i].size = WGPU_WHOLE_SIZE;
+     re[0].buffer = LV.sbuf;
+-    re[1].buffer = LV.dummy_buf;
++    re[1].buffer = LV.ctx.pictures ? LV.ctx.pictures : LV.dummy_buf;
+     re[2].buffer = g.view_buf;
+     re[3].buffer = c.vram;
+     re[4].buffer = c.tables;
+diff --git a/runtime/src/gs/gpu/hwdraw.wgsl b/runtime/src/gs/gpu/hwdraw.wgsl
+--- a/runtime/src/gs/gpu/hwdraw.wgsl
++++ b/runtime/src/gs/gpu/hwdraw.wgsl
+@@ -40,6 +40,7 @@
+ override DSTA: bool = false;  // the chip's factor C is the alpha already in the picture: read from the picture's copy bound as src_tex
+ override BINV: bool = false;  // BMODE 1: the card's factor for the colour is one minus the blend factor
+ override RND: f32 = 0.0;  // BMODE 1: the shift, in levels of the result (PS2_GPU_HW_ROUND, 0 = off)
++override PICTURES: bool = false;  // setup word 24 may point to a whole picture in `decoded` (bits 28..30: how many times its side is doubled)
+ override DEPTH_ONLY: bool = false;  // the second draw of a shape whose depth write depends on its alpha test: depth only, discards what failed
+ 
+ const STRIDE: u32 = 48u;
+@@ -315,7 +316,36 @@
+         let from_target = DIRECT && (setups[b + 41u] & 1u) != 0u;
+         let edge_mem = (setups[b + 41u] & 2u) != 0u;
+         var t: vec4<f32>;
+-        if ((flags & F_BILINEAR) == 0u || PROBE == 1u) {
++        if (PICTURES && !from_target && dec != 0xFFFFFFFFu) {  // a picture the processor put there, as large as it wants; same steps as below, on its own grid
++            let hs = (dec >> 28u) & 7u;
++            let at = dec & 0x0FFFFFFFu;
++            let row = tw + hs;
++            let pw = i32(1u << (tw + hs));
++            let ph = i32(1u << (th + hs));
++            let nu = minu << hs;
++            let xu = ((maxu + 1u) << hs) - 1u;
++            let nv = minv << hs;
++            let xv = ((maxv + 1u) << hs) - 1u;
++            let uh = u * f32(1u << hs);
++            let vh = vv * f32(1u << hs);
++            if ((flags & F_BILINEAR) == 0u || PROBE == 1u) {
++                let x = u32(wrap_coord(i32(floor(uh)), pw, mu, nu, xu));
++                let y = u32(wrap_coord(i32(floor(vh)), ph, mv, nv, xv));
++                t = unpack(decoded[at + (y << row) + x]);
++            } else {
++                let uu = uh - 0.5;
++                let vf = vh - 0.5;
++                let x0 = i32(floor(uu));
++                let y0 = i32(floor(vf));
++                let xa = u32(wrap_coord(x0, pw, mu, nu, xu));
++                let xb = u32(wrap_coord(x0 + 1, pw, mu, nu, xu));
++                let ya = u32(wrap_coord(y0, ph, mv, nv, xv)) << row;
++                let yb = u32(wrap_coord(y0 + 1, ph, mv, nv, xv)) << row;
++                let top = mix(unpack(decoded[at + ya + xa]), unpack(decoded[at + ya + xb]), uu - f32(x0));
++                let bottom = mix(unpack(decoded[at + yb + xa]), unpack(decoded[at + yb + xb]), uu - f32(x0));
++                t = floor(clamp(mix(top, bottom, vf - f32(y0)) + vec4<f32>(0.5), vec4<f32>(0.0), vec4<f32>(255.0)));
++            }
++        } else if ((flags & F_BILINEAR) == 0u || PROBE == 1u) {
+             let x = u32(wrap_coord(i32(floor(u)), sw, mu, minu, maxu));
+             let y = u32(wrap_coord(i32(floor(vv)), sh, mv, minv, maxv));
+             if (from_target) {

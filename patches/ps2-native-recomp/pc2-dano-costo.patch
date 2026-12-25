@@ -1,0 +1,188 @@
+--- a/runtime/src/gs/gpu/hwdraw.wgsl
++++ b/runtime/src/gs/gpu/hwdraw.wgsl
+@@ -356,61 +356,60 @@
+ var<private> wound_k: f32 = 0.0;
+ var<private> dull: f32 = 0.0;
+ var<private> bare: bool = false;  // a drop, a stain or a plate: there is no armour under it
+-fn cell(c: vec3<f32>) -> vec3<f32> {  // a point fixed in each cell of the unit grid
+-    var v = vec3<u32>(vec3<i32>(c) + vec3<i32>(1024)) * 1664525u + 1013904223u;
+-    v.x += v.y * v.z;
+-    v.y += v.z * v.x;
+-    v.z += v.x * v.y;
+-    v ^= v >> vec3<u32>(16u);
+-    v.x += v.y * v.z;
+-    v.y += v.z * v.x;
+-    v.z += v.x * v.y;
+-    return vec3<f32>(v >> vec3<u32>(8u)) / 16777216.0;
+-}
+-// The cells around those points: x how far the nearest border is, y a number of the two cells that make it, z a number of this cell.
++fn cell(c: vec3<f32>) -> vec3<f32> {  // three numbers from 0 to 1, fixed for each cell of the unit grid
++    var v = fract(c * vec3<f32>(0.1031, 0.1030, 0.0973));
++    v += dot(v, v.yxz + 33.33);
++    return fract((v.xxy + v.yxx) * v.zyx);
++}
++// The cells around those points: x how far the nearest border is, y a number of the two cells that make it, z a number of this cell. Only the 8 nearest cells
++// are looked at, with their points kept off the walls: a third of the work of all 27, twice over, and a crack that breaks off here and there.
+ fn cells(p: vec3<f32>) -> vec3<f32> {
+-    let c = floor(p);
++    let c = floor(p - 0.5);
+     let f = p - c;
++    var to: array<vec3<f32>, 8>;
+     var best = 8.0;
+-    var mr = vec3<f32>(0.0);
+-    var mc = vec3<f32>(0.0);
+-    for (var i = 0; i < 27; i++) {
+-        let o = vec3<f32>(f32(i % 3 - 1), f32(i / 3 % 3 - 1), f32(i / 9 - 1));
+-        let r = o + cell(c + o) - f;
++    var mine = 0;
++    for (var i = 0; i < 8; i++) {
++        let o = vec3<f32>(f32(i & 1), f32((i >> 1u) & 1), f32(i >> 2u));
++        let r = o + 0.1 + 0.8 * cell(c + o) - f;
+         let d = dot(r, r);
++        to[i] = r;
+         if (d < best) {
+             best = d;
+-            mr = r;
+-            mc = o;
+-        }
+-    }
++            mine = i;
++        }
++    }
++    let mr = to[mine];
+     var border = 8.0;
+-    var pair = 0.0;
+-    for (var i = 0; i < 27; i++) {
+-        let o = mc + vec3<f32>(f32(i % 3 - 1), f32(i / 3 % 3 - 1), f32(i / 9 - 1));
+-        let r = o + cell(c + o) - f;
+-        let g = r - mr;
+-        if (dot(g, g) > 1e-5) {
+-            let e = dot(0.5 * (mr + r), normalize(g));
++    var other = mine;
++    for (var i = 0; i < 8; i++) {
++        let g = to[i] - mr;
++        if (i != mine) {
++            let e = 0.5 * dot(mr + to[i], normalize(g));
+             if (e < border) {
+                 border = e;
+-                pair = cell(2.0 * c + mc + o).x;
+-            }
+-        }
+-    }
+-    return vec3<f32>(border, pair, cell(c + mc + vec3<f32>(17.0)).y);
+-}
+-fn noise(p: vec3<f32>) -> f32 {  // smooth, 0 to 1
++                other = i;
++            }
++        }
++    }
++    let a = vec3<f32>(f32(mine & 1), f32((mine >> 1u) & 1), f32(mine >> 2u));
++    let b = vec3<f32>(f32(other & 1), f32((other >> 1u) & 1), f32(other >> 2u));
++    return vec3<f32>(border, cell(2.0 * c + a + b).x, cell(c + a + vec3<f32>(17.0)).y);
++}
++fn noises(p: vec3<f32>) -> vec3<f32> {  // three of them, smooth, 0 to 1
+     let c = floor(p);
+     let f = p - c;
+     let u = f * f * (3.0 - 2.0 * f);
+-    var s = 0.0;
++    var s = vec3<f32>(0.0);
+     for (var i = 0; i < 8; i++) {
+         let o = vec3<f32>(f32(i & 1), f32((i >> 1u) & 1), f32(i >> 2u));
+         let w = mix(1.0 - u, u, o);
+-        s += w.x * w.y * w.z * cell(c + o).x;
++        s += w.x * w.y * w.z * cell(c + o);
+     }
+     return s;
++}
++fn noise(p: vec3<f32>) -> f32 {
++    return noises(p).x;
+ }
+ fn coat(rgb: vec3<f32>, k: f32) {  // one more layer over what the wound already has
+     let a = k + wound_k * (1.0 - k);
+@@ -424,9 +423,20 @@
+     return (1.0 - smoothstep(h - 0.5 * px, h + 0.5 * px, e)) * sqrt(clamp(w / (0.6 * px), 0.0, 1.0));
+ }
+ fn vein_at(q: vec3<f32>) -> f32 {  // how far the surface where the noise crosses its middle is: a line as wide everywhere
+-    let n = noise(q);
+-    let g = vec3<f32>(noise(q + vec3<f32>(0.12, 0.0, 0.0)), noise(q + vec3<f32>(0.0, 0.12, 0.0)), noise(q + vec3<f32>(0.0, 0.0, 0.12))) - n;
+-    return abs(n - 0.5) / max(length(g) / 0.12, 0.25);
++    let c = floor(q);
++    let f = q - c;
++    let u = f * f * (3.0 - 2.0 * f);
++    let du = 6.0 * f * (1.0 - f);
++    var n = -0.5;
++    var g = vec3<f32>(0.0);  // its slope, out of the same 8 corners
++    for (var i = 0; i < 8; i++) {
++        let o = vec3<f32>(f32(i & 1), f32((i >> 1u) & 1), f32(i >> 2u));
++        let w = mix(1.0 - u, u, o);
++        let h = cell(c + o).x;
++        n += h * w.x * w.y * w.z;
++        g += h * (2.0 * o - 1.0) * du * vec3<f32>(w.y * w.z, w.x * w.z, w.x * w.y);
++    }
++    return abs(n) / max(length(g), 0.25);
+ }
+ fn turned(w: u32) -> vec3<f32> {  // a direction in 3 bytes
+     return normalize((vec3<f32>(f32(w & 255u), f32((w >> 8u) & 255u), f32((w >> 16u) & 255u)) - 128.0) / 127.0 + vec3<f32>(1e-5));
+@@ -498,16 +508,18 @@
+     }
+     let facing = smoothstep(0.10, 0.40, abs(normalize(in.normal).z));  // the lines close up at the edge of the figure
+     let near = facing * (1.0 - smoothstep(0.22, 0.45, px));  // and far away
+-    let rough = vec3<f32>(noise(p * 1.7), noise(p * 1.7 + 19.0), noise(p * 1.7 + 37.0)) - 0.5;
++    let rough = noises(p * 1.7) - 0.5;
+     let groove = metal * 0.09 * light + vec3<f32>(0.016, 0.012, 0.013);  // the dark of a crack keeps a little of the metal
++    // Every bone measures from its own middle, so all of them share what is near zero: the shifts inside noise() and cells() from here on were searched for so
++    // that, there too, each level covers or breaks about its share.
+     // What covers the armour in patches; together they never hide more than half of it. The shine is lost only where something is drawn: between the
+     // patches and the cracks the metal is the one of a whole armour, to the last bit
+     if (mental > 0.0) {
+         let from_ = 0.74 - 0.30 * mental;
+-        dull = 0.55 * smoothstep(from_, from_ + 0.18, noise(p * 0.45 + 61.0));
++        dull = 0.55 * smoothstep(from_, from_ + 0.18, noise(p * 0.45 + 70.8));
+     }
+     if (burn > 0.0) {
+-        let n = 0.65 * noise(p * 0.32 + 11.0) + 0.35 * noise(p * 0.95 + 3.0) + 0.12 * rough.x;
++        let n = 0.65 * noise(p * 0.32 + 9.6) + 0.35 * noise(p * 0.95 + 15.2) + 0.12 * rough.x;
+         let from_ = 0.72 - 0.34 * burn;
+         let m = smoothstep(from_, from_ + 0.16, n);
+         coat(vec3<f32>(0.23, 0.13, 0.075) * light, 0.38 * smoothstep(from_ - 0.10, from_, n) * (1.0 - m));  // the smoked border
+@@ -515,7 +527,7 @@
+         dull = max(dull, 0.85 * m);
+     }
+     if (ice > 0.0) {
+-        let n = 0.6 * noise(p * 0.40 + 23.0) + 0.4 * noise(p * 1.3 + 5.0) + 0.10 * rough.y;
++        let n = 0.6 * noise(p * 0.40 + 54.3) + 0.4 * noise(p * 1.3 + 71.9) + 0.10 * rough.y;
+         let from_ = 0.70 - 0.32 * ice;
+         let m = smoothstep(from_, from_ + 0.10, n);
+         coat(vec3<f32>(0.60, 0.74, 0.86) * light * (0.85 + 0.5 * rough.z), 0.46 * m);
+@@ -523,8 +535,8 @@
+     }
+     var ridge = 9.0;
+     if (bolt > 0.0) {  // the way of the current: a vein and its branches
+-        let q = p + 0.85 * rough + 0.35 * (vec3<f32>(noise(p * 4.1), noise(p * 4.1 + 7.0), noise(p * 4.1 + 13.0)) - 0.5);
+-        let here = smoothstep(0.80 - 0.62 * bolt, 0.92 - 0.62 * bolt, noise(p * 0.30 + 31.0) + 0.12);
++        let q = p + 0.85 * rough + 0.35 * (noises(p * 4.1) - 0.5);
++        let here = smoothstep(0.80 - 0.62 * bolt, 0.92 - 0.62 * bolt, noise(p * 0.30 + 64.5) + 0.12);
+         let vein = vein_at(q * 0.52 + 71.0) / 0.52;
+         let twig = 1.9 * vein_at(q * 0.95 + 47.0) / 0.95 + 0.08 * smoothstep(0.8, 1.6, vein);
+         ridge = select(9.0, min(vein, twig + 0.02), here > 0.01);
+@@ -546,16 +558,16 @@
+         let q = p + 0.35 * rough;
+         let open = min(stage - 1.0, 1.0);  // from the second step they join up and go on without a break
+         let ruin = max(stage - 2.0, 0.0);  // the last one: it is falling apart
+-        let share = 0.16 + 0.17 * stage + 0.15 * open + 0.25 * heavy;
+-        let long = cells(q * 0.17 + 9.0);
+-        let w = (0.018 + 0.018 * stage + 0.008 * ruin + 0.022 * heavy) * smoothstep(0.30 - 0.16 * open, 0.62 - 0.12 * open, noise(p * 0.6 + 57.0)) * thin_limb;
++        let share = 0.28 + 0.13 * stage + 0.12 * open + 0.25 * heavy;
++        let long = cells(q * 0.17 + 6.3);
++        let w = (0.026 + 0.014 * stage + 0.008 * ruin + 0.022 * heavy) * smoothstep(0.22 - 0.08 * open, 0.54 - 0.04 * open, noise(p * 0.6 + 21.7)) * thin_limb;
+         let e = long.x / 0.17;
+         let on = near * select(0.0, 1.0, long.y < share);
+         coat(lip, 0.55 * on * line(abs(e - 1.8 * w), w, px) * smoothstep(0.02, 0.05, w));
+         coat(groove, 0.90 * on * line(e, w, px));
+         dull = max(dull, 0.6 * on * line(e, 3.0 * w, px));
+         if (stage > 1.0) {
+-            let small = cells(q * 0.42 + 5.1);
++            let small = cells(q * 0.42 + 63.4);
+             // Where a plate came off: the same metal, raw and darker, and its broken border catching the light
+             let gone = facing * select(0.0, 1.0, small.z < 0.08 + 0.07 * ruin + 0.05 * heavy);
+             let from_ = small.x / 0.42;

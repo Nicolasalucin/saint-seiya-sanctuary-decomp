@@ -2189,7 +2189,7 @@ bool object_update_two_slots_from_table(Cpu &c, std::uint32_t depth) {
 // ---- bloque 9 ----------------------------------------------------------------------------------------------------------
 
 // FUN_002929E0: llama cuatro veces a FUN_002B3C30(a0 + 16224, 15 / 16 / 17 / 16), deja +17792 = (0, 0, 0, 1), llama a
-// FUN_002928E0(a0), a un metodo virtual del objeto +3520 (si existe), a otro del objeto +468 y a FUN_002B3D30 y FUN_001F9E60.
+// FUN_002928E0(a0), a un metodo virtual del objeto +3520 (si existe), a otro del objeto +468 y a FUN_002B3D30 y call_member_method72_001F9E60.
 // Evidencia: traduccion. Confianza: baja.
 bool object_setup_slots_and_notify(Cpu &c, std::uint32_t depth) {
     enter(c, 48, 16);
@@ -13524,8 +13524,8 @@ L_002A129C:;
 // ---- bloque 42 ---------------------------------------------------------------------------------------------------------
 
 // FUN_002A1320(a0, a1, a2): FUN_001557C0(a0+192, a2) (resultado e); guarda en la pila *(a1+8) en sp+336, (float)(int16)u16(a1+6) en sp+340, *(a1+12) en sp+344 y 1.0 en sp+348, y k = FUN_00290440(u16(a1+4)) & 0xFFFF. Si k < 48: r = FUN_0028FCF0(*(*(gp-28968)+1976), e, sp+336, k, 0) y,
-// si r != 0, FUN_001F9F90(a0+192, r, k). Si k >= 48: r = FUN_001F69C0(a0+192, k, e, *(*(gp-28968)+120), 0); si r != 0: m = FUN_001F6460(a0+192, a2), FUN_00137DB0(sp+80), q = FUN_00160E00(sp+80, sp+336), FUN_00137CA0(sp+208, q), FUN_00322740(sp+144, sp+208, m),
-// FUN_00322CE0(sp+272), copia 64 bytes de sp+144 a sp+272, llama *(*(r+144)+100)(r) y FUN_001F9F90(a0+192, r, k). Devuelve r. Evidencia: traduccion. Confianza: baja.
+// si r != 0, call_member_method52_001F9F90(a0+192, r, k). Si k >= 48: r = FUN_001F69C0(a0+192, k, e, *(*(gp-28968)+120), 0); si r != 0: m = FUN_001F6460(a0+192, a2), FUN_00137DB0(sp+80), q = FUN_00160E00(sp+80, sp+336), FUN_00137CA0(sp+208, q), FUN_00322740(sp+144, sp+208, m),
+// FUN_00322CE0(sp+272), copia 64 bytes de sp+144 a sp+272, llama *(*(r+144)+100)(r) y call_member_method52_001F9F90(a0+192, r, k). Devuelve r. Evidencia: traduccion. Confianza: baja.
 bool object_create_entry_by_kind(Cpu &c, std::uint32_t depth) {
     enter(c, 352, 64);
     save(c, s3, 48);
@@ -13825,7 +13825,7 @@ bool vec_func_002A14D0(Cpu &c, std::uint32_t depth) {
 // ---- bloque 34 ---------------------------------------------------------------------------------------------------------
 
 // FUN_002A1750: copia 16 bytes desde la direccion a1+48 a sp+144 (resta 0x3DCCCCCD al float de sp+148 con la FPU) y llama r = FUN_0028FDD0(*(*(gp-28968)+1976),
-// sp+144). Si r != 0: llama FUN_001F9F90(a0+192, r, a2 & 0xFFFF) y FUN_00322CE0(sp+80), copia 64 bytes de r a sp+80 y, salvo que
+// sp+144). Si r != 0: llama call_member_method52_001F9F90(a0+192, r, a2 & 0xFFFF) y FUN_00322CE0(sp+80), copia 64 bytes de r a sp+80 y, salvo que
 // (a2 & 0xFFFF) sea 20 o 17, sobrescribe en sp+80.. nueve floats leidos de *(a0+80) (offsets 0,16,32,4,20,36,8,24,40); si es 20 o 17,
 // los lee de a1 (mismos offsets). Luego llama *(*(r+144)+100)(r, sp+80). Devuelve r. Evidencia: traduccion. Confianza: baja.
 bool object_lookup_and_copy_basis(Cpu &c, std::uint32_t depth) {

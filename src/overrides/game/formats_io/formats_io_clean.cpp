@@ -6,7 +6,7 @@ namespace clean {
 
 // file_name_by_id_00154760: puntero al nombre del archivo a0 en la tabla 0x3D7A90 (v1 queda con a0*4).
 // Confianza: alta.
-bool file_name_by_id(Cpu &c) {
+bool file_name_by_id_00154760(Cpu &c) {
     constexpr std::uint32_t names = 0x003D7A90u;
     set32(c.r[v1], argument(c, 0) << 2);
     cost(c, 6);
@@ -28,7 +28,7 @@ bool file_request_construct(Cpu &c) {
 }
 
 // FUN_001557F0: palabra +888 del objeto apuntado por a0+968, o 0 si no hay objeto. Confianza: alta.
-bool child_968_word_888(Cpu &c) {
+bool child_968_word_888_001557F0(Cpu &c) {
     const std::uint32_t child = ld32(argument(c, 0) + 968u);
     if (child == 0) {
         cost(c, 6);
@@ -39,7 +39,7 @@ bool child_968_word_888(Cpu &c) {
 }
 
 // FUN_002AFD00: 1 si el u16 a0 cae en [1000, 2121); v1 queda con (a0 < 1000). Confianza: alta.
-bool id_in_1000_2121(Cpu &c) {
+bool id_in_1000_2121_002AFD00(Cpu &c) {
     const std::uint32_t id = argument(c, 0) & 0xFFFFu;
     const bool below = id < 1000u;
     c.r[v1].d[0] = below ? 1u : 0u;
@@ -53,7 +53,7 @@ bool id_in_1000_2121(Cpu &c) {
 }
 
 // FUN_0034C0C0: pone en 0 los u16 +0..+6 y las palabras +8, +12, +16, +24 y +28 (+20 no se toca). Confianza: alta.
-bool clear_header_0034c0c0(Cpu &c) {
+bool clear_header_0034C0C0(Cpu &c) {
     const std::uint32_t object = argument(c, 0);
     st16(object + 2u, 0u);
     st16(object, 0u);
@@ -71,7 +71,7 @@ bool clear_header_0034c0c0(Cpu &c) {
 
 // FUN_00155BE0: palabra a0+956 = direccion de la entrada (a1 & 0xFFFF) de 64 bytes de la tabla +12 del objeto a0+944,
 // o 0 si no hay objeto (v1 queda con ese valor). Confianza: alta.
-bool select_entry_64_of_944(Cpu &c) {
+bool select_entry_64_of_944_00155BE0(Cpu &c) {
     const std::uint32_t object = argument(c, 0);
     set32(c.r[v1], ld32(object + 944u));
     cost(c, 3);
@@ -104,7 +104,7 @@ bool construct_4ba7d8(Cpu &c) {
 
 // FUN_002749D0: con h = palabra a0+0, devuelve 0 si el u16 h+14 es 0 y si no h + u16 h+12 + palabra h+8 (v1 queda con
 // h + u16 h+12). Confianza: alta.
-bool header_data_address(Cpu &c) {
+bool header_data_address_002749D0(Cpu &c) {
     const std::uint32_t header = ld32(argument(c, 0));
     const std::uint64_t count = ld16(header + 14u);
     cost(c, 4);
@@ -119,7 +119,7 @@ bool header_data_address(Cpu &c) {
 
 // file_request_size_00154790: tamano en bytes del archivo de la peticion: sectores (u16 de la tabla 0x457460 por id) * 2048, o 0 si
 // id_archivo es 0 (v1 queda con id * 2). Confianza: alta.
-bool file_request_size(Cpu &c) {
+bool file_request_size_00154790(Cpu &c) {
     const std::uint32_t id = ld32(argument(c, 0) + peticion_archivo::id_archivo);
     cost(c, 3);
     if (id == 0u) {
@@ -187,7 +187,7 @@ bool reset_reader_header(Cpu &c) {
 
 // FUN_00155C90: +952 = registro elegido de la tabla +940 (registros de 768 bytes): si a1 (u16) es menor que la cantidad u16
 // +918 pasa a ser el indice u16 +916; con tabla nula +952 = 0 (con un punto de corte). Confianza: media en el sentido.
-bool select_record_768(Cpu &c) {
+bool select_record_768_00155C90(Cpu &c) {
     const std::uint32_t object = argument(c, 0);
     lw(c, v1, a0, 940);
     cost(c, 3);
@@ -310,7 +310,7 @@ bool mark_records_57(Cpu &c) {
 // primera de las 128 ranuras de 20 bytes de 0x511750 con el u16 +0 en 0: la ranura queda con 1 en +0 y el id en +4, y la
 // peticion con la ranura en +12 y terminada en 0. Si no hay ranura libre guarda 0 y escribe igual en las direcciones 0 y 4,
 // como el original. Punto de corte por vuelta de la busqueda. Confianza: alta en lo que hace.
-bool request_file_by_id(Cpu &c) {
+bool file_request_by_id_00154C20(Cpu &c) {
     constexpr std::uint32_t kSlots = 0x00510000u + 5968u;
     constexpr std::uint32_t kSlotSize = 20u;
     constexpr std::int64_t kSlotCount = 128;
@@ -360,7 +360,7 @@ bool request_file_by_id(Cpu &c) {
 // las h+8 palabras desde h+16 que no sean 0 y pone h+12 en 1. Si ya estaba en 1 no hace nada (v1 queda en 1). a0 queda con
 // la ultima entrada vista y a2 con la cuenta. Puntos de corte por vuelta y despues de cada reubicada. Confianza: alta en lo
 // que hace.
-bool relocate_offset_table(Cpu &c) {
+bool relocate_offset_table_001566E0(Cpu &c) {
     lw(c, a1, a0, 964);
     const std::uint32_t header = c.r[a1].w[0];
     c.r[v1].d[0] = ld32(header + 12u) != 0u ? 1u : 0u;
@@ -406,7 +406,7 @@ bool relocate_offset_table(Cpu &c) {
 // +16 valor u16; [a0] + 28 apunta a las claves de 8 bytes ({u16 valor, float tiempo en +4}). Con espera > 0 la descuenta y,
 // si se agota, pasa el sobrante al tiempo. Si no, suma f12 al tiempo, toma el valor de la clave actual y avanza el indice
 // mientras el tiempo supere el de la clave; si llega al final, el valor queda en 5. Confianza: alta en lo que hace.
-bool advance_key_track(Cpu &c) {
+bool advance_key_track_0034B0B0(Cpu &c) {
     const std::uint32_t track = argument(c, 0);
     const auto finish = [&c](std::uint32_t resume_cut) {
         if (resume_cut != 0u && cut_point(c, resume_cut)) return true;
@@ -474,7 +474,7 @@ bool advance_key_track(Cpu &c) {
 // FUN_0034B6C0: busca la clave u16 [a1] en la tabla ordenada de a0 + 8 (cantidad u16 en +2) con busqueda binaria (primer
 // elemento >= clave). Si la encuentra y hay datos en a0 + 24, guarda el indice en +0 (si es menor que la cantidad) y devuelve
 // [+24] + [+0] * 768; si no, devuelve 0. Registros de trabajo como el original. Confianza: alta en lo que hace.
-bool find_sorted_u16_entry_768(Cpu &c) {
+bool find_sorted_u16_entry_768_0034B6C0(Cpu &c) {
     const std::uint32_t table = argument(c, 0);
     lw(c, t0, a0, 8);
     cost(c, 3);
@@ -547,7 +547,7 @@ bool find_sorted_u16_entry_768(Cpu &c) {
 // FUN_00263410: suma f12 al float +72 de cada entrada de 80 bytes de [a0 + 696] (cantidad u16 en +702) y lo devuelve al
 // rango [0, 180): resta 180 si llego a 180 y suma 180 si quedo negativo. Relee el puntero de la tabla en cada paso, como el
 // original. Quedan f1 = 0.0 y f2 = 180.0. Confianza: alta en lo que hace; que sean angulos es una suposicion.
-bool wrap_floats_72_by_180(Cpu &c) {
+bool wrap_floats_72_by_180_00263410(Cpu &c) {
     constexpr std::uint32_t kEntrySize = 80u;
     constexpr std::uint32_t k180 = 0x43340000u;
     const std::uint32_t self = argument(c, 0);

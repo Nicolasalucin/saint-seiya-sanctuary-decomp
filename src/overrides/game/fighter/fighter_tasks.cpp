@@ -79,7 +79,7 @@ Task call_00183D00_with_global_120(Guest &g) {
 }
 
 // FUN_0028FEA0: FUN_001838D0 (object_pool_reserve, F-0147) con a1 = 18 y a2 = 128. Confianza: alta en lo que hace.
-Task object_pool_reserve_18_128(Guest &g) {
+Task object_pool_reserve_18_128_0028FEA0(Guest &g) {
     Cpu &c = *g.c;
     c.r[a1].d[0] = 18u;
     g.cycles(5);
@@ -197,7 +197,7 @@ Task set_half_76_and_init(Guest &g) {
 }
 
 // FUN_00292860: llama al metodo +32 de la tabla virtual (+16) del objeto +448 y devuelve 1 si su byte es 0.
-Task member_448_method_32_is_zero(Guest &g) {
+Task member_448_method_32_is_zero_00292860(Guest &g) {
     Cpu &c = *g.c;
     set32(c.r[a0], g.read32(c.r[a0].w[0] + 448u));
     const std::uint32_t method = g.read32(g.read32(c.r[a0].w[0] + 16u) + 32u);
@@ -225,7 +225,7 @@ Task call_0028DA50_at_192_then_002A80B0(Guest &g) {
 
 // FUN_002B1670: guarda a1 en +60, apunta el objeto +16620 de a1 de vuelta a a0, pone +72 en 0 y llama al metodo +188 de la
 // tabla virtual (+56).
-Task attach_and_call_method_188(Guest &g) {
+Task attach_and_call_method_188_002B1670(Guest &g) {
     Cpu &c = *g.c;
     const std::uint32_t object = static_cast<std::uint32_t>(g.arg(0));
     g.write32(object + 60u, c.r[a1].w[0]);
@@ -521,7 +521,7 @@ Task member_16620_method_200_plus_188(Guest &g) {
 }
 
 // FUN_002B19B0: FUN_002B16B0 y deja las tablas 0x004CB7D0 en +56, 0x004CB7D8 en +20 y 0x004CB7E4 en +36; devuelve a0.
-Task construct_with_three_tables(Guest &g) {
+Task construct_with_three_tables_002B19B0(Guest &g) {
     Cpu &c = *g.c;
     const std::uint64_t self = g.arg(0);
     const std::uint32_t object = static_cast<std::uint32_t>(self);
@@ -712,7 +712,7 @@ Task pass_node_value_to_member_16824(Guest &g) {
 
 // FUN_002A6660: toma el objeto +16620 de a0; si existe y su metodo +200 (tabla en +56) devuelve algo, copia las tres mitades
 // de a1 a lo devuelto +188, +190 y +192.
-Task copy_three_halves_to_method_200_result(Guest &g) {
+Task copy_three_halves_to_method_200_result_002A6660(Guest &g) {
     Cpu &c = *g.c;
     set32(c.r[a0], g.read32(c.r[a0].w[0] + 16620u));
     g.cycles(6);
@@ -761,7 +761,7 @@ Task call_0013B880_with_element_76(Guest &g) {
 
 // FUN_003BC870: pone en 0 las palabras +0..+12 de a0, llama a FUN_003C28D0 con a0 = la mitad +1078 de a1, y guarda lo
 // devuelto en +0, a1 en +4 y 0 en +8, +12 y +16.
-Task construct_from_half_1078(Guest &g) {
+Task construct_from_half_1078_003BC870(Guest &g) {
     Cpu &c = *g.c;
     const std::uint32_t object = c.r[a0].w[0];
     g.write32(object, 0u);
@@ -843,7 +843,7 @@ Task call_member_192_method_on_three_fields(Guest &g) {
     co_return c.r[v0].d[0];
 }
 // FUN_002A7C70: metodo +168 con +16688, +16752 y +16640. FUN_002A7CD0: metodo +164 con +16640, +16688 y +16752.
-constexpr auto call_member_192_method_168 =
+constexpr auto call_member_192_method_168_002A7C70 =
     call_member_192_method_on_three_fields<168u, 16688u, 16752u, 16640u, 0x002A7C94u, 0x002A7CA8u, 0x002A7CBCu>;
 constexpr auto call_member_192_method_164 =
     call_member_192_method_on_three_fields<164u, 16640u, 16688u, 16752u, 0x002A7CF4u, 0x002A7D08u, 0x002A7D1Cu>;
@@ -933,7 +933,7 @@ Task fighter_play_motion_002A6AA0(Guest &g) {
 
 // FUN_002A94F0: arma en la pila dos vectores (0,0,0,1), en sp+32 y sp+48, llama a FUN_00329B50(a0, sp+48, sp+32) y deja la
 // tabla 0x004BD7B0 en a0+32; devuelve a0.
-Task construct_with_two_unit_vectors(Guest &g) {
+Task construct_with_two_unit_vectors_002A94F0(Guest &g) {
     Cpu &c = *g.c;
     c.r[v0].sd[0] = static_cast<std::int32_t>(0x3F800000u);  // 1.0
     set32(c.r[a1], c.r[sp].w[0] + 48u);
@@ -2411,7 +2411,7 @@ Task finish_animation_0029E1A0(Guest &g) {
     g.cycles(5);
     if (c.r[v1].d[0] != 0u) {
         c.r[a0].d[0] = g.read16(self + luchador::accion);
-        set32(c.r[v1], 1538u);
+        set32(c.r[v1], accion_luchador::derrotado);
         g.cycles(4);
         if (c.r[a0].d[0] != c.r[v1].d[0]) {
             g.cycles(2);
@@ -2997,12 +2997,12 @@ Task fighter_update_ground_hit_00297490(Guest &g) {
     g.write32(self + 17752u, 0u);
     g.write8(self + 17756u, 0u);
     g.write8(self + 17757u, 0u);
-    g.write16(self + 17758u, 0u);
+    g.write16(self + luchador::bba_pedido, 0u);
     g.write8(self + 17105u, static_cast<std::uint8_t>(c.r[v1].w[0]));
-    c.r[v1].d[0] = g.read8(self + 1024u);
+    c.r[v1].d[0] = g.read8(self + luchador::animacion_terminada);
     g.cycles(10);
     if (c.r[v1].d[0] != 0u) {
-        c.r[a1].d[0] = g.read16(self + 16818u);
+        c.r[a1].d[0] = g.read16(self + luchador::accion);
         set32(c.r[v1], 1281u);
         g.cycles(4);
         if (c.r[a1].d[0] != c.r[v1].d[0]) {
@@ -3314,7 +3314,7 @@ Task func_00293FC0(Guest &g) {
     g.cycles(5);
     if (c.r[v1].d[0] != 0u) {
         c.r[v1].d[0] = g.read16(c.r[a0].w[0] + luchador::accion);
-        set32(c.r[v0], 2305u);
+        set32(c.r[v0], accion_luchador::revive);
         g.cycles(4);
         const bool other = c.r[v1].d[0] != c.r[v0].d[0];
         c.r[a3].d[0] = 5u;
@@ -4961,7 +4961,7 @@ Task fighter_update_ai_walk_0113_0029CEF0(Guest &g) {
         g.cycles(4);
         c.r[a0].d[0] = object;
         co_await g.invoke(0x0029F3F0u, 0x0029CF1Cu);
-        c.r[v1].d[0] = g.read8(self + 17080u);
+        c.r[v1].d[0] = g.read8(self + luchador::toca_suelo);
         g.cycles(3);
         if (c.r[v1].d[0] != 0u) {
             g.cycles(2);
@@ -4995,7 +4995,7 @@ Task fighter_update_ai_walk_0113_0029CEF0(Guest &g) {
             g.cycles(2);
             co_await g.loop(0x0029CFB0u);
         } else {
-            const std::uint32_t value = g.read32(self + 16868u);
+            const std::uint32_t value = g.read32(self + luchador::tiempo_accion);
             c.r[v1].sd[0] = static_cast<std::int32_t>(0x41200000u);
             c.f[0] = c.r[v1].w[0];
             fpu_compare(c, fp::key(value) <= fp::key(c.f[0]));
@@ -6188,7 +6188,7 @@ Task fighter_enter_run_stop_010C_0029BAF0(Guest &g) {
     g.cycles(3);
     if (c.r[v1].d[0] == 0u) {
         c.r[a0].d[0] = g.read16(self + luchador::accion);
-        set32(c.r[v1], 267u);
+        set32(c.r[v1], accion_luchador::carrera);
         g.cycles(4);
         if (c.r[a0].d[0] != c.r[v1].d[0]) {
             g.cycles(4);
@@ -7614,7 +7614,7 @@ Task func_0029B410(Guest &g) {
         co_return c.r[v0].d[0];
     }
     c.r[v1].d[0] = g.read16(self + luchador::accion);
-    set32(c.r[v0], 273u);
+    set32(c.r[v0], accion_luchador::guardia_justa);
     g.cycles(4);
     if (c.r[v1].d[0] == c.r[v0].d[0]) {
         done = 1u;
@@ -7944,13 +7944,13 @@ Task func_002936B0(Guest &g) {
     Cpu &c = *g.c;
     set32(c.r[a1], 11u);
     const std::uint32_t self = c.r[a0].w[0];
-    std::uint32_t scale = g.read32(self + 24u);
+    std::uint32_t scale = g.read32(self + luchador::dt);
     g.cycles(10);
-    set32(c.r[a0], self + 16224u);
+    set32(c.r[a0], self + luchador::estado);
     co_await g.invoke(0x002B3C50u, 0x002936D8u);
     g.cycles(2);
     if (c.r[v0].d[0] == 0u) {
-        set32(c.r[a0], self + 16224u);
+        set32(c.r[a0], self + luchador::estado);
         g.cycles(3);
         set32(c.r[a1], 10u);
         co_await g.invoke(0x002B3C50u, 0x002937F8u);
@@ -7968,7 +7968,7 @@ Task func_002936B0(Guest &g) {
         scale = fp::ee::mul(c.fcr31, scale, c.f[0]);
         g.cycles(3);
     }
-    set32(c.r[a0], self + 16224u);
+    set32(c.r[a0], self + luchador::estado);
     g.cycles(3);
     set32(c.r[a1], 15u);
     co_await g.invoke(0x002B3C50u, 0x002936F8u);
@@ -7979,7 +7979,7 @@ Task func_002936B0(Guest &g) {
         scale = fp::ee::mul(c.fcr31, scale, c.f[0]);
         g.cycles(3);
     }
-    set32(c.r[a1], g.read32(self + 80u));
+    set32(c.r[a1], g.read32(self + luchador::puntero_nodo));
     const std::uint32_t frame = c.r[sp].w[0];
     set32(c.r[a0], frame + 64u);
     g.cycles(4);
@@ -12416,12 +12416,12 @@ Task fighter_update_airborne_040A_002981F0(Guest &g) {
     const std::uint32_t object = static_cast<std::uint32_t>(self);
     c.r[v0].sd[0] = 0x41200000;
     c.f[0] = c.r[v0].w[0];
-    c.f[1] = g.read32(object + 16872u);
+    c.f[1] = g.read32(object + luchador::tiempo_invulnerable);
     fpu_compare(c, fp::key(c.f[1]) < fp::key(c.f[0]));
     g.cycles(11);
     if ((c.fcr31 & kFpuCondition) != 0) {
         g.cycles(2);
-        g.write32(object + 16872u, c.f[0]);
+        g.write32(object + luchador::tiempo_invulnerable, c.f[0]);
         co_await g.loop(0x0029821Cu);
     }
     g.write8(object + 16990u, 0u);
@@ -12434,14 +12434,14 @@ Task fighter_update_airborne_040A_002981F0(Guest &g) {
     set32(c.r[a0], frame + 128u);
     g.write8(object + 17757u, 0u);
     c.r[a1].d[0] = self;
-    g.write16(object + 17758u, 0u);
+    g.write16(object + luchador::bba_pedido, 0u);
     g.write8(object + 17072u, c.r[a2].w[0]);
     g.write32(object + 17108u, c.r[v1].w[0]);
     g.write32(object + 17112u, c.r[v0].w[0]);
     set32(c.r[t9], g.read32(object + luchador::tabla_virtual));
     set32(c.r[t9], g.read32(c.r[t9].w[0] + 60u));
     g.cycles(18);
-    const std::uint32_t speed = object + 16852u;
+    const std::uint32_t speed = object + luchador::vel_y;
     co_await g.invoke(c.r[t9].w[0], 0x00298264u);
     set32(c.r[v0], g.read32(object + luchador::puntero_nodo));
     set32(c.r[v1], frame + 128u);
@@ -13751,7 +13751,7 @@ Task func_0029F7F0(Guest &g) {
     g.cycles(3);
     if (c.r[v1].d[0] == 0u) {
         c.r[a0].d[0] = g.read16(object + luchador::accion);
-        set32(c.r[v1], 512u);
+        set32(c.r[v1], accion_luchador::ataque);
         g.cycles(4);
         if (c.r[a0].d[0] != c.r[v1].d[0]) {
             for (const std::uint32_t action : {2053u, 2051u, 2049u, 2052u, 2050u, 2305u}) {
@@ -13999,10 +13999,10 @@ Task func_002A4B90(Guest &g) {
         if (!(c.fcr31 & kFpuCondition)) goto L_002A4D30;
     L_002A4BF0:
         c.r[a0].d[0] = g.read16(self + luchador::accion);
-        set32(c.r[v1], 272u);
+        set32(c.r[v1], accion_luchador::golpe_en_guardia);
         g.cycles(4);
         if (c.r[a0].d[0] != c.r[v1].d[0]) {
-            set32(c.r[v1], 273u);
+            set32(c.r[v1], accion_luchador::guardia_justa);
             g.cycles(3);
             if (c.r[a0].d[0] != c.r[v1].d[0]) {
                 set32(c.r[v1], 271u);
@@ -14296,10 +14296,10 @@ L_0029C4B0:
             co_await g.loop(0x0029C53Cu);
         } else {
             c.r[a0].d[0] = g.read16(self + luchador::accion);
-            set32(c.r[v1], 265u);
+            set32(c.r[v1], accion_luchador::embestida_lateral_abajo);
             g.cycles(4);
             if (c.r[a0].d[0] != c.r[v1].d[0]) {
-                set32(c.r[v1], 266u);
+                set32(c.r[v1], accion_luchador::embestida_lateral_arriba);
                 g.cycles(3);
                 if (c.r[a0].d[0] != c.r[v1].d[0]) {
                     set32(c.r[v1], 264u);
@@ -14964,3 +14964,6339 @@ Task func_00283EC0(Guest &g) {
 }
 
 }  // namespace
+
+// Lote 28 (2026-12-14, pc1).
+namespace {
+
+// Destructor con tres tablas (+56, +20, +36): las escribe, llama a `parent`, a 00136DC0(self, 0) y, con los 16 bits bajos
+// de a1 positivos, libera con 00100400. Devuelve self.
+Task destruct_three_tables_l28(Guest &g, std::uint32_t first, std::uint32_t second, std::uint32_t third,
+                               std::uint32_t parent, std::uint32_t parent_back, std::uint32_t detach_back,
+                               std::uint32_t free_back) {
+    Cpu &c = *g.c;
+    const std::uint64_t self = c.r[a0].d[0];
+    const std::uint64_t flags = c.r[a1].d[0];
+    g.cycles(7);
+    if (self != 0ull) {
+        set32(c.r[v0], third);
+        set32(c.r[v1], second);
+        g.write32(self + 56u, first);
+        g.write32(self + 20u, second);
+        g.cycles(10);
+        g.write32(self + 36u, third);
+        co_await g.invoke(parent, parent_back);
+        c.r[a0].d[0] = self;
+        g.cycles(3);
+        c.r[a1].d[0] = 0ull;
+        co_await g.invoke(0x00136DC0u, detach_back);
+        c.r[v0].sd[0] = static_cast<std::int64_t>(flags << 48) >> 48;
+        g.cycles(4);
+        if (c.r[v0].sd[0] > 0) {
+            g.cycles(2);
+            c.r[a0].d[0] = self;
+            co_await g.invoke(0x00100400u, free_back);
+        }
+    }
+    c.r[v0].d[0] = self;
+    g.cycles(6);
+    co_return c.r[v0].d[0];
+}
+
+// Cuenta, sobre las 16 ranuras de self+64, los objetos que devuelve 002B0C30 y cuyo metodo `method` da distinto de cero.
+Task count_slots_l28(Guest &g, std::uint32_t method, std::uint32_t lookup_back, std::uint32_t method_back,
+                     std::uint32_t label) {
+    Cpu &c = *g.c;
+    const std::uint64_t self = c.r[a0].d[0];
+    std::uint64_t count = 0ull;
+    std::uint64_t slot = 0ull;
+    g.cycles(8);
+    for (;;) {
+        set32(c.r[v0], static_cast<std::uint32_t>(self) + (static_cast<std::uint32_t>(slot) << 2));
+        set32(c.r[a0], g.read32(c.r[v0].w[0] + 64u));
+        g.cycles(6);
+        if (c.r[a0].d[0] != 0ull) {
+            g.cycles(2);
+            co_await g.invoke(0x002B0C30u, lookup_back);
+            g.cycles(2);
+        } else {
+            c.r[v0].d[0] = 0ull;
+            g.cycles(1);
+        }
+        g.cycles(2);
+        if (c.r[v0].d[0] != 0ull) {
+            const std::uint32_t target = g.read32(g.read32(c.r[v0].w[0] + 12u) + method);
+            g.cycles(4);
+            c.r[a0].d[0] = c.r[v0].d[0];
+            co_await g.invoke(target, method_back);
+            g.cycles(2);
+            if (c.r[v0].d[0] != 0ull) {
+                set32(c.r[v0], static_cast<std::uint32_t>(count) + 1u);
+                count = c.r[v0].d[0] & 65535ull;
+                g.cycles(2);
+            }
+        }
+        set32(c.r[v0], static_cast<std::uint32_t>(slot) + 1u);
+        slot = c.r[v0].d[0] & 65535ull;
+        c.r[v0].d[0] = slot < 16ull ? 1ull : 0ull;
+        g.cycles(5);
+        if (c.r[v0].d[0] == 0ull) break;
+        co_await g.loop(label);
+    }
+    c.r[v0].d[0] = count;
+    g.cycles(7);
+    co_return c.r[v0].d[0];
+}
+
+// Llama al metodo `method` de cada puntero no nulo de las 16 ranuras de self+64, pasandole a1.
+Task forward_to_slots_l28(Guest &g, std::uint32_t method, std::uint32_t back, std::uint32_t label) {
+    Cpu &c = *g.c;
+    const std::uint64_t self = c.r[a0].d[0];
+    const std::uint64_t argument = c.r[a1].d[0];
+    std::uint64_t slot = 0ull;
+    g.cycles(8);
+    for (;;) {
+        set32(c.r[v1], static_cast<std::uint32_t>(self) + (static_cast<std::uint32_t>(slot) << 2));
+        set32(c.r[a0], g.read32(c.r[v1].w[0] + 64u));
+        g.cycles(6);
+        if (c.r[a0].d[0] != 0ull) {
+            const std::uint32_t target = g.read32(g.read32(c.r[a0].w[0] + 12u) + method);
+            g.cycles(4);
+            c.r[a1].d[0] = argument;
+            co_await g.invoke(target, back);
+        }
+        set32(c.r[v1], static_cast<std::uint32_t>(slot) + 1u);
+        slot = c.r[v1].d[0] & 65535ull;
+        c.r[v1].d[0] = slot < 16ull ? 1ull : 0ull;
+        g.cycles(5);
+        if (c.r[v1].d[0] == 0ull) break;
+        co_await g.loop(label);
+    }
+    g.cycles(6);
+    co_return c.r[v0].d[0];
+}
+
+// Las tres tablas base (0x4C0000 + 14016, 14024, 14036) en +56, +20 y +36 de un objeto de tarea, +60 a cero y despues las
+// propias; el original deja en a0 la segunda propia y en v1 la tercera.
+void write_task_tables_l28(Guest &g, std::uint64_t self, std::uint32_t first, std::uint32_t second,
+                           std::uint32_t third) {
+    Cpu &c = *g.c;
+    g.write32(self + 56u, 0x004C0000u + 14016u);
+    g.write32(self + 20u, 0x004C0000u + 14024u);
+    g.write32(self + 36u, 0x004C0000u + 14036u);
+    g.write16(self + 60u, 0u);
+    g.write32(self + 56u, first);
+    g.write32(self + 20u, second);
+    g.write32(self + 36u, third);
+    set32(c.r[a0], second);
+    set32(c.r[v1], third);
+    c.r[v0].d[0] = self;
+}
+
+Task func_001DAA90(Guest &g) {
+    return destruct_three_tables_l28(g, 0x004C0000u - 752u, 0x004C0000u - 744u, 0x004C0000u - 732u, 0x001DA730u,
+                                     0x001DAAD4u, 0x001DAAE0u, 0x001DAAF8u);
+}
+Task func_002832D0(Guest &g) {
+    return destruct_three_tables_l28(g, 0x004D0000u - 19632u, 0x004D0000u - 19624u, 0x004D0000u - 19612u,
+                                     0x00292670u, 0x00283314u, 0x00283320u, 0x00283338u);
+}
+
+Task func_00289C50(Guest &g) { return count_slots_l28(g, 96u, 0x00289C90u, 0x00289CB4u, 0x00289C70u); }
+Task func_00289D00(Guest &g) { return count_slots_l28(g, 92u, 0x00289D40u, 0x00289D64u, 0x00289D20u); }
+Task func_0028A3A0(Guest &g) { return forward_to_slots_l28(g, 44u, 0x0028A3E8u, 0x0028A3C0u); }
+Task func_0028A430(Guest &g) { return forward_to_slots_l28(g, 40u, 0x0028A478u, 0x0028A450u); }
+
+// FUN_0028A300 (self en a0): 1 si el metodo +48 de todos los punteros de las 16 ranuras de self+64 da un byte distinto
+// de cero.
+Task func_0028A300(Guest &g) {
+    Cpu &c = *g.c;
+    const std::uint64_t self = c.r[a0].d[0];
+    std::uint64_t all = 1ull;
+    std::uint64_t slot = 0ull;
+    g.cycles(8);
+    for (;;) {
+        set32(c.r[v0], static_cast<std::uint32_t>(self) + (static_cast<std::uint32_t>(slot) << 2));
+        set32(c.r[a0], g.read32(c.r[v0].w[0] + 64u));
+        g.cycles(6);
+        if (c.r[a0].d[0] != 0ull) {
+            const std::uint32_t target = g.read32(g.read32(c.r[a0].w[0] + 12u) + 48u);
+            g.cycles(4);
+            co_await g.invoke(target, 0x0028A348u);
+            c.r[v0].d[0] = c.r[v0].d[0] & 255ull;
+            g.cycles(3);
+            if (c.r[v0].d[0] == 0ull) {
+                all = 0ull;
+                g.cycles(1);
+            }
+        }
+        set32(c.r[v0], static_cast<std::uint32_t>(slot) + 1u);
+        slot = c.r[v0].d[0] & 65535ull;
+        c.r[v0].d[0] = slot < 16ull ? 1ull : 0ull;
+        g.cycles(5);
+        if (c.r[v0].d[0] == 0ull) break;
+        co_await g.loop(0x0028A320u);
+    }
+    c.r[v0].d[0] = all;
+    g.cycles(7);
+    co_return c.r[v0].d[0];
+}
+
+// FUN_001D3490 (self en a0): metodo +36 de la tabla en +192, 001B5550, 00101F90 sobre +204 y el metodo de borrado
+// (+8, con a1 = 1) de los objetos de +240, +228 y +224; deja esos campos y el byte +337 en cero.
+Task func_001D3490(Guest &g) {
+    Cpu &c = *g.c;
+    const std::uint64_t self = c.r[a0].d[0];
+    const std::uint32_t first = g.read32(g.read32(c.r[a0].w[0] + 192u) + 36u);
+    g.cycles(7);
+    co_await g.invoke(first, 0x001D34ACu);
+    g.cycles(2);
+    c.r[a0].d[0] = self;
+    co_await g.invoke(0x001B5550u, 0x001D34B4u);
+    set32(c.r[a0], g.read32(self + 204u));
+    g.cycles(4);
+    set32(c.r[a1], 0x001D0000u + 14464u);
+    co_await g.invoke(0x00101F90u, 0x001D34C4u);
+    g.write32(self + 204u, 0u);
+    set32(c.r[a0], g.read32(self + 240u));
+    g.cycles(4);
+    if (c.r[a0].d[0] != 0ull) {
+        const std::uint32_t target = g.read32(g.read32(c.r[a0].w[0] + 116u) + 8u);
+        g.cycles(4);
+        set32(c.r[a1], 1u);
+        co_await g.invoke(target, 0x001D34E4u);
+    }
+    g.write32(self + 240u, 0u);
+    set32(c.r[a0], g.read32(self + 228u));
+    g.cycles(4);
+    if (c.r[a0].d[0] != 0ull) {
+        const std::uint32_t target = g.read32(g.read32(c.r[a0].w[0] + 80u) + 8u);
+        g.cycles(4);
+        set32(c.r[a1], 1u);
+        co_await g.invoke(target, 0x001D3504u);
+    }
+    g.write32(self + 228u, 0u);
+    set32(c.r[a0], g.read32(self + 224u));
+    g.cycles(4);
+    if (c.r[a0].d[0] != 0ull) {
+        const std::uint32_t target = g.read32(g.read32(c.r[a0].w[0] + 20u) + 8u);
+        g.cycles(4);
+        set32(c.r[a1], 1u);
+        co_await g.invoke(target, 0x001D3524u);
+    }
+    g.write32(self + 224u, 0u);
+    g.write8(self + 337u, 0u);
+    g.cycles(6);
+    co_return c.r[v0].d[0];
+}
+
+// FUN_001D37F0 (self en a0): destructor; escribe la tabla en +116, llama a 001D6FB0, libera *self con 00100380, borra el
+// objeto de +8 y, con los 16 bits bajos de a1 positivos, se libera.
+Task func_001D37F0(Guest &g) {
+    Cpu &c = *g.c;
+    const std::uint64_t self = c.r[a0].d[0];
+    const std::uint64_t flags = c.r[a1].d[0];
+    g.cycles(7);
+    if (self != 0ull) {
+        set32(c.r[v0], 0x004C0000u - 1520u);
+        g.cycles(4);
+        g.write32(self + 116u, c.r[v0].w[0]);
+        co_await g.invoke(0x001D6FB0u, 0x001D381Cu);
+        g.cycles(2);
+        set32(c.r[a0], g.read32(self));
+        co_await g.invoke(0x00100380u, 0x001D3824u);
+        g.write32(self, 0u);
+        set32(c.r[a0], g.read32(self + 8u));
+        g.cycles(4);
+        if (c.r[a0].d[0] != 0ull) {
+            const std::uint32_t target = g.read32(g.read32(c.r[a0].w[0] + 20u) + 8u);
+            g.cycles(4);
+            set32(c.r[a1], 1u);
+            co_await g.invoke(target, 0x001D3844u);
+        }
+        c.r[v0].sd[0] = static_cast<std::int64_t>(flags << 48) >> 48;
+        g.cycles(4);
+        const bool release = c.r[v0].sd[0] > 0;
+        g.write32(self + 8u, 0u);
+        if (release) {
+            g.cycles(2);
+            c.r[a0].d[0] = self;
+            co_await g.invoke(0x00100400u, 0x001D385Cu);
+        }
+    }
+    c.r[v0].d[0] = self;
+    g.cycles(6);
+    co_return c.r[v0].d[0];
+}
+
+// FUN_001D4E10 (self en a0): si +284 no es -1, tras dos 001363C0 pregunta a 001CF190 por el flujo de 40 bytes de ese
+// indice; devuelve 1 si contesta distinto de cero y 0 en los demas casos.
+Task func_001D4E10(Guest &g) {
+    Cpu &c = *g.c;
+    const std::uint64_t self = c.r[a0].d[0];
+    set32(c.r[v0], 0u - 1u);
+    set32(c.r[v1], g.read32(c.r[a0].w[0] + 284u));
+    g.cycles(7);
+    if (c.r[v1].d[0] != c.r[v0].d[0]) {
+        g.cycles(2);
+        co_await g.invoke(0x001363C0u, 0x001D4E34u);
+        g.cycles(2);
+        co_await g.invoke(0x001363C0u, 0x001D4E3Cu);
+        set32(c.r[a0], g.read32(self + 284u));
+        g.cycles(3);
+        const bool none = c.r[a0].sd[0] < 0;
+        set32(c.r[v0], g.read32(c.r[v0].w[0] + juego::reproductor_flujos));
+        if (!none) {
+            set32(c.r[v0], g.read32(c.r[v0].w[0] + 4u));
+            set32(c.r[v1], c.r[a0].w[0] * 40u);
+            g.cycles(6);
+            set32(c.r[a0], c.r[v0].w[0] + c.r[v1].w[0]);
+            co_await g.invoke(0x001CF190u, 0x001D4E60u);
+            g.cycles(2);
+            c.r[v0].d[0] = c.r[v0].d[0] & 255ull;
+        } else {
+            c.r[v0].d[0] = 0ull;
+            g.cycles(2);
+        }
+        g.cycles(2);
+        if (c.r[v0].d[0] != 0ull) {
+            g.cycles(2);
+            set32(c.r[v0], 1u);
+            g.cycles(4);
+            co_return c.r[v0].d[0];
+        }
+    }
+    c.r[v0].d[0] = 0ull;
+    g.cycles(5);
+    co_return c.r[v0].d[0];
+}
+
+// FUN_001D5880 (self en a0): constructor; llama a 001B6880, pone la tabla en +192 y limpia +200..+340.
+Task func_001D5880(Guest &g) {
+    Cpu &c = *g.c;
+    const std::uint64_t self = c.r[a0].d[0];
+    g.cycles(5);
+    co_await g.invoke(0x001B6880u, 0x001D5894u);
+    set32(c.r[v1], 0x004C0000u - 1648u);
+    c.r[v0].d[0] = self;
+    g.write32(self + 192u, c.r[v1].w[0]);
+    for (std::uint32_t offset = 200u; offset <= 240u; offset += 4u) g.write32(self + offset, 0u);
+    g.write32(self + 276u, 0u);
+    g.write32(self + 280u, 0u);
+    for (std::uint32_t offset = 334u; offset <= 337u; ++offset) g.write8(self + offset, 0u);
+    g.write32(self + 340u, 0u);
+    g.cycles(26);
+    co_return c.r[v0].d[0];
+}
+
+// FUN_001D6A00 (self en a0): para los dos punteros de self+24 no nulos llama a 001561C0, limpia [[p+256]+4] y llama a los
+// metodos +140 (con self+48) y +184 (con 1) de la tabla en +276; termina con 001D64B0(self).
+Task func_001D6A00(Guest &g) {
+    Cpu &c = *g.c;
+    const std::uint64_t self = c.r[a0].d[0];
+    std::uint64_t index = 0ull;
+    std::uint64_t cursor = self;
+    g.cycles(8);
+    for (;;) {
+        set32(c.r[a0], g.read32(cursor + 24u));
+        g.cycles(3);
+        if (c.r[a0].d[0] != 0ull) {
+            c.f[12] = 0u;
+            set32(c.r[a1], 150u);
+            g.cycles(4);
+            c.r[a2].d[0] = 0ull;
+            co_await g.invoke(0x001561C0u, 0x001D6A3Cu);
+            set32(c.r[v0], g.read32(cursor + 24u));
+            set32(c.r[v0], g.read32(c.r[v0].w[0] + 256u));
+            g.write32(c.r[v0].w[0] + 4u, 0u);
+            set32(c.r[a0], g.read32(cursor + 24u));
+            const std::uint32_t place = g.read32(g.read32(c.r[a0].w[0] + 276u) + 140u);
+            g.cycles(8);
+            set32(c.r[a1], g.read32(self + 48u));
+            co_await g.invoke(place, 0x001D6A5Cu);
+            set32(c.r[a0], g.read32(cursor + 24u));
+            const std::uint32_t show = g.read32(g.read32(c.r[a0].w[0] + 276u) + 184u);
+            g.cycles(5);
+            set32(c.r[a1], 1u);
+            co_await g.invoke(show, 0x001D6A70u);
+        }
+        index = word(static_cast<std::uint32_t>(index) + 1u);
+        c.r[v0].d[0] = static_cast<std::int64_t>(index) < 2ll ? 1ull : 0ull;
+        g.cycles(4);
+        const bool again = c.r[v0].d[0] != 0ull;
+        cursor = word(static_cast<std::uint32_t>(cursor) + 4u);
+        if (!again) break;
+        co_await g.loop(0x001D6A20u);
+    }
+    g.cycles(2);
+    c.r[a0].d[0] = self;
+    co_await g.invoke(0x001D64B0u, 0x001D6A88u);
+    g.cycles(6);
+    co_return c.r[v0].d[0];
+}
+
+// FUN_001DAB10 (self en a0): constructor; 00136ED0(self, 1536), las tres tablas y los campos +60..+148 en cero.
+Task func_001DAB10(Guest &g) {
+    Cpu &c = *g.c;
+    const std::uint64_t self = c.r[a0].d[0];
+    set32(c.r[a1], 1536u);
+    g.cycles(6);
+    co_await g.invoke(0x00136ED0u, 0x001DAB28u);
+    g.write32(self + 56u, 0x004C0000u - 752u);
+    set32(c.r[v0], 0x004C0000u - 744u);
+    g.write32(self + 20u, c.r[v0].w[0]);
+    set32(c.r[v1], 0x004C0000u - 732u);
+    c.r[v0].d[0] = self;
+    g.write32(self + 36u, c.r[v1].w[0]);
+    for (std::uint32_t offset : {68u, 76u, 92u, 96u, 100u, 104u, 108u, 112u, 116u, 124u, 132u, 148u, 60u, 64u})
+        g.write32(self + offset, 0u);
+    g.cycles(28);
+    co_return c.r[v0].d[0];
+}
+
+}  // namespace
+
+namespace {
+
+// FUN_00222960 (self en a0): destructor con tres tablas; despues de 0027A8A0 llama a 00139280(0), destruye el arreglo de
+// self+448 con 00102030 y sigue como los demas (00136DC0 y, segun a1, 00100400).
+Task func_00222960(Guest &g) {
+    Cpu &c = *g.c;
+    const std::uint64_t self = c.r[a0].d[0];
+    const std::uint64_t flags = c.r[a1].d[0];
+    g.cycles(7);
+    if (self != 0ull) {
+        set32(c.r[v0], 0x004D0000u - 20876u);
+        set32(c.r[v1], 0x004D0000u - 20888u);
+        g.write32(self + 56u, 0x004D0000u - 20896u);
+        g.write32(self + 20u, c.r[v1].w[0]);
+        g.cycles(10);
+        g.write32(self + 36u, c.r[v0].w[0]);
+        co_await g.invoke(0x0027A8A0u, 0x002229A4u);
+        g.cycles(2);
+        c.r[a0].d[0] = 0ull;
+        co_await g.invoke(0x00139280u, 0x002229ACu);
+        set32(c.r[a0], static_cast<std::uint32_t>(self) + 448u);
+        g.cycles(3);
+        if (c.r[a0].d[0] != 0ull) {
+            set32(c.r[a2], 448u);
+            set32(c.r[a1], 0x00220000u + 9184u);
+            g.cycles(5);
+            set32(c.r[a3], 32u);
+            co_await g.invoke(0x00102030u, 0x002229CCu);
+        }
+        c.r[a0].d[0] = self;
+        g.cycles(3);
+        c.r[a1].d[0] = 0ull;
+        co_await g.invoke(0x00136DC0u, 0x002229D8u);
+        c.r[v0].sd[0] = static_cast<std::int64_t>(flags << 48) >> 48;
+        g.cycles(4);
+        if (c.r[v0].sd[0] > 0) {
+            g.cycles(2);
+            c.r[a0].d[0] = self;
+            co_await g.invoke(0x00100400u, 0x002229F0u);
+        }
+    }
+    c.r[v0].d[0] = self;
+    g.cycles(6);
+    co_return c.r[v0].d[0];
+}
+
+// FUN_0027A640 (self en a0): devuelve 0 si el objeto de +148 existe y su estado (+48) no es 4; si es 4 llama a su metodo
+// +44 (tabla en +56) con a1 = 1, limpia +148 y devuelve 1, lo mismo que sin objeto.
+Task func_0027A640(Guest &g) {
+    Cpu &c = *g.c;
+    const std::uint64_t self = c.r[a0].d[0];
+    set32(c.r[a1], 1u);
+    set32(c.r[a0], g.read32(c.r[a0].w[0] + 148u));
+    g.cycles(9);
+    std::uint64_t done = 1ull;
+    if (c.r[a0].d[0] != 0ull) {
+        set32(c.r[v0], g.read32(c.r[a0].w[0] + 48u));
+        c.r[v0].d[0] = c.r[v0].d[0] ^ 4ull;
+        c.r[v0].d[0] = c.r[v0].d[0] < 1ull ? 1ull : 0ull;
+        g.cycles(5);
+        if (c.r[v0].d[0] == 0ull) {
+            g.cycles(2);
+            done = 0ull;
+            co_await g.loop(0x0027A694u);
+        } else {
+            g.cycles(2);
+            if (c.r[a0].d[0] != 0ull) {
+                const std::uint32_t target = g.read32(g.read32(c.r[a0].w[0] + 56u) + 44u);
+                g.cycles(4);
+                co_await g.invoke(target, 0x0027A690u);
+            }
+            g.write32(self + 148u, 0u);
+            g.cycles(1);
+        }
+    }
+    g.cycles(2);
+    c.r[v0].d[0] = done;
+    g.cycles(5);
+    co_return c.r[v0].d[0];
+}
+
+// FUN_0027A6C0 (self en a0): destructor; tablas propias, 003B2D00, las tablas base, 00136DC0 y, segun a1, 00100400.
+Task func_0027A6C0(Guest &g) {
+    Cpu &c = *g.c;
+    const std::uint64_t self = c.r[a0].d[0];
+    const std::uint64_t flags = c.r[a1].d[0];
+    g.cycles(7);
+    if (self != 0ull) {
+        set32(c.r[v0], 0x004D0000u + 2788u);
+        set32(c.r[v1], 0x004D0000u + 2776u);
+        g.write32(self + 56u, 0x004D0000u + 2768u);
+        g.write32(self + 20u, c.r[v1].w[0]);
+        g.cycles(10);
+        g.write32(self + 36u, c.r[v0].w[0]);
+        co_await g.invoke(0x003B2D00u, 0x0027A704u);
+        g.cycles(2);
+        set32(c.r[v1], 0x004C0000u + 14024u);
+        g.write32(self + 56u, 0x004C0000u + 14016u);
+        c.r[a0].d[0] = self;
+        g.write32(self + 20u, c.r[v1].w[0]);
+        set32(c.r[v0], 0x004C0000u + 14036u);
+        c.r[a1].d[0] = 0ull;
+        g.cycles(12);
+        g.write32(self + 36u, c.r[v0].w[0]);
+        co_await g.invoke(0x00136DC0u, 0x0027A73Cu);
+        c.r[v0].sd[0] = static_cast<std::int64_t>(flags << 48) >> 48;
+        g.cycles(4);
+        if (c.r[v0].sd[0] > 0) {
+            g.cycles(2);
+            c.r[a0].d[0] = self;
+            co_await g.invoke(0x00100400u, 0x0027A754u);
+        }
+    }
+    c.r[v0].d[0] = self;
+    g.cycles(6);
+    co_return c.r[v0].d[0];
+}
+
+// FUN_0027AE20 (self en a0): destructor; tablas propias, metodo +180 de la de +56, 00136DC0 y, segun a1, 00100400.
+Task func_0027AE20(Guest &g) {
+    Cpu &c = *g.c;
+    const std::uint64_t self = c.r[a0].d[0];
+    const std::uint64_t flags = c.r[a1].d[0];
+    g.cycles(7);
+    if (self != 0ull) {
+        set32(c.r[v0], 0x004D0000u - 18700u);
+        set32(c.r[v1], 0x004D0000u - 18712u);
+        g.write32(self + 56u, 0x004D0000u - 18720u);
+        g.write32(self + 20u, c.r[v1].w[0]);
+        g.write32(self + 36u, c.r[v0].w[0]);
+        const std::uint32_t target = g.read32(g.read32(c.r[a0].w[0] + 56u) + 180u);
+        g.cycles(13);
+        co_await g.invoke(target, 0x0027AE70u);
+        c.r[a0].d[0] = self;
+        g.cycles(3);
+        c.r[a1].d[0] = 0ull;
+        co_await g.invoke(0x00136DC0u, 0x0027AE7Cu);
+        c.r[v0].sd[0] = static_cast<std::int64_t>(flags << 48) >> 48;
+        g.cycles(4);
+        if (c.r[v0].sd[0] > 0) {
+            g.cycles(2);
+            c.r[a0].d[0] = self;
+            co_await g.invoke(0x00100400u, 0x0027AE94u);
+        }
+    }
+    c.r[v0].d[0] = self;
+    g.cycles(6);
+    co_return c.r[v0].d[0];
+}
+
+// FUN_0027B5E0 (self en a0): destructor; tabla en +32, 00338300, los miembros de +16 (tabla en +28) y de self (tabla en
+// +12) por 00338800 y, segun a1, 00100400.
+Task func_0027B5E0(Guest &g) {
+    Cpu &c = *g.c;
+    const std::uint64_t self = c.r[a0].d[0];
+    const std::uint64_t flags = c.r[a1].d[0];
+    g.cycles(7);
+    if (self != 0ull) {
+        set32(c.r[v0], 0x004D0000u - 20712u);
+        g.cycles(4);
+        g.write32(self + 32u, c.r[v0].w[0]);
+        co_await g.invoke(0x00338300u, 0x0027B60Cu);
+        set32(c.r[a0], static_cast<std::uint32_t>(self) + 16u);
+        g.cycles(3);
+        if (c.r[a0].d[0] != 0ull) {
+            set32(c.r[v0], 0x004D0000u - 20728u);
+            g.cycles(4);
+            g.write32(self + 28u, c.r[v0].w[0]);
+            co_await g.invoke(0x00338800u, 0x0027B664u);
+            g.cycles(2);
+            co_await g.loop(0x0027B618u);
+        }
+        g.cycles(2);
+        c.r[a0].d[0] = self;
+        set32(c.r[v0], 0x004D0000u - 20728u);
+        g.cycles(5);
+        g.write32(self + 12u, c.r[v0].w[0]);
+        co_await g.invoke(0x00338800u, 0x0027B634u);
+        c.r[v0].sd[0] = static_cast<std::int64_t>(flags << 48) >> 48;
+        g.cycles(4);
+        if (c.r[v0].sd[0] > 0) {
+            g.cycles(2);
+            c.r[a0].d[0] = self;
+            co_await g.invoke(0x00100400u, 0x0027B64Cu);
+        }
+    }
+    g.cycles(2);
+    c.r[v0].d[0] = self;
+    g.cycles(5);
+    co_return c.r[v0].d[0];
+}
+
+// FUN_0027B940 (self en a0): segun el halfword *self: con 2 y escena en +1980 llama a 001D06D0; en todos los casos deja
+// 1 en el byte +2231.
+Task func_0027B940(Guest &g) {
+    Cpu &c = *g.c;
+    const std::uint64_t self = c.r[a0].d[0];
+    set32(c.r[v1], 4u);
+    c.r[a0].d[0] = g.read16(c.r[a0].w[0]);
+    g.cycles(8);
+    if (c.r[a0].d[0] != c.r[v1].d[0]) {
+        set32(c.r[v1], 3u);
+        g.cycles(3);
+        if (c.r[a0].d[0] != c.r[v1].d[0]) {
+            set32(c.r[v1], 2u);
+            g.cycles(3);
+            if (c.r[a0].d[0] != c.r[v1].d[0]) {
+                set32(c.r[v1], 1u);
+                g.cycles(3);
+                g.cycles(c.r[a0].d[0] == c.r[v1].d[0] ? 1 : 2);
+                set32(c.r[v1], 1u);
+                g.write8(self + 2231u, c.r[v1].w[0]);
+                g.cycles(5);
+                co_return c.r[v0].d[0];
+            }
+            set32(c.r[a0], g.read32(self + combate::escena));
+            g.cycles(3);
+            if (c.r[a0].d[0] != 0ull) {
+                g.cycles(2);
+                co_await g.invoke(0x001D06D0u, 0x0027B9A0u);
+            }
+        }
+    }
+    set32(c.r[v1], 1u);
+    g.cycles(1);
+    g.write8(self + 2231u, c.r[v1].w[0]);
+    g.cycles(5);
+    co_return c.r[v0].d[0];
+}
+
+// FUN_0027FCF0 (self en a0): a cada uno de los 16 que da 0028A510(self+408, i) le pone +16838 en cero y llama a 00293E80
+// y a 002B47A0 (sobre su estado).
+Task func_0027FCF0(Guest &g) {
+    Cpu &c = *g.c;
+    std::uint64_t index = 0ull;
+    const std::uint64_t team = word(c.r[a0].w[0] + 408u);
+    g.cycles(7);
+    for (;;) {
+        c.r[a0].d[0] = team;
+        g.cycles(3);
+        c.r[a1].d[0] = index;
+        co_await g.invoke(0x0028A510u, 0x0027FD18u);
+        const std::uint64_t fighter = c.r[v0].d[0];
+        g.cycles(3);
+        if (fighter != 0ull) {
+            c.r[a0].d[0] = fighter;
+            g.cycles(3);
+            g.write16(fighter + 16838u, 0u);
+            co_await g.invoke(0x00293E80u, 0x0027FD30u);
+            g.cycles(2);
+            set32(c.r[a0], static_cast<std::uint32_t>(fighter) + luchador::estado);
+            co_await g.invoke(0x002B47A0u, 0x0027FD38u);
+        }
+        set32(c.r[v1], static_cast<std::uint32_t>(index) + 1u);
+        index = c.r[v1].d[0] & 65535ull;
+        c.r[v1].d[0] = index < 16ull ? 1ull : 0ull;
+        g.cycles(5);
+        if (c.r[v1].d[0] == 0ull) break;
+        co_await g.loop(0x0027FD0Cu);
+    }
+    g.cycles(6);
+    co_return c.r[v0].d[0];
+}
+
+// FUN_0027FD70 (self en a0): por los dos equipos (bloques de 132 bytes desde self+276) y sus 16 puestos, a cada puntero
+// que da 0028A510 le pone +16838 en cero y llama a 002A7C20.
+Task func_0027FD70(Guest &g) {
+    Cpu &c = *g.c;
+    const std::uint64_t self = c.r[a0].d[0];
+    std::uint64_t team = 0ull;
+    g.cycles(8);
+    for (;;) {
+        c.r[v1].d[0] = team;
+        set32(c.r[v0], static_cast<std::uint32_t>(self) + static_cast<std::uint32_t>(team) * 132u);
+        const std::uint64_t slots = word(c.r[v0].w[0] + 276u);
+        std::uint64_t index = 0ull;
+        g.cycles(8);
+        for (;;) {
+            c.r[a0].d[0] = slots;
+            g.cycles(3);
+            c.r[a1].d[0] = index;
+            co_await g.invoke(0x0028A510u, 0x0027FDBCu);
+            c.r[a0].d[0] = c.r[v0].d[0];
+            g.cycles(3);
+            if (c.r[a0].d[0] != 0ull) {
+                g.cycles(2);
+                g.write16(c.r[a0].w[0] + 16838u, 0u);
+                co_await g.invoke(0x002A7C20u, 0x0027FDD0u);
+            }
+            set32(c.r[v1], static_cast<std::uint32_t>(index) + 1u);
+            index = c.r[v1].d[0] & 65535ull;
+            c.r[v1].d[0] = index < 16ull ? 1ull : 0ull;
+            g.cycles(5);
+            if (c.r[v1].d[0] == 0ull) break;
+            co_await g.loop(0x0027FDB0u);
+        }
+        set32(c.r[v1], static_cast<std::uint32_t>(team) + 1u);
+        team = c.r[v1].d[0] & 65535ull;
+        c.r[v1].d[0] = team < 2ull ? 1ull : 0ull;
+        g.cycles(5);
+        if (c.r[v1].d[0] == 0ull) break;
+        co_await g.loop(0x0027FD90u);
+    }
+    g.cycles(7);
+    co_return c.r[v0].d[0];
+}
+
+// FUN_00280FE0 (self en a0): el mismo recorrido que 0027FD70; limpia la palabra +16992 (bba_atacante) de cada uno.
+Task func_00280FE0(Guest &g) {
+    Cpu &c = *g.c;
+    const std::uint64_t self = c.r[a0].d[0];
+    std::uint64_t team = 0ull;
+    g.cycles(8);
+    for (;;) {
+        c.r[v1].d[0] = team;
+        set32(c.r[v0], static_cast<std::uint32_t>(self) + static_cast<std::uint32_t>(team) * 132u);
+        const std::uint64_t slots = word(c.r[v0].w[0] + 276u);
+        std::uint64_t index = 0ull;
+        g.cycles(8);
+        for (;;) {
+            c.r[a0].d[0] = slots;
+            g.cycles(3);
+            c.r[a1].d[0] = index;
+            co_await g.invoke(0x0028A510u, 0x0028102Cu);
+            g.cycles(2);
+            if (c.r[v0].d[0] != 0ull) {
+                g.write32(c.r[v0].w[0] + luchador::bba_atacante, 0u);
+                g.cycles(1);
+            }
+            set32(c.r[v1], static_cast<std::uint32_t>(index) + 1u);
+            index = c.r[v1].d[0] & 65535ull;
+            c.r[v1].d[0] = index < 16ull ? 1ull : 0ull;
+            g.cycles(5);
+            if (c.r[v1].d[0] == 0ull) break;
+            co_await g.loop(0x00281020u);
+        }
+        set32(c.r[v1], static_cast<std::uint32_t>(team) + 1u);
+        team = c.r[v1].d[0] & 65535ull;
+        c.r[v1].d[0] = team < 2ull ? 1ull : 0ull;
+        g.cycles(5);
+        if (c.r[v1].d[0] == 0ull) break;
+        co_await g.loop(0x00281000u);
+    }
+    g.cycles(7);
+    co_return c.r[v0].d[0];
+}
+
+// FUN_00281850 (self en a0): si +2200 no es -1, detiene ese flujo (001CF3B0, con f12 guardado en sp+60) y lo deja en -1;
+// despues llama al metodo +116 (tabla en +68) del banco de sonidos con a1 = 1.
+Task func_00281850(Guest &g) {
+    Cpu &c = *g.c;
+    const std::uint64_t self = c.r[a0].d[0];
+    set32(c.r[v1], 0u - 1u);
+    set32(c.r[a0], g.read32(c.r[a0].w[0] + 2200u));
+    g.cycles(9);
+    if (c.r[a0].d[0] != c.r[v1].d[0]) {
+        g.write32(c.r[sp].w[0] + 60u, c.f[12]);
+        g.cycles(3);
+        const std::uint64_t stream = word(g.read32(self + 2200u));
+        co_await g.invoke(0x001363C0u, 0x00281894u);
+        g.cycles(2);
+        co_await g.invoke(0x001363C0u, 0x0028189Cu);
+        g.cycles(2);
+        const bool valid = static_cast<std::int64_t>(stream) >= 0;
+        set32(c.r[v1], g.read32(c.r[v0].w[0] + juego::reproductor_flujos));
+        if (valid) {
+            set32(c.r[v0], g.read32(c.r[v1].w[0] + 4u));
+            set32(c.r[a1], c.r[sp].w[0] + 60u);
+            set32(c.r[v1], static_cast<std::uint32_t>(stream) * 40u);
+            g.cycles(7);
+            set32(c.r[a0], c.r[v0].w[0] + c.r[v1].w[0]);
+            co_await g.invoke(0x001CF3B0u, 0x002818CCu);
+            g.cycles(2);
+            set32(c.r[v1], 0u - 1u);
+            co_await g.loop(0x002818A8u);
+        } else {
+            set32(c.r[v1], 0u - 1u);
+            g.cycles(1);
+        }
+        g.cycles(2);
+        g.write32(self + 2200u, c.r[v1].w[0]);
+        co_await g.loop(0x00281874u);
+    }
+    set32(c.r[a0], g.read32(self + combate::banco_sonidos));
+    g.cycles(3);
+    if (c.r[a0].d[0] != 0ull) {
+        const std::uint32_t target = g.read32(g.read32(c.r[a0].w[0] + 68u) + 116u);
+        g.cycles(4);
+        set32(c.r[a1], 1u);
+        co_await g.invoke(target, 0x002818E4u);
+        g.cycles(2);
+        co_await g.loop(0x00281880u);
+    }
+    g.cycles(6);
+    co_return c.r[v0].d[0];
+}
+
+// FUN_00281DF0 (self en a0): crea un objeto de 360 bytes (002B3A70), lo guarda en +1980, lo pasa por 002B39B0 y le copia
+// los punteros de +136 y +112.
+Task func_00281DF0(Guest &g) {
+    Cpu &c = *g.c;
+    const std::uint64_t self = c.r[a0].d[0];
+    g.cycles(7);
+    set32(c.r[a0], 360u);
+    co_await g.invoke(0x00100590u, 0x00281E0Cu);
+    g.cycles(2);
+    const std::uint64_t created = c.r[v0].d[0];
+    if (created != 0ull) {
+        g.cycles(2);
+        c.r[a0].d[0] = created;
+        co_await g.invoke(0x002B3A70u, 0x00281E1Cu);
+    }
+    g.write32(self + 1980u, static_cast<std::uint32_t>(created));
+    set32(c.r[a0], g.read32(self + 1980u));
+    g.cycles(4);
+    c.r[a1].d[0] = self;
+    co_await g.invoke(0x002B39B0u, 0x00281E2Cu);
+    set32(c.r[a0], g.read32(self + 136u));
+    set32(c.r[v1], g.read32(self + 1980u));
+    g.write32(c.r[v1].w[0] + 208u, c.r[a0].w[0]);
+    set32(c.r[a0], g.read32(self + 112u));
+    g.cycles(6);
+    c.r[a1].d[0] = c.r[a0].d[0];
+    if (c.r[a0].d[0] != 0ull) {
+        set32(c.r[a1], c.r[a0].w[0] + 928u);
+        g.cycles(1);
+    }
+    set32(c.r[v1], g.read32(self + 1980u));
+    g.write32(c.r[v1].w[0] + 276u, c.r[a1].w[0]);
+    g.write32(c.r[v1].w[0] + 280u, c.r[a0].w[0]);
+    set32(c.r[a1], g.read32(c.r[v1].w[0] + 240u));
+    g.cycles(6);
+    if (c.r[a1].d[0] != 0ull) {
+        set32(c.r[a0], g.read32(c.r[v1].w[0] + 280u));
+        set32(c.r[v1], g.read32(c.r[v1].w[0] + 276u));
+        g.write32(c.r[a1].w[0] + 48u, c.r[v1].w[0]);
+        g.write32(c.r[a1].w[0] + 52u, c.r[a0].w[0]);
+        g.cycles(4);
+    }
+    g.cycles(5);
+    co_return c.r[v0].d[0];
+}
+
+// FUN_00283020 (self en a0): destructor; tabla en +192, su metodo +24, 001D57C0(self, 0) y, segun a1, 00100400.
+Task func_00283020(Guest &g) {
+    Cpu &c = *g.c;
+    const std::uint64_t self = c.r[a0].d[0];
+    const std::uint64_t flags = c.r[a1].d[0];
+    g.cycles(7);
+    if (self != 0ull) {
+        set32(c.r[v0], 0x004D0000u - 18000u);
+        g.write32(self + 192u, c.r[v0].w[0]);
+        const std::uint32_t target = g.read32(g.read32(c.r[a0].w[0] + 192u) + 24u);
+        g.cycles(7);
+        co_await g.invoke(target, 0x00283058u);
+        c.r[a0].d[0] = self;
+        g.cycles(3);
+        c.r[a1].d[0] = 0ull;
+        co_await g.invoke(0x001D57C0u, 0x00283064u);
+        g.cycles(1);
+        c.r[v0].sd[0] = static_cast<std::int64_t>(flags << 48) >> 48;
+        g.cycles(3);
+        if (c.r[v0].sd[0] > 0) {
+            g.cycles(2);
+            c.r[a0].d[0] = self;
+            co_await g.invoke(0x00100400u, 0x0028307Cu);
+        }
+    }
+    c.r[v0].d[0] = self;
+    g.cycles(6);
+    co_return c.r[v0].d[0];
+}
+
+// FUN_00284AA0 (self en a0): constructor; tabla en +196, cabecera limpia con 0xFFFF en +18, 00322CE0(self+32) y campos en
+// +96..+112 y +128..+188 con 0 o 1.0f.
+Task func_00284AA0(Guest &g) {
+    Cpu &c = *g.c;
+    const std::uint64_t self = c.r[a0].d[0];
+    set32(c.r[v1], 0x004D0000u - 20256u);
+    c.r[v0].d[0] = 65535ull;
+    g.write32(c.r[a0].w[0] + 196u, c.r[v1].w[0]);
+    g.write16(c.r[a0].w[0], 0u);
+    g.write16(c.r[a0].w[0] + 2u, 0u);
+    g.write32(c.r[a0].w[0] + 4u, 0u);
+    g.write32(c.r[a0].w[0] + 8u, 0u);
+    g.write32(c.r[a0].w[0] + 12u, 0u);
+    g.write16(c.r[a0].w[0] + 18u, c.r[v0].w[0]);
+    g.cycles(16);
+    set32(c.r[a0], static_cast<std::uint32_t>(self) + 32u);
+    co_await g.invoke(0x00322CE0u, 0x00284AE0u);
+    g.write32(self + 96u, 0u);
+    set32(c.r[v1], 0x3F800000u);
+    g.write32(self + 100u, 0u);
+    c.r[v0].d[0] = self;
+    g.write32(self + 104u, 0u);
+    g.write32(self + 108u, c.r[v1].w[0]);
+    g.write32(self + 112u, 0u);
+    for (std::uint32_t offset = 128u; offset <= 188u; offset += 4u) {
+        const bool one = offset == 140u || offset == 156u || offset == 172u || offset == 188u;
+        g.write32(self + offset, one ? c.r[v1].w[0] : 0u);
+    }
+    g.cycles(27);
+    co_return c.r[v0].d[0];
+}
+
+}  // namespace
+
+namespace {
+
+// FUN_00331040 (self en a0): si 0013EE30([[self]+12]) da 1, cierra lo que haya en +12 (002B74D0), toma el recurso de a1 (o
+// el de [001363C0()+12]) y lo pasa por 00319DC0 y 001505F0.
+Task func_00331040(Guest &g) {
+    Cpu &c = *g.c;
+    const std::uint64_t self = c.r[a0].d[0];
+    set32(c.r[v0], g.read32(c.r[a0].w[0]));
+    set32(c.r[a0], g.read32(c.r[v0].w[0] + 12u));
+    g.cycles(9);
+    std::uint64_t resource = c.r[a1].d[0];
+    co_await g.invoke(0x0013EE30u, 0x00331064u);
+    set32(c.r[v1], 1u);
+    g.cycles(3);
+    if (c.r[v0].d[0] == c.r[v1].d[0]) {
+        set32(c.r[a0], g.read32(self + 12u));
+        g.cycles(3);
+        if (c.r[a0].d[0] != 0ull) {
+            g.cycles(2);
+            c.r[a1].d[0] = self;
+            if (self != 0ull) {
+                set32(c.r[a1], g.read32(self + 8u));
+                g.cycles(1);
+            }
+            g.cycles(2);
+            co_await g.invoke(0x002B74D0u, 0x00331090u);
+            g.write32(self + 12u, 0u);
+            g.cycles(1);
+        }
+        g.cycles(2);
+        if (resource == 0ull) {
+            g.cycles(2);
+            co_await g.invoke(0x001363C0u, 0x003310CCu);
+            g.cycles(2);
+            resource = word(g.read32(c.r[v0].w[0] + 12u));
+            co_await g.loop(0x0033109Cu);
+        }
+        g.cycles(2);
+        c.r[a1].d[0] = self;
+        if (self != 0ull) {
+            set32(c.r[a1], g.read32(self + 8u));
+            g.cycles(1);
+        }
+        g.cycles(2);
+        c.r[a0].d[0] = resource;
+        co_await g.invoke(0x00319DC0u, 0x003310B0u);
+        set32(c.r[a0], g.read32(self + 4u));
+        g.cycles(3);
+        c.r[a1].d[0] = resource;
+        co_await g.invoke(0x001505F0u, 0x003310BCu);
+        g.cycles(2);
+    } else {
+        g.cycles(1);
+    }
+    g.cycles(4);
+    co_return c.r[v0].d[0];
+}
+
+// FUN_00338250 (self en a0, cantidad en a1): guarda la cantidad en el halfword +0, pide 4 bytes por elemento (00100480),
+// deja el puntero en +4, pone en cero cada palabra y el halfword +8.
+Task func_00338250(Guest &g) {
+    Cpu &c = *g.c;
+    const std::uint64_t self = c.r[a0].d[0];
+    g.write16(c.r[a0].w[0], c.r[a1].w[0]);
+    c.r[v0].d[0] = g.read16(c.r[a0].w[0]);
+    g.cycles(8);
+    set32(c.r[a0], c.r[v0].w[0] << 2);
+    co_await g.invoke(0x00100480u, 0x00338270u);
+    g.write32(self + 4u, c.r[v0].w[0]);
+    set32(c.r[v1], g.read32(self + 4u));
+    g.cycles(4);
+    if (c.r[v1].d[0] != 0ull) {
+        c.r[v1].d[0] = g.read16(self);
+        c.r[at].d[0] = 0ll < c.r[v1].sd[0] ? 1ull : 0ull;
+        g.cycles(4);
+        c.r[a2].d[0] = 0ull;
+        if (c.r[at].d[0] != 0ull) {
+            for (;;) {
+                set32(c.r[a0], g.read32(self + 4u));
+                c.r[v1].d[0] = c.r[a2].d[0] & 65535ull;
+                set32(c.r[a1], c.r[v1].w[0] << 2);
+                set32(c.r[v1], c.r[a2].w[0] + 1u);
+                c.r[a2].d[0] = c.r[v1].d[0] & 65535ull;
+                set32(c.r[v1], c.r[a0].w[0] + c.r[a1].w[0]);
+                g.write32(c.r[v1].w[0], 0u);
+                c.r[v1].d[0] = g.read16(self);
+                c.r[v1].d[0] = c.r[a2].sd[0] < c.r[v1].sd[0] ? 1ull : 0ull;
+                g.cycles(11);
+                if (c.r[v1].d[0] == 0ull) break;
+                co_await g.loop(0x00338290u);
+            }
+            g.cycles(1);
+        }
+    }
+    g.write16(self + 8u, 0u);
+    g.cycles(5);
+    co_return c.r[v0].d[0];
+}
+
+// FUN_00352830 (self en a0): destructor; tablas propias, las tablas base, 00136DC0 y, segun a1, 00100400.
+Task func_00352830(Guest &g) {
+    Cpu &c = *g.c;
+    const std::uint64_t self = c.r[a0].d[0];
+    const std::uint64_t flags = c.r[a1].d[0];
+    g.cycles(7);
+    if (self != 0ull) {
+        set32(c.r[v1], 0x004D0000u - 7544u);
+        g.write32(self + 56u, 0x004D0000u - 7552u);
+        g.write32(self + 20u, c.r[v1].w[0]);
+        g.cycles(10);
+        g.write32(self + 36u, 0x004D0000u - 7532u);
+        set32(c.r[v1], 0x004C0000u + 14024u);
+        g.write32(self + 56u, 0x004C0000u + 14016u);
+        c.r[a1].d[0] = 0ull;
+        g.write32(self + 20u, c.r[v1].w[0]);
+        set32(c.r[v0], 0x004C0000u + 14036u);
+        g.cycles(11);
+        g.write32(self + 36u, c.r[v0].w[0]);
+        co_await g.invoke(0x00136DC0u, 0x003528A0u);
+        c.r[v0].sd[0] = static_cast<std::int64_t>(flags << 48) >> 48;
+        g.cycles(4);
+        if (c.r[v0].sd[0] > 0) {
+            g.cycles(2);
+            c.r[a0].d[0] = self;
+            co_await g.invoke(0x00100400u, 0x003528B8u);
+        }
+    }
+    c.r[v0].d[0] = self;
+    g.cycles(6);
+    co_return c.r[v0].d[0];
+}
+
+// FUN_00352DB0 (self en a0): segun el halfword *self: 0 llama a 00352A00, 1 a 003528D0 y 2, con el estado (+48) del objeto
+// de +68 en 4, lo cierra (metodo +44) y llama a 00136940(self).
+Task demo_fight_update_00352DB0(Guest &g) {
+    Cpu &c = *g.c;
+    const std::uint64_t self = c.r[a0].d[0];
+    set32(c.r[v1], 2u);
+    c.r[a1].d[0] = g.read16(c.r[a0].w[0]);
+    g.cycles(7);
+    if (c.r[a1].d[0] != c.r[v1].d[0]) {
+        set32(c.r[v1], 1u);
+        g.cycles(3);
+        if (c.r[a1].d[0] != c.r[v1].d[0]) {
+            g.cycles(2);
+            if (c.r[a1].d[0] != 0ull) {
+                g.cycles(5);
+                co_return c.r[v0].d[0];
+            }
+            g.cycles(2);
+            co_await g.invoke(0x00352A00u, 0x00352DF0u);
+            g.cycles(2);
+        } else {
+            g.cycles(2);
+            co_await g.invoke(0x003528D0u, 0x00352E00u);
+            g.cycles(2);
+        }
+    } else {
+        set32(c.r[a0], g.read32(self + 68u));
+        set32(c.r[v1], 4u);
+        set32(c.r[a1], g.read32(c.r[a0].w[0] + 48u));
+        g.cycles(5);
+        if (c.r[a1].d[0] == c.r[v1].d[0]) {
+            g.cycles(2);
+            if (c.r[a0].d[0] != 0ull) {
+                const std::uint32_t target = g.read32(g.read32(c.r[a0].w[0] + 56u) + 44u);
+                g.cycles(4);
+                set32(c.r[a1], 1u);
+                co_await g.invoke(target, 0x00352E34u);
+            }
+            c.r[a0].d[0] = self;
+            g.cycles(3);
+            g.write32(self + 68u, 0u);
+            co_await g.invoke(0x00136940u, 0x00352E40u);
+        }
+    }
+    g.cycles(4);
+    co_return c.r[v0].d[0];
+}
+
+// FUN_00352E70 (self en a0): constructor; 00136ED0(self, 1536), tablas base y propias, +68 en cero.
+Task demo_fight_construct_00352E70(Guest &g) {
+    Cpu &c = *g.c;
+    const std::uint64_t self = c.r[a0].d[0];
+    set32(c.r[a1], 1536u);
+    g.cycles(6);
+    co_await g.invoke(0x00136ED0u, 0x00352E88u);
+    write_task_tables_l28(g, self, 0x004D0000u - 7552u, 0x004D0000u - 7544u, 0x004D0000u - 7532u);
+    g.write32(self + 68u, 0u);
+    g.cycles(25);
+    co_return c.r[v0].d[0];
+}
+
+// FUN_003B2DE0 (self en a0): constructor; 00136ED0(self, 1536), tablas base y propias, +64 y +76..+88 en cero.
+Task func_003B2DE0(Guest &g) {
+    Cpu &c = *g.c;
+    const std::uint64_t self = c.r[a0].d[0];
+    set32(c.r[a1], 1536u);
+    g.cycles(6);
+    co_await g.invoke(0x00136ED0u, 0x003B2DF8u);
+    write_task_tables_l28(g, self, 0x004D0000u + 2768u, 0x004D0000u + 2776u, 0x004D0000u + 2788u);
+    for (std::uint32_t offset : {64u, 76u, 80u, 84u, 88u}) g.write32(self + offset, 0u);
+    g.cycles(29);
+    co_return c.r[v0].d[0];
+}
+
+// FUN_00388C80 (self en a0, f12): con el halfword de [gp-28968] en 1 o 5 llama a 00389670, 00388DE0, 00388D00, 00389410
+// y 00388AB0(self+784, f12).
+Task func_00388C80(Guest &g) {
+    Cpu &c = *g.c;
+    const std::uint64_t self = c.r[a0].d[0];
+    set32(c.r[v1], 1u);
+    set32(c.r[a0], g.read32(c.r[gp].w[0] - 28968u));
+    c.r[a0].d[0] = g.read16(c.r[a0].w[0]);
+    g.cycles(10);
+    const std::uint32_t step = c.f[12];
+    if (c.r[a0].d[0] != c.r[v1].d[0]) {
+        set32(c.r[v1], 5u);
+        g.cycles(3);
+        if (c.r[a0].d[0] != c.r[v1].d[0]) {
+            g.cycles(6);
+            co_return c.r[v0].d[0];
+        }
+    }
+    g.cycles(2);
+    c.r[a0].d[0] = self;
+    co_await g.invoke(0x00389670u, 0x00388CC4u);
+    g.cycles(2);
+    c.r[a0].d[0] = self;
+    co_await g.invoke(0x00388DE0u, 0x00388CCCu);
+    g.cycles(2);
+    c.r[a0].d[0] = self;
+    co_await g.invoke(0x00388D00u, 0x00388CD4u);
+    g.cycles(2);
+    c.r[a0].d[0] = self;
+    co_await g.invoke(0x00389410u, 0x00388CDCu);
+    set32(c.r[a0], static_cast<std::uint32_t>(self) + 784u);
+    g.cycles(3);
+    c.f[12] = step;
+    co_await g.invoke(0x00388AB0u, 0x00388CE8u);
+    g.cycles(2);
+    co_await g.loop(0x00388CB4u);
+    g.cycles(6);
+    co_return c.r[v0].d[0];
+}
+
+// FUN_003B2D00 (self en a0): suelta los miembros de +64 (salvo que el byte +68 este puesto), +76, +80, +84 y +88 y los
+// deja en cero.
+Task func_003B2D00(Guest &g) {
+    Cpu &c = *g.c;
+    const std::uint64_t self = c.r[a0].d[0];
+    set32(c.r[a0], g.read32(c.r[a0].w[0] + 64u));
+    g.cycles(7);
+    if (c.r[a0].d[0] != 0ull) {
+        c.r[v0].d[0] = g.read8(self + 68u);
+        g.cycles(3);
+        if (c.r[v0].d[0] == 0ull) {
+            g.cycles(2);
+            const std::uint32_t target = g.read32(g.read32(c.r[a0].w[0] + 12u) + 8u);
+            g.cycles(4);
+            set32(c.r[a1], 1u);
+            co_await g.invoke(target, 0x003B2D40u);
+        }
+    }
+    g.write32(self + 64u, 0u);
+    set32(c.r[a0], g.read32(self + 76u));
+    g.cycles(4);
+    if (c.r[a0].d[0] != 0ull) {
+        const std::uint32_t target = g.read32(g.read32(c.r[a0].w[0] + 16u) + 8u);
+        g.cycles(4);
+        set32(c.r[a1], 1u);
+        co_await g.invoke(target, 0x003B2D60u);
+    }
+    g.write32(self + 76u, 0u);
+    g.cycles(3);
+    set32(c.r[a0], g.read32(self + 80u));
+    co_await g.invoke(0x00100380u, 0x003B2D6Cu);
+    g.write32(self + 80u, 0u);
+    g.cycles(3);
+    set32(c.r[a0], g.read32(self + 84u));
+    co_await g.invoke(0x00100400u, 0x003B2D78u);
+    g.write32(self + 84u, 0u);
+    set32(c.r[a0], g.read32(self + 88u));
+    g.cycles(4);
+    if (c.r[a0].d[0] != 0ull) {
+        const std::uint32_t target = g.read32(g.read32(c.r[a0].w[0] + 56u) + 44u);
+        g.cycles(4);
+        set32(c.r[a1], 1u);
+        co_await g.invoke(target, 0x003B2D98u);
+    }
+    g.write32(self + 88u, 0u);
+    g.cycles(5);
+    co_return c.r[v0].d[0];
+}
+
+}  // namespace
+
+// Lote 29 (2026-12-14, pc1).
+namespace {
+
+// Deja en v0 los 16 bits bajos de `flags` con signo y dice si son positivos.
+bool positive_half_l29(Cpu &c, std::uint64_t flags) {
+    c.r[v0].sd[0] = static_cast<std::int64_t>(flags << 48) >> 48;
+    return c.r[v0].sd[0] > 0;
+}
+
+// Metodo `slot` de la tabla que el objeto guarda en `table_field`.
+std::uint32_t method_l29(Guest &g, std::uint32_t object, std::uint32_t table_field, std::uint32_t slot) {
+    return g.read32(g.read32(object + table_field) + slot);
+}
+
+// Deja en `reg` 32 bits con extension de signo: el valor i*132 (tamano de una entrada de equipo) sumado a base.
+void team_entry_l29(Cpu &c, std::uint64_t team, std::uint64_t base) {
+    c.r[v1].d[0] = team & 65535ull;
+    set32(c.r[v0], c.r[v1].w[0] << 5);
+    set32(c.r[v0], c.r[v0].w[0] + c.r[v1].w[0]);
+    set32(c.r[v0], c.r[v0].w[0] << 2);
+    set32(c.r[v0], static_cast<std::uint32_t>(base) + c.r[v0].w[0]);
+}
+
+// Avanza un contador de 16 bits; v1 queda en 1 mientras sea menor que `limit`.
+bool advance_l29(Cpu &c, std::uint64_t &counter, std::int64_t limit) {
+    set32(c.r[v1], static_cast<std::uint32_t>(counter) + 1u);
+    counter = c.r[v1].d[0] & 65535ull;
+    c.r[v1].d[0] = static_cast<std::int64_t>(counter) < limit ? 1ull : 0ull;
+    return c.r[v1].d[0] != 0ull;
+}
+
+// FUN_0028A880 (nodo en a0, id en a1): engancha el nodo al final de la lista de [gp-28968]+72 y lo inicializa.
+Task func_0028A880(Guest &g) {
+    Cpu &c = *g.c;
+    set32(c.r[v0], g.read32(c.r[gp].w[0] - 28968u));
+    set32(c.r[a2], c.r[v0].w[0] + 64u);
+    set32(c.r[v0], g.read32(c.r[v0].w[0] + 72u));
+    g.cycles(7);
+    if (c.r[v0].d[0] == 0ull) {
+        g.cycles(2);
+        g.write32(c.r[a2].w[0] + 8u, c.r[a0].w[0]);
+        co_await g.loop(0x0028A8DCu);
+    } else {
+        set32(c.r[v1], c.r[v0].w[0] + 4u);
+        set32(c.r[v0], g.read32(c.r[v0].w[0] + 4u));
+        g.cycles(4);
+        bool tail_found = c.r[v0].d[0] == 0ull;
+        if (!tail_found) {
+            set32(c.r[v1], c.r[v0].w[0] + 4u);
+            set32(c.r[v0], g.read32(c.r[v0].w[0] + 4u));
+            g.cycles(4);
+            if (c.r[v0].d[0] != 0ull) {
+                for (;;) {
+                    set32(c.r[v1], c.r[v0].w[0] + 4u);
+                    set32(c.r[v0], g.read32(c.r[v0].w[0] + 4u));
+                    g.cycles(7);
+                    if (c.r[v0].d[0] == 0ull) break;
+                    co_await g.loop(0x0028A8BCu);
+                }
+            }
+            g.write32(c.r[v1].w[0], c.r[a0].w[0]);
+            g.cycles(1);
+        }
+        if (tail_found) {
+            g.cycles(2);
+            g.write32(c.r[v1].w[0], c.r[a0].w[0]);
+            co_await g.loop(0x0028A8DCu);
+        }
+    }
+    g.write32(c.r[a0].w[0], c.r[a2].w[0]);
+    c.r[v0].sd[0] = static_cast<std::int32_t>(0x3F800000u);
+    g.write32(c.r[a0].w[0] + 16u, 0u);
+    g.write32(c.r[a0].w[0] + 20u, c.r[v0].w[0]);
+    g.write32(c.r[a0].w[0] + 24u, 0u);
+    g.write32(c.r[a0].w[0] + 28u, 0u);
+    g.write32(c.r[a0].w[0] + 40u, 0u);
+    g.write32(c.r[a0].w[0] + 36u, 0u);
+    g.write8(c.r[a0].w[0] + 32u, 0u);
+    g.write16(c.r[a0].w[0] + 60u, static_cast<std::uint16_t>(c.r[a1].w[0]));
+    set32(c.r[a0], c.r[a0].w[0] + 44u);
+    g.cycles(13);
+    set32(c.r[a1], 1024u);
+    co_await g.invoke(0x00338250u, 0x0028A910u);
+    g.cycles(2);
+    g.cycles(2);
+    co_return c.r[v0].d[0];
+}
+
+// FUN_001D57C0 (self en a0): destructor con tabla en +192; cierra los miembros y libera si a1 es positivo.
+Task func_001D57C0(Guest &g) {
+    Cpu &c = *g.c;
+    const std::uint64_t self = c.r[a0].d[0];
+    const std::uint64_t flags = c.r[a1].d[0];
+    const std::uint32_t base = static_cast<std::uint32_t>(self);
+    g.cycles(7);
+    if (self != 0ull) {
+        c.r[v0].sd[0] = static_cast<std::int32_t>(0x004C0000u);
+        set32(c.r[v0], c.r[v0].w[0] - 1648u);
+        g.write32(base + 192u, c.r[v0].w[0]);
+        std::uint32_t target = method_l29(g, c.r[a0].w[0], 192u, 24u);
+        g.cycles(7);
+        co_await g.invoke(target, 0x001D57F8u);
+        g.cycles(2);
+        if (self != 0ull) {
+            c.r[v0].sd[0] = static_cast<std::int32_t>(0x004C0000u);
+            set32(c.r[v0], c.r[v0].w[0] - 3152u);
+            g.write32(base + 192u, c.r[v0].w[0]);
+            target = method_l29(g, base, 192u, 24u);
+            g.cycles(7);
+            c.r[a0].d[0] = self;
+            co_await g.invoke(target, 0x001D581Cu);
+            g.cycles(2);
+            if (self != 0ull) {
+                c.r[v0].sd[0] = static_cast<std::int32_t>(0x004C0000u);
+                c.r[a0].d[0] = self;
+                set32(c.r[v0], c.r[v0].w[0] - 22960u);
+                g.cycles(5);
+                g.write32(base + 16u, c.r[v0].w[0]);
+                co_await g.invoke(0x00154110u, 0x001D5838u);
+                c.r[a0].d[0] = self;
+                g.cycles(3);
+                c.r[a1].d[0] = 0ull;
+                co_await g.invoke(0x00154CD0u, 0x001D5844u);
+            }
+        }
+        const bool release = positive_half_l29(c, flags);
+        g.cycles(4);
+        if (release) {
+            g.cycles(2);
+            c.r[a0].d[0] = self;
+            co_await g.invoke(0x00100400u, 0x001D585Cu);
+        }
+    }
+    c.r[v0].d[0] = self;
+    g.cycles(6);
+    co_return c.r[v0].d[0];
+}
+
+// FUN_0027AA20 (self en a0): destructor con dos niveles de tablas (+56, +20, +36).
+Task func_0027AA20(Guest &g) {
+    Cpu &c = *g.c;
+    const std::uint64_t self = c.r[a0].d[0];
+    const std::uint64_t flags = c.r[a1].d[0];
+    const std::uint32_t base = static_cast<std::uint32_t>(self);
+    g.cycles(7);
+    if (self != 0ull) {
+        set32(c.r[v0], 0x004D0000u - 7472u);
+        set32(c.r[v1], 0x004D0000u - 7464u);
+        g.write32(base + 56u, c.r[v0].w[0]);
+        g.write32(base + 20u, c.r[v1].w[0]);
+        set32(c.r[v0], 0x004D0000u - 7452u);
+        g.cycles(10);
+        g.write32(base + 36u, c.r[v0].w[0]);
+        co_await g.invoke(0x00353080u, 0x0027AA64u);
+        g.cycles(2);
+        if (self != 0ull) {
+            set32(c.r[v0], 0x004D0000u - 7248u);
+            set32(c.r[v1], 0x004D0000u - 7240u);
+            g.write32(base + 56u, c.r[v0].w[0]);
+            c.r[a0].d[0] = self;
+            g.write32(base + 20u, c.r[v1].w[0]);
+            set32(c.r[v0], 0x004D0000u - 7228u);
+            g.cycles(11);
+            g.write32(base + 36u, c.r[v0].w[0]);
+            co_await g.invoke(0x003537A0u, 0x0027AA98u);
+            c.r[a0].d[0] = self;
+            g.cycles(3);
+            c.r[a1].d[0] = 0ull;
+            co_await g.invoke(0x00136DC0u, 0x0027AAA4u);
+        }
+        const bool release = positive_half_l29(c, flags);
+        g.cycles(4);
+        if (release) {
+            g.cycles(2);
+            c.r[a0].d[0] = self;
+            co_await g.invoke(0x00100400u, 0x0027AABCu);
+        }
+    }
+    c.r[v0].d[0] = self;
+    g.cycles(6);
+    co_return c.r[v0].d[0];
+}
+
+// FUN_002806F0 (self en a0): por cada luchador de los 2 equipos, borra los bytes 65-68 del objeto en +16620.
+Task func_002806F0(Guest &g) {
+    Cpu &c = *g.c;
+    const std::uint64_t self = c.r[a0].d[0];
+    std::uint64_t team = 0ull;
+    g.write8(c.r[a0].w[0] + 2235u, 0u);
+    g.cycles(9);
+    for (;;) {
+        std::uint64_t slot = 0ull;
+        team_entry_l29(c, team, self);
+        const std::uint64_t entry = word(c.r[v0].w[0] + 276u);
+        g.cycles(7);
+        for (;;) {
+            c.r[a0].d[0] = entry;
+            g.cycles(3);
+            c.r[a1].d[0] = slot;
+            co_await g.invoke(0x0028A510u, 0x0028073Cu);
+            g.cycles(2);
+            if (c.r[v0].d[0] != 0ull) {
+                set32(c.r[v1], g.read32(c.r[v0].w[0] + 16620u));
+                g.cycles(3);
+                if (c.r[v1].d[0] != 0ull) {
+                    g.write8(c.r[v1].w[0] + 68u, 0u);
+                    g.write8(c.r[v1].w[0] + 67u, 0u);
+                    g.write8(c.r[v1].w[0] + 66u, 0u);
+                    g.write8(c.r[v1].w[0] + 65u, 0u);
+                    g.cycles(4);
+                }
+            }
+            const bool more = advance_l29(c, slot, 16);
+            g.cycles(5);
+            if (!more) break;
+            co_await g.loop(0x00280730u);
+        }
+        const bool more = advance_l29(c, team, 2);
+        g.cycles(5);
+        if (!more) break;
+        co_await g.loop(0x00280714u);
+    }
+    g.cycles(7);
+    co_return c.r[v0].d[0];
+}
+
+// FUN_001D3880 (self en a0): destructor de un bloque con cinco reservas; libera self si a1 es positivo.
+Task func_001D3880(Guest &g) {
+    Cpu &c = *g.c;
+    const std::uint64_t self = c.r[a0].d[0];
+    const std::uint64_t flags = c.r[a1].d[0];
+    const std::uint32_t base = static_cast<std::uint32_t>(self);
+    g.cycles(7);
+    if (self != 0ull) {
+        set32(c.r[v0], g.read32(base));
+        g.cycles(3);
+        if (c.r[v0].d[0] != 0ull) {
+            g.cycles(2);
+            set32(c.r[a0], c.r[v0].w[0] + 36u);
+            co_await g.invoke(0x00154110u, 0x001D38B0u);
+            set32(c.r[v0], g.read32(base));
+            g.cycles(3);
+            set32(c.r[a0], c.r[v0].w[0] + 72u);
+            co_await g.invoke(0x00154110u, 0x001D38BCu);
+            set32(c.r[v0], g.read32(base));
+            g.cycles(3);
+            set32(c.r[a0], c.r[v0].w[0] + 108u);
+            co_await g.invoke(0x00154110u, 0x001D38C8u);
+        }
+        g.cycles(2);
+        set32(c.r[a0], g.read32(base + 8u));
+        co_await g.invoke(0x00100380u, 0x001D38D0u);
+        g.write32(base + 8u, 0u);
+        g.cycles(3);
+        set32(c.r[a0], g.read32(base + 12u));
+        co_await g.invoke(0x00100380u, 0x001D38DCu);
+        g.write32(base + 12u, 0u);
+        g.cycles(3);
+        set32(c.r[a0], g.read32(base + 16u));
+        co_await g.invoke(0x00100380u, 0x001D38E8u);
+        g.write32(base + 16u, 0u);
+        g.cycles(3);
+        set32(c.r[a0], g.read32(base + 4u));
+        co_await g.invoke(0x00100380u, 0x001D38F4u);
+        g.write32(base + 4u, 0u);
+        set32(c.r[a0], g.read32(base));
+        g.cycles(5);
+        set32(c.r[a1], 0x00140000u - 24448u);
+        co_await g.invoke(0x00101F90u, 0x001D3908u);
+        const bool release = positive_half_l29(c, flags);
+        g.cycles(4);
+        g.write32(base, 0u);
+        if (release) {
+            g.cycles(2);
+            c.r[a0].d[0] = self;
+            co_await g.invoke(0x00100400u, 0x001D3920u);
+        }
+    }
+    c.r[v0].d[0] = self;
+    g.cycles(6);
+    co_return c.r[v0].d[0];
+}
+
+// FUN_00280950 (self en a0, f12): pone +20 = f12 y limpia +32, +36 y +40 de cada luchador de los 2 equipos.
+Task func_00280950(Guest &g) {
+    Cpu &c = *g.c;
+    const std::uint64_t self = c.r[a0].d[0];
+    const std::uint32_t value = c.f[12];
+    std::uint64_t team = 0ull;
+    g.cycles(10);
+    for (;;) {
+        std::uint64_t slot = 0ull;
+        team_entry_l29(c, team, self);
+        const std::uint64_t entry = word(c.r[v0].w[0] + 276u);
+        g.cycles(8);
+        for (;;) {
+            c.r[a0].d[0] = entry;
+            g.cycles(3);
+            c.r[a1].d[0] = slot;
+            co_await g.invoke(0x0028A550u, 0x002809A4u);
+            g.cycles(2);
+            if (c.r[v0].d[0] != 0ull) {
+                g.write32(c.r[v0].w[0] + 40u, 0u);
+                g.write32(c.r[v0].w[0] + 36u, 0u);
+                g.write8(c.r[v0].w[0] + 32u, 0u);
+                g.write32(c.r[v0].w[0] + 20u, value);
+                g.cycles(5);
+            }
+            const bool more = advance_l29(c, slot, 16);
+            g.cycles(5);
+            if (!more) break;
+            co_await g.loop(0x00280998u);
+        }
+        const bool more = advance_l29(c, team, 2);
+        g.cycles(5);
+        if (!more) break;
+        co_await g.loop(0x00280978u);
+    }
+    g.cycles(8);
+    co_return c.r[v0].d[0];
+}
+
+// FUN_00280890 (self en a0): a cada luchador cuyo metodo +96 da distinto de cero lo pasa a 0029E380.
+Task func_00280890(Guest &g) {
+    Cpu &c = *g.c;
+    const std::uint64_t self = c.r[a0].d[0];
+    std::uint64_t team = 0ull;
+    g.cycles(9);
+    for (;;) {
+        std::uint64_t slot = 0ull;
+        team_entry_l29(c, team, self);
+        const std::uint64_t entry = word(c.r[v0].w[0] + 276u);
+        g.cycles(7);
+        for (;;) {
+            c.r[a0].d[0] = entry;
+            g.cycles(3);
+            c.r[a1].d[0] = slot;
+            co_await g.invoke(0x0028A510u, 0x002808DCu);
+            const std::uint64_t fighter = c.r[v0].d[0];
+            g.cycles(3);
+            if (fighter != 0ull) {
+                const std::uint32_t target = method_l29(g, static_cast<std::uint32_t>(fighter), 12u, 96u);
+                g.cycles(4);
+                c.r[a0].d[0] = fighter;
+                co_await g.invoke(target, 0x002808F8u);
+                g.cycles(2);
+                if (c.r[v0].d[0] != 0ull) {
+                    g.cycles(2);
+                    c.r[a0].d[0] = fighter;
+                    co_await g.invoke(0x0029E380u, 0x00280908u);
+                }
+            }
+            const bool more = advance_l29(c, slot, 16);
+            g.cycles(5);
+            if (!more) break;
+            co_await g.loop(0x002808D0u);
+        }
+        const bool more = advance_l29(c, team, 2);
+        g.cycles(5);
+        if (!more) break;
+        co_await g.loop(0x002808B4u);
+    }
+    g.cycles(8);
+    co_return c.r[v0].d[0];
+}
+
+// FUN_00276660 (self en a0): destructor con tablas en +12 y +56 y un miembro en +44.
+Task func_00276660(Guest &g) {
+    Cpu &c = *g.c;
+    const std::uint64_t self = c.r[a0].d[0];
+    const std::uint64_t flags = c.r[a1].d[0];
+    const std::uint32_t base = static_cast<std::uint32_t>(self);
+    g.cycles(7);
+    if (self != 0ull) {
+        set32(c.r[v1], 0x004D0000u - 20240u);
+        set32(c.r[v0], 0x004D0000u - 20216u);
+        g.write32(base + 12u, c.r[v1].w[0]);
+        g.cycles(7);
+        g.write32(base + 56u, c.r[v0].w[0]);
+        co_await g.invoke(0x0028A6D0u, 0x00276698u);
+        set32(c.r[a0], base + 44u);
+        g.cycles(3);
+        if (c.r[a0].d[0] != 0ull) {
+            set32(c.r[v0], 0x004D0000u - 20696u);
+            g.cycles(4);
+            g.write32(base + 56u, c.r[v0].w[0]);
+            co_await g.invoke(0x00338220u, 0x0027670Cu);
+            g.cycles(2);
+            co_await g.loop(0x002766A4u);
+        }
+        g.cycles(2);
+        if (self != 0ull) {
+            set32(c.r[v0], 0x004C0000u - 26048u);
+            g.write32(base + 12u, c.r[v0].w[0]);
+            const std::uint32_t target = method_l29(g, base, 12u, 20u);
+            g.cycles(7);
+            c.r[a0].d[0] = self;
+            co_await g.invoke(target, 0x002766C8u);
+            g.cycles(2);
+            if (self != 0ull) {
+                set32(c.r[v0], 0x004C0000u - 26080u);
+                g.write32(base + 12u, c.r[v0].w[0]);
+                g.cycles(3);
+            }
+        }
+        const bool release = positive_half_l29(c, flags);
+        g.cycles(4);
+        if (release) {
+            g.cycles(2);
+            c.r[a0].d[0] = self;
+            co_await g.invoke(0x00100400u, 0x002766F4u);
+        }
+    }
+    g.cycles(2);
+    c.r[v0].d[0] = self;
+    g.cycles(5);
+    co_return c.r[v0].d[0];
+}
+
+// FUN_00276D50 (self en a0): tras 002AE7D0, elige el estado de +0 segun +68, +431 y +432.
+Task match_after_result_00276D50(Guest &g) {
+    Cpu &c = *g.c;
+    set32(c.r[v0], g.read32(c.r[a0].w[0] + 140u));
+    const std::uint32_t base = c.r[a0].w[0];
+    g.cycles(7);
+    set32(c.r[a0], g.read32(c.r[v0].w[0] + 1160u));
+    co_await g.invoke(0x002AE7D0u, 0x00276D6Cu);
+    const auto set_state = [&](std::uint32_t state) {
+        set32(c.r[v1], state);
+        g.write16(base, static_cast<std::uint16_t>(c.r[v1].w[0]));
+        g.write16(base + partida::paso, paso_partida::crea_combate);
+        g.write8(base + 435u, 0u);
+    };
+    set32(c.r[v1], g.read32(base + partida::tipo_fin));
+    set32(c.r[a0], 1u);
+    g.cycles(4);
+    if (c.r[v1].d[0] == c.r[a0].d[0]) {
+        c.r[v1].d[0] = g.read8(base + 432u);
+        g.cycles(3);
+        if (c.r[v1].d[0] != 0ull) {
+            set_state(14u);
+            g.cycles(5);
+        } else {
+            set_state(4u);
+            g.cycles(4);
+        }
+    } else {
+        c.r[v1].d[0] = g.read8(base + 431u);
+        g.cycles(3);
+        if (c.r[v1].d[0] != 0ull) {
+            g.write8(base + 66u, static_cast<std::uint8_t>(c.r[a0].w[0]));
+            set_state(12u);
+            g.cycles(6);
+            co_await g.loop(0x00276DECu);
+        } else {
+            c.r[v1].d[0] = g.read8(base + 432u);
+            g.cycles(3);
+            set_state(c.r[v1].d[0] != 0ull ? 14u : 4u);
+            g.cycles(5);
+        }
+    }
+    g.cycles(2);
+    g.cycles(3);
+    co_return c.r[v0].d[0];
+}
+
+// FUN_00333340 (self en a0): descuenta de +20 los luchadores que no cumplen el metodo +92 y lo acumula en +22.
+Task func_00333340(Guest &g) {
+    Cpu &c = *g.c;
+    c.r[v1].d[0] = g.read16(c.r[a0].w[0] + 20u);
+    g.cycles(8);
+    const std::uint32_t base = c.r[a0].w[0];
+    if (c.r[v1].d[0] != 0ull) {
+        std::uint64_t passed = 0ull;
+        std::uint64_t slot = 0ull;
+        g.cycles(2);
+        for (;;) {
+            c.r[a0].d[0] = g.read16(base + 16u);
+            c.r[a1].d[0] = slot & 65535ull;
+            set32(c.r[v0], g.read32(c.r[gp].w[0] - 28968u));
+            set32(c.r[v1], c.r[a0].w[0] << 5);
+            set32(c.r[v1], c.r[v1].w[0] + c.r[a0].w[0]);
+            set32(c.r[v1], c.r[v1].w[0] << 2);
+            set32(c.r[v0], c.r[v0].w[0] + c.r[v1].w[0]);
+            g.cycles(9);
+            set32(c.r[a0], c.r[v0].w[0] + 276u);
+            co_await g.invoke(0x0028A510u, 0x00333394u);
+            c.r[a0].d[0] = c.r[v0].d[0];
+            g.cycles(3);
+            if (c.r[a0].d[0] != 0ull) {
+                const std::uint32_t target = method_l29(g, c.r[a0].w[0], 12u, 92u);
+                g.cycles(4);
+                co_await g.invoke(target, 0x003333B0u);
+                g.cycles(2);
+                if (c.r[v0].d[0] != 0ull) {
+                    set32(c.r[v1], static_cast<std::uint32_t>(passed) + 1u);
+                    passed = c.r[v1].d[0] & 65535ull;
+                    g.cycles(2);
+                }
+            }
+            slot = word(static_cast<std::uint32_t>(slot) + 1u);
+            c.r[v1].d[0] = static_cast<std::int64_t>(slot) < 16 ? 1ull : 0ull;
+            g.cycles(4);
+            if (c.r[v1].d[0] == 0ull) break;
+            co_await g.loop(0x00333370u);
+        }
+        c.r[a1].d[0] = g.read16(base + 20u);
+        c.r[a0].d[0] = passed & 65535ull;
+        c.r[v1].d[0] = g.read16(base + 22u);
+        set32(c.r[a0], c.r[a1].w[0] - c.r[a0].w[0]);
+        c.r[a0].d[0] = c.r[a0].d[0] & 65535ull;
+        set32(c.r[v1], c.r[v1].w[0] + c.r[a0].w[0]);
+        g.write16(base + 22u, static_cast<std::uint16_t>(c.r[v1].w[0]));
+        g.cycles(9);
+        g.write16(base + 20u, 0u);
+        co_await g.loop(0x00333360u);
+    }
+    g.cycles(2);
+    g.cycles(5);
+    co_return c.r[v0].d[0];
+}
+
+// FUN_00282560 (self en a0): destructor con cuatro tablas (+68, +128, +92, +108) y un miembro en +72.
+Task func_00282560(Guest &g) {
+    Cpu &c = *g.c;
+    const std::uint64_t self = c.r[a0].d[0];
+    const std::uint64_t flags = c.r[a1].d[0];
+    const std::uint32_t base = static_cast<std::uint32_t>(self);
+    g.cycles(7);
+    if (self != 0ull) {
+        set32(c.r[v1], 0x004D0000u - 20384u);
+        set32(c.r[v0], 0x004D0000u - 20364u);
+        g.write32(base + 68u, c.r[v1].w[0]);
+        g.write32(base + 128u, c.r[v0].w[0]);
+        set32(c.r[v1], 0x004D0000u - 20356u);
+        set32(c.r[v0], 0x004D0000u - 20344u);
+        g.write32(base + 92u, c.r[v1].w[0]);
+        g.cycles(13);
+        g.write32(base + 108u, c.r[v0].w[0]);
+        if (self != 0ull) {
+            set32(c.r[v1], 0x004C0000u + 13488u);
+            set32(c.r[v0], 0x004C0000u + 13508u);
+            g.write32(base + 68u, c.r[v1].w[0]);
+            g.write32(base + 128u, c.r[v0].w[0]);
+            set32(c.r[v1], 0x004C0000u + 13516u);
+            set32(c.r[v0], 0x004C0000u + 13528u);
+            g.write32(base + 92u, c.r[v1].w[0]);
+            g.cycles(13);
+            g.write32(base + 108u, c.r[v0].w[0]);
+            co_await g.invoke(0x0021FA50u, 0x002825E4u);
+            set32(c.r[a0], base + 72u);
+            g.cycles(3);
+            c.r[a1].d[0] = 0ull;
+            co_await g.invoke(0x00136DC0u, 0x002825F0u);
+            c.r[a0].d[0] = self;
+            g.cycles(3);
+            c.r[a1].d[0] = 0ull;
+            co_await g.invoke(0x001CCEB0u, 0x002825FCu);
+        }
+        const bool release = positive_half_l29(c, flags);
+        g.cycles(4);
+        if (release) {
+            g.cycles(2);
+            c.r[a0].d[0] = self;
+            co_await g.invoke(0x00100400u, 0x00282614u);
+        }
+    }
+    c.r[v0].d[0] = self;
+    g.cycles(6);
+    co_return c.r[v0].d[0];
+}
+
+}  // namespace
+
+namespace {
+
+// Carga en a0 el miembro guardado en `address`; si existe deja en `target` su metodo de borrado y a1 = 1.
+bool member_to_delete_l29(Guest &g, std::uint32_t address, std::uint32_t table, std::uint32_t slot, std::uint32_t &target) {
+    Cpu &c = *g.c;
+    set32(c.r[a0], g.read32(address));
+    if (c.r[a0].d[0] == 0ull) return false;
+    target = method_l29(g, c.r[a0].w[0], table, slot);
+    g.cycles(4);
+    set32(c.r[a1], 1u);
+    return true;
+}
+
+// FUN_00283350 (self en a0): borra los miembros de +1156, +1160, +1976, +1980, +1984 y +1988.
+Task func_00283350(Guest &g) {
+    Cpu &c = *g.c;
+    const std::uint32_t base = c.r[a0].w[0];
+    std::uint32_t target = 0u;
+    g.cycles(7);
+    if (member_to_delete_l29(g, base + 1156u, 56u, 44u, target)) co_await g.invoke(target, 0x0028337Cu);
+    g.write32(base + 1156u, 0u);
+    g.cycles(4);
+    if (member_to_delete_l29(g, base + 1160u, 56u, 44u, target)) co_await g.invoke(target, 0x0028339Cu);
+    g.write32(base + 1160u, 0u);
+    g.write32(c.r[gp].w[0] - 29108u, 0u);
+    g.cycles(5);
+    if (member_to_delete_l29(g, base + 1976u, 56u, 44u, target)) co_await g.invoke(target, 0x002833C0u);
+    g.write32(base + 1976u, 0u);
+    g.cycles(4);
+    if (member_to_delete_l29(g, base + 1980u, 192u, 20u, target)) co_await g.invoke(target, 0x002833E0u);
+    g.write32(base + 1980u, 0u);
+    g.cycles(3);
+    set32(c.r[a0], g.read32(base + 1984u));
+    co_await g.invoke(0x00100400u, 0x002833ECu);
+    g.write32(base + 1984u, 0u);
+    g.cycles(4);
+    if (member_to_delete_l29(g, base + 1988u, 848u, 8u, target)) co_await g.invoke(target, 0x0028340Cu);
+    g.write32(base + 1988u, 0u);
+    g.cycles(5);
+    co_return c.r[v0].d[0];
+}
+
+// FUN_001DADF0 (self en a0): destructor con tablas en +56, +20 y +36 y miembros en +72 a +84.
+Task func_001DADF0(Guest &g) {
+    Cpu &c = *g.c;
+    const std::uint64_t self = c.r[a0].d[0];
+    const std::uint64_t flags = c.r[a1].d[0];
+    const std::uint32_t base = static_cast<std::uint32_t>(self);
+    g.cycles(7);
+    if (self != 0ull) {
+        set32(c.r[v0], 0x004C0000u - 672u);
+        set32(c.r[v1], 0x004C0000u - 664u);
+        g.write32(base + 56u, c.r[v0].w[0]);
+        g.write32(base + 20u, c.r[v1].w[0]);
+        set32(c.r[v0], 0x004C0000u - 652u);
+        g.write32(base + 36u, c.r[v0].w[0]);
+        std::uint32_t target = 0u;
+        g.cycles(12);
+        if (member_to_delete_l29(g, base + 80u, 16u, 8u, target)) co_await g.invoke(target, 0x001DAE4Cu);
+        g.write32(base + 80u, 0u);
+        g.cycles(4);
+        if (member_to_delete_l29(g, base + 84u, 16u, 8u, target)) co_await g.invoke(target, 0x001DAE6Cu);
+        g.write32(base + 84u, 0u);
+        g.cycles(3);
+        set32(c.r[a0], g.read32(base + 72u));
+        co_await g.invoke(0x00100380u, 0x001DAE78u);
+        g.write32(base + 72u, 0u);
+        g.cycles(3);
+        set32(c.r[a0], g.read32(base + 76u));
+        co_await g.invoke(0x00100380u, 0x001DAE84u);
+        c.r[a0].d[0] = self;
+        c.r[a1].d[0] = 0ull;
+        g.cycles(4);
+        g.write32(base + 76u, 0u);
+        co_await g.invoke(0x00136DC0u, 0x001DAE94u);
+        const bool release = positive_half_l29(c, flags);
+        g.cycles(4);
+        if (release) {
+            g.cycles(2);
+            c.r[a0].d[0] = self;
+            co_await g.invoke(0x00100400u, 0x001DAEACu);
+        }
+    }
+    c.r[v0].d[0] = self;
+    g.cycles(6);
+    co_return c.r[v0].d[0];
+}
+
+// FUN_0027A770 (self en a0, equipo en a1): crea el objeto de +148 para el luchador activo del equipo.
+Task func_0027A770(Guest &g) {
+    Cpu &c = *g.c;
+    set32(c.r[v0], 0u - 1u);
+    const std::uint64_t self = c.r[a0].d[0];
+    const std::uint32_t base = static_cast<std::uint32_t>(self);
+    set32(c.r[v1], g.read32(base + 140u));
+    const std::uint64_t team = c.r[a1].d[0];
+    c.r[a1].d[0] = team & 65535ull;
+    set32(c.r[a0], c.r[a1].w[0] << 5);
+    set32(c.r[a0], c.r[a0].w[0] + c.r[a1].w[0]);
+    set32(c.r[a0], c.r[a0].w[0] << 2);
+    set32(c.r[v1], c.r[v1].w[0] + c.r[a0].w[0]);
+    set32(c.r[a0], c.r[v1].w[0] + 276u);
+    c.r[v1].sd[0] = static_cast<std::int16_t>(g.read16(c.r[v1].w[0] + 404u));
+    g.cycles(19);
+    if (c.r[v1].d[0] == c.r[v0].d[0]) {
+        g.cycles(2);
+        c.r[a0].d[0] = 0ull;
+    } else {
+        set32(c.r[v0], c.r[v1].w[0] << 2);
+        set32(c.r[v0], c.r[v0].w[0] + c.r[a0].w[0]);
+        set32(c.r[a0], g.read32(c.r[v0].w[0] + 64u));
+        g.cycles(3);
+    }
+    g.cycles(2);
+    co_await g.invoke(0x002B0C30u, 0x0027A7D8u);
+    const std::uint64_t fighter = c.r[v0].d[0];
+    g.cycles(3);
+    set32(c.r[a0], 92u);
+    co_await g.invoke(0x00100590u, 0x0027A7E4u);
+    g.cycles(2);
+    const std::uint64_t object = c.r[v0].d[0];
+    if (object != 0ull) {
+        g.cycles(2);
+        c.r[a0].d[0] = object;
+        co_await g.invoke(0x003B2DE0u, 0x0027A7F4u);
+    }
+    g.write32(base + 148u, static_cast<std::uint32_t>(object));
+    g.cycles(3);
+    c.r[a0].d[0] = g.read16(static_cast<std::uint32_t>(fighter) + luchador::id_personaje);
+    co_await g.invoke(0x001D8740u, 0x0027A800u);
+    c.r[a1].d[0] = c.r[v0].d[0];
+    c.r[a2].d[0] = team << 48;
+    set32(c.r[v0], g.read32(base + 140u));
+    set32(c.r[a0], g.read32(base + 148u));
+    set32(c.r[a3], g.read32(c.r[v0].w[0] + 1152u));
+    g.cycles(7);
+    c.r[a2].sd[0] = c.r[a2].sd[0] >> 48;
+    co_await g.invoke(0x003B2DB0u, 0x0027A81Cu);
+    set32(c.r[a1], g.read32(base + 148u));
+    g.cycles(3);
+    c.r[a0].d[0] = self;
+    co_await g.invoke(0x00137320u, 0x0027A828u);
+    g.cycles(7);
+    co_return c.r[v0].d[0];
+}
+
+// FUN_0027DDB0 (self en a0, a1 y a2): si no esta ocupado y a2 lo admite, guarda el par y pasa al estado 3.
+Task battle_start_reborn_scene_0027DDB0(Guest &g) {
+    Cpu &c = *g.c;
+    c.r[v0].d[0] = g.read8(c.r[a0].w[0] + 2231u);
+    g.cycles(7);
+    const std::uint32_t base = c.r[a0].w[0];
+    if (c.r[v0].d[0] != 0ull) {
+        g.cycles(2);
+        c.r[v0].d[0] = 0ull;
+        g.cycles(1);
+        g.cycles(4);
+        co_return c.r[v0].d[0];
+    }
+    c.r[a0].d[0] = g.read16(c.r[a2].w[0] + 1078u);
+    c.r[v1].d[0] = c.r[a0].sd[0] < 29 ? 1ull : 0ull;
+    g.cycles(4);
+    c.r[v0].d[0] = 0ull;
+    if (c.r[v1].d[0] != 0ull) {
+        g.cycles(2);
+        c.r[v1].d[0] = 0ull;
+        co_await g.loop(0x0027DDF4u);
+    } else {
+        c.r[1].d[0] = c.r[a0].sd[0] < 38 ? 1ull : 0ull;
+        g.cycles(3);
+        if (c.r[1].d[0] == 0ull) {
+            c.r[v1].d[0] = 2ull;
+            g.cycles(1);
+        } else {
+            g.cycles(2);
+            c.r[v1].d[0] = 1ull;
+        }
+    }
+    c.r[v1].d[0] = c.r[v1].d[0] & 65535ull;
+    g.cycles(3);
+    if (c.r[v1].d[0] == 0ull) {
+        c.r[a0].d[0] = g.read16(c.r[a2].w[0] + 1088u);
+        set32(c.r[v1], 3u);
+        g.cycles(4);
+        if (c.r[a0].d[0] != c.r[v1].d[0]) {
+            g.write32(base + combate::escena_atacante, c.r[a1].w[0]);
+            g.write32(base + combate::escena_victima, c.r[a2].w[0]);
+            set32(c.r[v0], g.read32(base + combate::escena_atacante));
+            std::uint64_t part = word(c.r[v0].w[0] + 16224u);
+            g.cycles(6);
+            c.r[a0].d[0] = part;
+            co_await g.invoke(0x002B4550u, 0x0027DE28u);
+            g.write32(static_cast<std::uint32_t>(part) + 100u, c.f[0]);
+            set32(c.r[v0], g.read32(base + combate::escena_victima));
+            part = word(c.r[v0].w[0] + 16224u);
+            g.cycles(5);
+            c.r[a0].d[0] = part;
+            co_await g.invoke(0x002B4550u, 0x0027DE3Cu);
+            g.write32(static_cast<std::uint32_t>(part) + 100u, c.f[0]);
+            set32(c.r[v0], 1u);
+            g.write8(base + combate::control_bloqueado, static_cast<std::uint8_t>(c.r[v0].w[0]));
+            set32(c.r[v0], 3u);
+            g.write16(base, static_cast<std::uint16_t>(c.r[v0].w[0]));
+            c.r[v0].d[0] = 1ull;
+            g.write16(base + combate::paso, 0u);
+            g.cycles(9);
+            g.cycles(4);
+            co_return c.r[v0].d[0];
+        }
+    }
+    g.cycles(1);
+    g.cycles(4);
+    co_return c.r[v0].d[0];
+}
+
+// FUN_002807B0 (self en a0): con +2234 activo pone a 1 los bytes 65-68 de cada luchador; si no, marca +2235.
+Task func_002807B0(Guest &g) {
+    Cpu &c = *g.c;
+    c.r[v1].d[0] = g.read8(c.r[a0].w[0] + 2234u);
+    g.cycles(9);
+    const std::uint64_t self = c.r[a0].d[0];
+    const std::uint32_t base = static_cast<std::uint32_t>(self);
+    if (c.r[v1].d[0] != 0ull) {
+        g.write8(base + combate::control_bloqueado, 0u);
+        std::uint64_t team = 0ull;
+        g.cycles(2);
+        for (;;) {
+            std::uint64_t slot = 0ull;
+            team_entry_l29(c, team, self);
+            const std::uint64_t entry = word(c.r[v0].w[0] + 276u);
+            g.cycles(7);
+            for (;;) {
+                c.r[a0].d[0] = entry;
+                g.cycles(3);
+                c.r[a1].d[0] = slot;
+                co_await g.invoke(0x0028A510u, 0x00280804u);
+                g.cycles(2);
+                if (c.r[v0].d[0] != 0ull) {
+                    set32(c.r[a0], g.read32(c.r[v0].w[0] + 16620u));
+                    g.cycles(3);
+                    if (c.r[a0].d[0] != 0ull) {
+                        set32(c.r[v1], 1u);
+                        g.write8(c.r[a0].w[0] + 65u, 1u);
+                        g.write8(c.r[a0].w[0] + 66u, 1u);
+                        g.write8(c.r[a0].w[0] + 67u, 1u);
+                        g.write8(c.r[a0].w[0] + 68u, 1u);
+                        g.cycles(6);
+                    }
+                }
+                const bool more = advance_l29(c, slot, 16);
+                g.cycles(5);
+                if (!more) break;
+                co_await g.loop(0x002807F8u);
+            }
+            const bool more = advance_l29(c, team, 2);
+            g.cycles(5);
+            if (!more) break;
+            co_await g.loop(0x002807DCu);
+        }
+        g.cycles(2);
+    } else {
+        set32(c.r[v1], 1u);
+        g.cycles(3);
+        g.write8(base + combate::control_bloqueado, static_cast<std::uint8_t>(c.r[v1].w[0]));
+        co_await g.loop(0x00280858u);
+        g.cycles(2);
+    }
+    g.cycles(6);
+    co_return c.r[v0].d[0];
+}
+
+// FUN_00284830 (nodo en a0): devuelve el final de la cadena de +8, siguiendo desde el octavo eslabon con 00284910.
+Task func_00284830(Guest &g) {
+    Cpu &c = *g.c;
+    c.r[v0].d[0] = c.r[a0].d[0];
+    set32(c.r[a0], g.read32(c.r[a0].w[0] + 8u));
+    g.cycles(7);
+    if (c.r[a0].d[0] == 0ull) {
+        g.cycles(1);
+        g.cycles(3);
+        co_return c.r[v0].d[0];
+    }
+    // Los seis primeros eslabones alternan v1 y v0; `depth` cuenta los no nulos vistos desde el segundo.
+    unsigned from = a0;
+    unsigned depth = 0u;
+    for (; depth < 6u; ++depth) {
+        const unsigned next = (depth & 1u) == 0u ? v1 : v0;
+        set32(c.r[next], g.read32(c.r[from].w[0] + 8u));
+        g.cycles(3);
+        if (c.r[next].d[0] == 0ull) break;
+        from = next;
+    }
+    if (depth == 6u) {
+        const std::uint64_t node = word(g.read32(c.r[v0].w[0] + 8u));
+        g.cycles(3);
+        if (node != 0ull) {
+            std::uint64_t last = node;
+            g.cycles(2);
+            c.r[a0].d[0] = node;
+            co_await g.invoke(0x00284910u, 0x002848CCu);
+            g.cycles(2);
+            if (c.r[v0].d[0] != 0ull) {
+                g.cycles(2);
+                c.r[a0].d[0] = node;
+                co_await g.invoke(0x00284910u, 0x002848E4u);
+                g.cycles(2);
+                c.r[a0].d[0] = c.r[v0].d[0];
+                co_await g.invoke(0x00284830u, 0x002848ECu);
+                g.cycles(2);
+                last = c.r[v0].d[0];
+                co_await g.loop(0x002848D4u);
+            }
+            g.cycles(2);
+            c.r[v0].d[0] = last;
+            co_await g.loop(0x002848A0u);
+        }
+    }
+    // Retorno: se copia el ultimo eslabon de registro en registro hasta a0, un ciclo por copia.
+    const unsigned copies[6][2] = {{v1, v0}, {v0, v1}, {v1, v0}, {v0, v1}, {v1, v0}, {a0, v1}};
+    for (unsigned i = 6u - depth; i < 6u; ++i) {
+        c.r[copies[i][0]].d[0] = c.r[copies[i][1]].d[0];
+        g.cycles(1);
+    }
+    c.r[v0].d[0] = c.r[a0].d[0];
+    g.cycles(3);
+    g.cycles(3);
+    co_return c.r[v0].d[0];
+}
+
+// FUN_00281BD0 (self en a0): tras 0027F980, apaga dos banderas y llama a los metodos de sus miembros y de los 2 equipos.
+Task func_00281BD0(Guest &g) {
+    Cpu &c = *g.c;
+    const std::uint64_t self = c.r[a0].d[0];
+    const std::uint32_t base = static_cast<std::uint32_t>(self);
+    g.cycles(6);
+    co_await g.invoke(0x0027F980u, 0x00281BE8u);
+    set32(c.r[v0], g.read32(base + 112u));
+    g.write8(c.r[v0].w[0] + 228u, 0u);
+    set32(c.r[v0], g.read32(base + 124u));
+    g.write8(c.r[v0].w[0] + 228u, 0u);
+    set32(c.r[a0], g.read32(base + 128u));
+    std::uint32_t target = method_l29(g, c.r[a0].w[0], 12u, 24u);
+    g.cycles(9);
+    co_await g.invoke(target, 0x00281C0Cu);
+    set32(c.r[a0], g.read32(base + 132u));
+    target = method_l29(g, c.r[a0].w[0], 80u, 20u);
+    g.cycles(5);
+    c.r[a1].d[0] = 0ull;
+    co_await g.invoke(target, 0x00281C20u);
+    set32(c.r[a0], g.read32(base + 1156u));
+    target = method_l29(g, c.r[a0].w[0], 56u, 84u);
+    g.cycles(5);
+    co_await g.invoke(target, 0x00281C34u);
+    set32(c.r[a0], g.read32(base + 1160u));
+    g.cycles(3);
+    if (c.r[a0].d[0] != 0ull) {
+        const std::uint32_t table = g.read32(c.r[a0].w[0] + 56u);
+        set32(c.r[a2], g.read32(base + 120u));
+        target = g.read32(table + 136u);
+        g.cycles(5);
+        set32(c.r[a1], g.read32(base + 116u));
+        co_await g.invoke(target, 0x00281C54u);
+    }
+    std::uint64_t team = 0ull;
+    g.cycles(1);
+    for (;;) {
+        c.r[v1].d[0] = team & 65535ull;
+        set32(c.r[a1], g.read32(base + 120u));
+        team_entry_l29(c, team, self);
+        target = method_l29(g, c.r[v0].w[0], 288u, 40u);
+        g.cycles(10);
+        set32(c.r[a0], c.r[v0].w[0] + 276u);
+        co_await g.invoke(target, 0x00281C80u);
+        const bool more = advance_l29(c, team, 2);
+        g.cycles(5);
+        if (!more) break;
+        co_await g.loop(0x00281C58u);
+    }
+    g.cycles(5);
+    co_return c.r[v0].d[0];
+}
+
+// FUN_0028A930 (self en a0): constructor; inicializa la cabecera, limpia 16 punteros en +64 y deja -1 en +60 y +128.
+Task func_0028A930(Guest &g) {
+    Cpu &c = *g.c;
+    const std::uint32_t object = c.r[a0].w[0];
+    set32(c.r[v0], 0x004C0000u - 26080u);
+    g.write32(object + 12u, c.r[v0].w[0]);
+    set32(c.r[v1], 0x004C0000u - 26048u);
+    g.write32(object, 0u);
+    set32(c.r[v0], 0x3F800000u);
+    g.write32(object + 4u, 0u);
+    const std::uint64_t self = c.r[a0].d[0];
+    g.write32(object + 8u, 0u);
+    g.write32(object + 12u, c.r[v1].w[0]);
+    g.write32(object + 16u, 0u);
+    g.write32(object + 20u, c.r[v0].w[0]);
+    g.write32(object + 24u, 0u);
+    g.write32(object + 28u, 0u);
+    g.write32(object + 40u, 0u);
+    g.write32(object + 36u, 0u);
+    g.write8(object + 32u, 0u);
+    g.cycles(23);
+    set32(c.r[a0], object + 44u);
+    co_await g.invoke(0x003382E0u, 0x0028A98Cu);
+    set32(c.r[v0], 0x004D0000u - 20240u);
+    set32(c.r[v1], 0x004D0000u - 20216u);
+    g.write32(object + 12u, c.r[v0].w[0]);
+    c.r[a0].d[0] = 0ull;
+    set32(c.r[v0], 0u - 1u);
+    g.write32(object + 56u, c.r[v1].w[0]);
+    g.write16(object + 60u, static_cast<std::uint16_t>(c.r[v0].w[0]));
+    g.cycles(9);
+    for (;;) {
+        c.r[v1].d[0] = c.r[a0].d[0] & 65535ull;
+        set32(c.r[v0], c.r[a0].w[0] + 8u);
+        set32(c.r[v1], c.r[v1].w[0] << 2);
+        c.r[a0].d[0] = c.r[v0].d[0] & 65535ull;
+        set32(c.r[v1], object + c.r[v1].w[0]);
+        c.r[v0].d[0] = c.r[a0].sd[0] < 16 ? 1ull : 0ull;
+        for (std::uint32_t offset = 64u; offset <= 92u; offset += 4u) g.write32(c.r[v1].w[0] + offset, 0u);
+        g.cycles(15);
+        if (c.r[v0].d[0] == 0ull) break;
+        co_await g.loop(0x0028A9B0u);
+    }
+    set32(c.r[v1], 0u - 1u);
+    c.r[v0].d[0] = self;
+    g.write16(object + 128u, static_cast<std::uint16_t>(c.r[v1].w[0]));
+    g.cycles(5);
+    g.cycles(2);
+    co_return c.r[v0].d[0];
+}
+
+// FUN_00388D00: recorre los 16 luchadores de [[gp-28968]+408] y marca +65 en los efectos, salvo el primero del tipo de [gp-29536].
+Task func_00388D00(Guest &g) {
+    Cpu &c = *g.c;
+    std::uint64_t matches = 0ull;
+    std::uint64_t slot = 0ull;
+    set32(c.r[v0], g.read32(c.r[gp].w[0] - 28968u));
+    const std::uint64_t team = word(c.r[v0].w[0] + 408u);
+    g.cycles(10);
+    for (;;) {
+        c.r[a0].d[0] = team;
+        g.cycles(3);
+        c.r[a1].d[0] = slot;
+        co_await g.invoke(0x0028A510u, 0x00388D34u);
+        const std::uint64_t fighter = c.r[v0].d[0];
+        g.cycles(3);
+        if (fighter != 0ull) {
+            const std::uint32_t base = static_cast<std::uint32_t>(fighter);
+            std::uint32_t target = method_l29(g, base, 12u, 92u);
+            g.cycles(4);
+            c.r[a0].d[0] = fighter;
+            co_await g.invoke(target, 0x00388D50u);
+            g.cycles(2);
+            if (c.r[v0].d[0] != 0ull) {
+                set32(c.r[a0], g.read32(base + luchador::control));
+                g.cycles(3);
+                if (c.r[a0].d[0] != 0ull) {
+                    target = method_l29(g, c.r[a0].w[0], 56u, 200u);
+                    g.cycles(4);
+                    co_await g.invoke(target, 0x00388D74u);
+                    g.cycles(2);
+                    if (c.r[v0].d[0] != 0ull) {
+                        c.r[v1].d[0] = matches & 65535ull;
+                        g.cycles(3);
+                        if (c.r[v1].sd[0] > 0) {
+                            set32(c.r[v1], 1u);
+                            g.write8(c.r[v0].w[0] + 65u, static_cast<std::uint8_t>(c.r[v1].w[0]));
+                            g.cycles(2);
+                        }
+                    }
+                }
+                c.r[v1].d[0] = g.read16(base + luchador::estado_accion);
+                c.r[a0].d[0] = g.read16(c.r[gp].w[0] - 29536u);
+                g.cycles(4);
+                if (c.r[a0].d[0] == c.r[v1].d[0]) {
+                    set32(c.r[v1], static_cast<std::uint32_t>(matches) + 1u);
+                    matches = c.r[v1].d[0] & 65535ull;
+                    g.cycles(2);
+                }
+            }
+        }
+        const bool more = advance_l29(c, slot, 16);
+        g.cycles(5);
+        if (!more) break;
+        co_await g.loop(0x00388D28u);
+    }
+    g.cycles(7);
+    co_return c.r[v0].d[0];
+}
+
+// FUN_001D3540 (self en a0): destructor con miembros en +0 a +16; libera self si a1 es positivo.
+Task func_001D3540(Guest &g) {
+    Cpu &c = *g.c;
+    const std::uint64_t self = c.r[a0].d[0];
+    const std::uint64_t flags = c.r[a1].d[0];
+    const std::uint32_t base = static_cast<std::uint32_t>(self);
+    g.cycles(7);
+    if (self != 0ull) {
+        set32(c.r[v0], 0x004C0000u - 1544u);
+        g.write32(base + 20u, c.r[v0].w[0]);
+        set32(c.r[a0], g.read32(base + 16u));
+        g.cycles(6);
+        if (c.r[a0].d[0] != 0ull) {
+            g.write32(c.r[a0].w[0], 0u);
+            g.write32(c.r[a0].w[0] + 4u, 0u);
+            g.cycles(4);
+            g.write32(c.r[a0].w[0] + 8u, 0u);
+            co_await g.invoke(0x00100400u, 0x001D3584u);
+        }
+        g.write32(base + 16u, 0u);
+        std::uint32_t target = 0u;
+        g.cycles(4);
+        if (member_to_delete_l29(g, base + 12u, 36u, 8u, target)) co_await g.invoke(target, 0x001D35A4u);
+        g.write32(base + 12u, 0u);
+        g.cycles(4);
+        if (member_to_delete_l29(g, base + 8u, 16u, 8u, target)) co_await g.invoke(target, 0x001D35C4u);
+        g.write32(base + 8u, 0u);
+        g.cycles(4);
+        if (member_to_delete_l29(g, base, 16u, 8u, target)) co_await g.invoke(target, 0x001D35E4u);
+        g.write32(base, 0u);
+        g.cycles(3);
+        set32(c.r[a0], g.read32(base + 4u));
+        co_await g.invoke(0x00100380u, 0x001D35F0u);
+        const bool release = positive_half_l29(c, flags);
+        g.cycles(4);
+        g.write32(base + 4u, 0u);
+        if (release) {
+            g.cycles(2);
+            c.r[a0].d[0] = self;
+            co_await g.invoke(0x00100400u, 0x001D3608u);
+        }
+    }
+    c.r[v0].d[0] = self;
+    g.cycles(6);
+    co_return c.r[v0].d[0];
+}
+
+// FUN_0027D160 (self en a0, equipo en a1, byte en a2): pasa a 0027D250 los datos del luchador activo de cada equipo.
+Task func_0027D160(Guest &g) {
+    Cpu &c = *g.c;
+    const std::uint64_t self = c.r[a0].d[0];
+    const std::uint32_t base = static_cast<std::uint32_t>(self);
+    c.r[a0].d[0] = c.r[a1].d[0] & 65535ull;
+    const std::uint64_t mark = c.r[a2].d[0];
+    set32(c.r[v0], c.r[a0].w[0] << 5);
+    set32(c.r[v1], c.r[a0].w[0] + 1u);
+    set32(c.r[a0], c.r[v0].w[0] + c.r[a0].w[0]);
+    set32(c.r[a0], c.r[a0].w[0] << 2);
+    c.r[v0].d[0] = c.r[v1].d[0] & 1ull;
+    set32(c.r[a0], base + c.r[a0].w[0]);
+    g.cycles(16);
+    set32(c.r[a2], c.r[a0].w[0] + 276u);
+    if (c.r[v1].sd[0] < 0) {
+        g.cycles(2);
+        if (c.r[v0].d[0] != 0ull) {
+            set32(c.r[v0], c.r[v0].w[0] - 2u);
+            g.cycles(1);
+        }
+    }
+    c.r[v1].sd[0] = static_cast<std::int16_t>(g.read16(c.r[a2].w[0] + 128u));
+    c.r[a1].d[0] = c.r[v0].d[0] & 65535ull;
+    set32(c.r[a0], c.r[a1].w[0] << 5);
+    set32(c.r[v0], 0u - 1u);
+    set32(c.r[a0], c.r[a0].w[0] + c.r[a1].w[0]);
+    set32(c.r[a0], c.r[a0].w[0] << 2);
+    set32(c.r[a0], base + c.r[a0].w[0]);
+    g.cycles(9);
+    set32(c.r[a1], c.r[a0].w[0] + 276u);
+    if (c.r[v1].d[0] == c.r[v0].d[0]) {
+        g.cycles(2);
+        c.r[a0].d[0] = 0ull;
+    } else {
+        set32(c.r[v0], c.r[v1].w[0] << 2);
+        set32(c.r[v0], c.r[v0].w[0] + c.r[a2].w[0]);
+        set32(c.r[a0], g.read32(c.r[v0].w[0] + 64u));
+        g.cycles(3);
+    }
+    c.r[v1].sd[0] = static_cast<std::int16_t>(g.read16(c.r[a1].w[0] + 128u));
+    set32(c.r[v0], 0u - 1u);
+    g.cycles(4);
+    std::uint64_t other = 0ull;
+    if (c.r[v1].d[0] == c.r[v0].d[0]) {
+        g.cycles(2);
+    } else {
+        set32(c.r[v0], c.r[v1].w[0] << 2);
+        set32(c.r[v0], c.r[v0].w[0] + c.r[a1].w[0]);
+        other = word(g.read32(c.r[v0].w[0] + 64u));
+        g.cycles(3);
+    }
+    g.cycles(2);
+    co_await g.invoke(0x002B0C30u, 0x0027D210u);
+    c.r[a0].d[0] = other;
+    g.cycles(3);
+    const std::uint64_t first = c.r[v0].d[0];
+    co_await g.invoke(0x002B0C30u, 0x0027D21Cu);
+    c.r[a1].d[0] = first;
+    c.r[a0].d[0] = self;
+    g.cycles(4);
+    c.r[a2].d[0] = c.r[v0].d[0];
+    co_await g.invoke(0x0027D250u, 0x0027D22Cu);
+    g.write8(base + 2016u, static_cast<std::uint8_t>(mark));
+    g.cycles(7);
+    co_return c.r[v0].d[0];
+}
+
+}  // namespace
+
+// FUN_00389670 (self en a0): recorre 16 ranuras y cuenta en self+2 y self+4.
+Task func_00389670(Guest &g) {
+    Cpu &c = *g.c;
+    const std::uint64_t self = c.r[a0].d[0];
+    const std::uint32_t base = static_cast<std::uint32_t>(self);
+    std::uint64_t slot = 0ull;
+    g.write16(base + 2u, 0u);
+    g.write16(base + 4u, 0u);
+    set32(c.r[v0], g.read32(c.r[gp].w[0] - 28968u));
+    const std::uint64_t table = word(c.r[v0].w[0] + 408u);
+    g.cycles(12);
+    for (;;) {
+        c.r[a0].d[0] = table;
+        g.cycles(3);
+        c.r[a1].d[0] = slot;
+        co_await g.invoke(0x0028A510u, 0x003896ACu);
+        const std::uint64_t item = c.r[v0].d[0];
+        const std::uint32_t item_address = static_cast<std::uint32_t>(item);
+        g.cycles(3);
+        if (item != 0ull) {
+            const std::uint32_t target = method_l29(g, item_address, 12u, 92u);
+            g.cycles(4);
+            c.r[a0].d[0] = item;
+            co_await g.invoke(target, 0x003896C8u);
+            g.cycles(2);
+            if (c.r[v0].d[0] != 0ull) {
+                set32(c.r[a0], g.read32(item_address + 16620u));
+                g.cycles(3);
+                if (c.r[a0].d[0] != 0ull) {
+                    const std::uint32_t next = method_l29(g, c.r[a0].w[0], 56u, 200u);
+                    g.cycles(4);
+                    co_await g.invoke(next, 0x003896ECu);
+                    g.cycles(2);
+                    if (c.r[v0].d[0] != 0ull) {
+                        c.r[v1].d[0] = g.read16(base + 2u);
+                        set32(c.r[v1], c.r[v1].w[0] + 1u);
+                        g.write16(base + 2u, static_cast<std::uint16_t>(c.r[v1].w[0]));
+                        g.cycles(5);
+                        c.r[a0].d[0] = g.read16(c.r[v0].w[0] + 180u);
+                        co_await g.invoke(0x0033F240u, 0x00389708u);
+                        c.r[a0].d[0] = c.r[v0].d[0] & 65535ull;
+                        set32(c.r[v1], 2u);
+                        g.cycles(4);
+                        if (c.r[a0].d[0] == c.r[v1].d[0]) {
+                            c.r[v1].d[0] = g.read16(base + 4u);
+                            set32(c.r[v1], c.r[v1].w[0] + 1u);
+                            g.write16(base + 4u, static_cast<std::uint16_t>(c.r[v1].w[0]));
+                            g.cycles(4);
+                        }
+                    }
+                }
+            }
+        }
+        const bool more = advance_l29(c, slot, 16);
+        g.cycles(5);
+        if (!more) break;
+        co_await g.loop(0x003896A0u);
+    }
+    g.cycles(7);
+    co_return c.r[v0].d[0];
+}
+
+// FUN_001D1780 (self en a0, valor en a1): recorre las entradas de +104 y avisa a los objetos de +212.
+Task func_001D1780(Guest &g) {
+    Cpu &c = *g.c;
+    const std::uint64_t self = c.r[a0].d[0];
+    const std::uint64_t argument = c.r[a1].d[0];
+    const std::uint32_t base = static_cast<std::uint32_t>(self);
+    set32(c.r[a1], g.read32(base + 276u));
+    g.cycles(11);
+    set32(c.r[a0], g.read32(c.r[a0].w[0] + 200u));
+    co_await g.invoke(0x001B77F0u, 0x001D17ACu);
+    c.r[v0].d[0] = g.read16(base + 130u);
+    c.r[1].d[0] = 0ll < c.r[v0].sd[0] ? 1ull : 0ull;
+    g.cycles(4);
+    std::uint64_t index = 0ull;
+    if (c.r[1].d[0] != 0ull) {
+        std::uint64_t offset = 0ull;
+        g.cycles(1);
+        for (;;) {
+            set32(c.r[v0], g.read32(base + 104u));
+            set32(c.r[v0], c.r[v0].w[0] + static_cast<std::uint32_t>(offset));
+            set32(c.r[a1], g.read32(c.r[v0].w[0] + 16u));
+            g.cycles(5);
+            set32(c.r[a0], g.read32(base + 200u));
+            co_await g.invoke(0x001B6D70u, 0x001D17D4u);
+            c.r[v0].d[0] = g.read16(base + 130u);
+            index = word(static_cast<std::uint32_t>(index) + 1u);
+            c.r[v0].d[0] = static_cast<std::int64_t>(index) < c.r[v0].sd[0] ? 1ull : 0ull;
+            g.cycles(5);
+            offset = word(static_cast<std::uint32_t>(offset) + 28u);
+            if (c.r[v0].d[0] == 0ull) break;
+            co_await g.loop(0x001D17C0u);
+        }
+    }
+    set32(c.r[v0], g.read32(base + 64u));
+    c.r[a1].d[0] = argument;
+    set32(c.r[v0], c.r[v0].w[0] + 784u);
+    g.write32(base + 80u, c.r[v0].w[0]);
+    const std::uint32_t target = method_l29(g, base, 192u, 60u);
+    g.cycles(8);
+    c.r[a0].d[0] = self;
+    co_await g.invoke(target, 0x001D1808u);
+    set32(c.r[v1], g.read32(base + 212u));
+    g.cycles(3);
+    if (c.r[v1].d[0] != 0ull) {
+        set32(c.r[v1], g.read32(base + 352u));
+        c.r[1].d[0] = 0ll < c.r[v1].sd[0] ? 1ull : 0ull;
+        g.cycles(4);
+        if (c.r[1].d[0] != 0ull) {
+            std::uint64_t entry = 0ull;
+            std::uint64_t offset = 0ull;
+            g.cycles(1);
+            for (;;) {
+                set32(c.r[v0], g.read32(base + 212u));
+                set32(c.r[a0], c.r[v0].w[0] + static_cast<std::uint32_t>(offset));
+                const std::uint32_t method = method_l29(g, c.r[a0].w[0], 8u, 44u);
+                g.cycles(6);
+                co_await g.invoke(method, 0x001D1840u);
+                set32(c.r[v1], g.read32(base + 352u));
+                entry = word(static_cast<std::uint32_t>(entry) + 1u);
+                c.r[v1].d[0] = static_cast<std::int64_t>(entry) < c.r[v1].sd[0] ? 1ull : 0ull;
+                g.cycles(5);
+                offset = word(static_cast<std::uint32_t>(offset) + 384u);
+                if (c.r[v1].d[0] == 0ull) break;
+                co_await g.loop(0x001D1828u);
+            }
+            g.cycles(1);
+        }
+    }
+    g.cycles(7);
+    co_return c.r[v0].d[0];
+}
+
+// FUN_00280320 (self en a0): si +2234 no es cero, por cada equipo recorre 16 ranuras y llama a FUN_002B0A80.
+Task func_00280320(Guest &g) {
+    Cpu &c = *g.c;
+    c.r[v1].d[0] = g.read8(c.r[a0].w[0] + 2234u);
+    g.cycles(10);
+    const std::uint64_t self = c.r[a0].d[0];
+    if (c.r[v1].d[0] != 0ull) {
+        std::uint64_t team = 0ull;
+        g.cycles(1);
+        for (;;) {
+            team_entry_l29(c, team, self);
+            const std::uint64_t owner = word(c.r[v0].w[0] + 276u);
+            g.cycles(8);
+            c.r[a0].d[0] = owner;
+            co_await g.invoke(0x0028A690u, 0x0028036Cu);
+            c.r[a0].sd[0] = static_cast<std::int16_t>(g.read16(c.r[v0].w[0] + 128u));
+            set32(c.r[v1], 0u - 1u);
+            g.cycles(4);
+            std::uint64_t object = 0ull;
+            if (c.r[a0].d[0] != c.r[v1].d[0]) {
+                set32(c.r[v1], c.r[a0].w[0] << 2);
+                set32(c.r[v1], c.r[v0].w[0] + c.r[v1].w[0]);
+                object = word(g.read32(c.r[v1].w[0] + 64u));
+                g.cycles(3);
+            } else {
+                g.cycles(2);
+            }
+            g.cycles(2);
+            if (object != 0ull) {
+                std::uint64_t slot = 0ull;
+                g.cycles(1);
+                for (;;) {
+                    c.r[a0].d[0] = owner;
+                    g.cycles(3);
+                    c.r[a1].d[0] = slot;
+                    co_await g.invoke(0x0028A550u, 0x002803A8u);
+                    c.r[a0].d[0] = c.r[v0].d[0];
+                    g.cycles(3);
+                    if (c.r[a0].d[0] != 0ull) {
+                        set32(c.r[v1], g.read32(c.r[a0].w[0] + 96u));
+                        g.cycles(3);
+                        if (c.r[v1].d[0] == 0ull) {
+                            g.cycles(2);
+                            c.r[a1].d[0] = object;
+                            co_await g.invoke(0x002B0A80u, 0x002803C8u);
+                        }
+                    }
+                    const bool more = advance_l29(c, slot, 16);
+                    g.cycles(5);
+                    if (!more) break;
+                    co_await g.loop(0x0028039Cu);
+                }
+                g.cycles(1);
+            }
+            const bool more_teams = advance_l29(c, team, 2);
+            g.cycles(5);
+            if (!more_teams) break;
+            co_await g.loop(0x0028034Cu);
+        }
+    }
+    g.cycles(8);
+    co_return c.r[v0].d[0];
+}
+
+// FUN_001D5900 (self en a0, valores en a1 y a2): arma el bloque de +16 y el objeto de +12.
+Task func_001D5900(Guest &g) {
+    Cpu &c = *g.c;
+    const std::uint64_t second = c.r[a1].d[0];
+    const std::uint64_t first = c.r[a2].d[0];
+    const std::uint32_t base = c.r[a0].w[0];
+    g.cycles(10);
+    set32(c.r[a0], 12u);
+    co_await g.invoke(0x00100590u, 0x001D5928u);
+    g.cycles(2);
+    if (c.r[v0].d[0] != 0ull) {
+        g.write32(c.r[v0].w[0], 0u);
+        g.write32(c.r[v0].w[0] + 4u, 0u);
+        g.cycles(4);
+        g.write32(c.r[v0].w[0] + 8u, 0u);
+        co_await g.loop(0x001D5930u);
+    }
+    g.write32(base + 16u, c.r[v0].w[0]);
+    set32(c.r[v0], g.read32(base + 16u));
+    g.write32(c.r[v0].w[0], static_cast<std::uint32_t>(first));
+    set32(c.r[v0], g.read32(base + 16u));
+    g.write32(c.r[v0].w[0] + 4u, static_cast<std::uint32_t>(second));
+    set32(c.r[v0], g.read32(base));
+    set32(c.r[v1], g.read32(c.r[v0].w[0] + 20u));
+    set32(c.r[v0], g.read32(c.r[v0].w[0] + 24u));
+    set32(c.r[v1], g.read32(c.r[v1].w[0] + 4u));
+    const std::uint64_t source = word(c.r[v0].w[0] + c.r[v1].w[0]);
+    g.cycles(12);
+    c.r[a0].d[0] = source;
+    co_await g.invoke(0x0025D510u, 0x001D5960u);
+    g.cycles(2);
+    set32(c.r[a0], 104u);
+    co_await g.invoke(0x00100590u, 0x001D5968u);
+    g.cycles(2);
+    const std::uint64_t made = c.r[v0].d[0];
+    if (made != 0ull) {
+        c.r[a0].d[0] = made;
+        g.cycles(3);
+        set32(c.r[a1], 1u);
+        co_await g.invoke(0x0025E240u, 0x001D597Cu);
+    }
+    g.write32(base + 12u, static_cast<std::uint32_t>(made));
+    g.cycles(3);
+    set32(c.r[a0], g.read32(base + 12u));
+    co_await g.invoke(0x0025E010u, 0x001D5988u);
+    set32(c.r[a1], g.read32(base + 16u));
+    g.cycles(3);
+    set32(c.r[a0], g.read32(base + 12u));
+    co_await g.invoke(0x0025D9E0u, 0x001D5994u);
+    set32(c.r[a0], g.read32(base + 12u));
+    g.cycles(3);
+    c.r[a1].d[0] = source;
+    co_await g.invoke(0x0025DD90u, 0x001D59A0u);
+    g.cycles(2);
+    set32(c.r[a0], g.read32(base + 12u));
+    co_await g.invoke(0x0025DAF0u, 0x001D59A8u);
+    std::uint64_t held = word(g.read32(base + 12u));
+    g.cycles(3);
+    if (held != 0ull) {
+        held = word(g.read32(static_cast<std::uint32_t>(held)));
+        g.cycles(1);
+    }
+    g.cycles(2);
+    co_await g.invoke(0x00137920u, 0x001D59C0u);
+    c.r[a1].d[0] = held;
+    g.cycles(3);
+    c.r[a0].d[0] = c.r[v0].d[0];
+    co_await g.invoke(0x001373A0u, 0x001D59CCu);
+    g.cycles(2);
+    g.cycles(5);
+    co_return c.r[v0].d[0];
+}
+
+// FUN_0027A540 (self en a0): devuelve 1 si el objeto de +140, los de +160 y los de +14824 y +14828 dan verdadero.
+Task func_0027A540(Guest &g) {
+    Cpu &c = *g.c;
+    const std::uint32_t base = c.r[a0].w[0];
+    set32(c.r[a0], g.read32(base + 140u));
+    const std::uint32_t first = method_l29(g, c.r[a0].w[0], 56u, 112u);
+    g.cycles(10);
+    co_await g.invoke(first, 0x0027A568u);
+    c.r[v0].d[0] &= 255ull;
+    g.cycles(3);
+    bool ready = c.r[v0].d[0] != 0ull;
+    if (ready) {
+        std::uint64_t index = 0ull;
+        g.cycles(1);
+        for (;;) {
+            c.r[v0].d[0] = index & 65535ull;
+            set32(c.r[v0], c.r[v0].w[0] << 2);
+            set32(c.r[v0], base + c.r[v0].w[0]);
+            set32(c.r[a0], g.read32(c.r[v0].w[0] + 160u));
+            g.cycles(6);
+            if (c.r[a0].d[0] != 0ull) {
+                const std::uint32_t method = method_l29(g, c.r[a0].w[0], 12u, 48u);
+                g.cycles(4);
+                co_await g.invoke(method, 0x0027A5A0u);
+                c.r[v0].d[0] &= 255ull;
+                g.cycles(3);
+                if (c.r[v0].d[0] == 0ull) {
+                    ready = false;
+                    break;
+                }
+            }
+            set32(c.r[v0], static_cast<std::uint32_t>(index) + 1u);
+            index = c.r[v0].d[0] & 65535ull;
+            c.r[v0].d[0] = static_cast<std::int64_t>(index) < 32ll ? 1ull : 0ull;
+            g.cycles(5);
+            if (c.r[v0].d[0] == 0ull) break;
+            co_await g.loop(0x0027A578u);
+        }
+    }
+    if (ready) {
+        set32(c.r[a0], g.read32(base + 14824u));
+        g.cycles(3);
+        if (c.r[a0].d[0] != 0ull) {
+            const std::uint32_t second = method_l29(g, c.r[a0].w[0], 56u, 108u);
+            g.cycles(4);
+            co_await g.invoke(second, 0x0027A5ECu);
+            c.r[v0].d[0] &= 255ull;
+            g.cycles(3);
+            ready = c.r[v0].d[0] != 0ull;
+            if (ready) {
+                set32(c.r[a0], g.read32(base + 14828u));
+                const std::uint32_t third = method_l29(g, c.r[a0].w[0], 56u, 108u);
+                g.cycles(5);
+                co_await g.invoke(third, 0x0027A614u);
+                c.r[v0].d[0] &= 255ull;
+                g.cycles(3);
+                ready = c.r[v0].d[0] != 0ull;
+            }
+        }
+    }
+    if (ready) {
+        set32(c.r[v0], 1u);
+        g.cycles(1);
+    } else {
+        g.cycles(2);
+        c.r[v0].d[0] = 0ull;
+    }
+    g.cycles(5);
+    co_return c.r[v0].d[0];
+}
+
+// FUN_00282ED0 (self en a0, flags en a1): destructor con tres niveles de tablas en +68, +128, +92 y +108.
+Task func_00282ED0(Guest &g) {
+    Cpu &c = *g.c;
+    const std::uint64_t self = c.r[a0].d[0];
+    const std::uint64_t flags = c.r[a1].d[0];
+    const std::uint32_t base = static_cast<std::uint32_t>(self);
+    g.cycles(7);
+    if (self != 0ull) {
+        set32(c.r[v1], 0x004D0000u - 20512u);
+        set32(c.r[v0], 0x004D0000u - 20492u);
+        g.write32(base + 68u, c.r[v1].w[0]);
+        g.write32(base + 128u, c.r[v0].w[0]);
+        set32(c.r[v1], 0x004D0000u - 20484u);
+        set32(c.r[v0], 0x004D0000u - 20472u);
+        g.write32(base + 92u, c.r[v1].w[0]);
+        g.cycles(13);
+        g.write32(base + 108u, c.r[v0].w[0]);
+        set32(c.r[v1], 0x004D0000u - 20384u);
+        set32(c.r[v0], 0x004D0000u - 20364u);
+        g.write32(base + 68u, c.r[v1].w[0]);
+        g.write32(base + 128u, c.r[v0].w[0]);
+        set32(c.r[v1], 0x004D0000u - 20356u);
+        set32(c.r[v0], 0x004D0000u - 20344u);
+        g.write32(base + 92u, c.r[v1].w[0]);
+        g.cycles(13);
+        g.write32(base + 108u, c.r[v0].w[0]);
+        set32(c.r[v1], 0x004C0000u + 13488u);
+        set32(c.r[v0], 0x004C0000u + 13508u);
+        g.write32(base + 68u, c.r[v1].w[0]);
+        g.write32(base + 128u, c.r[v0].w[0]);
+        set32(c.r[v1], 0x004C0000u + 13516u);
+        set32(c.r[v0], 0x004C0000u + 13528u);
+        g.write32(base + 92u, c.r[v1].w[0]);
+        g.cycles(13);
+        g.write32(base + 108u, c.r[v0].w[0]);
+        co_await g.invoke(0x0021FA50u, 0x00282F88u);
+        set32(c.r[a0], base + 72u);
+        g.cycles(3);
+        c.r[a1].d[0] = 0ull;
+        co_await g.invoke(0x00136DC0u, 0x00282F94u);
+        c.r[a0].d[0] = self;
+        g.cycles(3);
+        c.r[a1].d[0] = 0ull;
+        co_await g.invoke(0x001CCEB0u, 0x00282FA0u);
+        const bool release = positive_half_l29(c, flags);
+        g.cycles(4);
+        if (release) {
+            g.cycles(2);
+            c.r[a0].d[0] = self;
+            co_await g.invoke(0x00100400u, 0x00282FB8u);
+        }
+    }
+    c.r[v0].d[0] = self;
+    g.cycles(6);
+    co_return c.r[v0].d[0];
+}
+
+// FUN_002830A0 (self en a0, flags en a1): destructor con dos niveles de tablas en +56, +20, +36 y +72.
+Task func_002830A0(Guest &g) {
+    Cpu &c = *g.c;
+    const std::uint64_t self = c.r[a0].d[0];
+    const std::uint64_t flags = c.r[a1].d[0];
+    const std::uint32_t base = static_cast<std::uint32_t>(self);
+    g.cycles(7);
+    if (self != 0ull) {
+        set32(c.r[v1], 0x004D0000u - 19792u);
+        set32(c.r[v0], 0x004D0000u - 19784u);
+        g.write32(base + 56u, c.r[v1].w[0]);
+        g.write32(base + 20u, c.r[v0].w[0]);
+        set32(c.r[v1], 0x004D0000u - 19772u);
+        set32(c.r[v0], 0x004D0000u - 19712u);
+        g.write32(base + 36u, c.r[v1].w[0]);
+        g.write32(base + 72u, c.r[v0].w[0]);
+        const std::uint32_t first = method_l29(g, c.r[a0].w[0], 56u, 116u);
+        g.cycles(16);
+        co_await g.invoke(first, 0x002830FCu);
+        g.cycles(2);
+        set32(c.r[v1], 0x004C0000u - 19936u);
+        set32(c.r[v0], 0x004C0000u - 19928u);
+        g.write32(base + 56u, c.r[v1].w[0]);
+        g.write32(base + 20u, c.r[v0].w[0]);
+        set32(c.r[v1], 0x004C0000u - 19916u);
+        set32(c.r[v0], 0x004C0000u - 19856u);
+        g.write32(base + 36u, c.r[v1].w[0]);
+        g.write32(base + 72u, c.r[v0].w[0]);
+        const std::uint32_t second = method_l29(g, base, 56u, 116u);
+        g.cycles(16);
+        c.r[a0].d[0] = self;
+        co_await g.invoke(second, 0x00283144u);
+        set32(c.r[a0], base + 160u);
+        g.cycles(3);
+        set32(c.r[a1], 0u - 1u);
+        co_await g.invoke(0x00161140u, 0x00283150u);
+        set32(c.r[a0], base + 104u);
+        g.cycles(3);
+        c.r[a1].d[0] = 0ull;
+        co_await g.invoke(0x00161240u, 0x0028315Cu);
+        set32(c.r[a0], base + 60u);
+        g.cycles(3);
+        c.r[a1].d[0] = 0ull;
+        co_await g.invoke(0x0013F430u, 0x00283168u);
+        c.r[a0].d[0] = self;
+        g.cycles(3);
+        c.r[a1].d[0] = 0ull;
+        co_await g.invoke(0x00136DC0u, 0x00283174u);
+        const bool release = positive_half_l29(c, flags);
+        g.cycles(4);
+        if (release) {
+            g.cycles(2);
+            c.r[a0].d[0] = self;
+            co_await g.invoke(0x00100400u, 0x0028318Cu);
+        }
+    }
+    c.r[v0].d[0] = self;
+    g.cycles(6);
+    co_return c.r[v0].d[0];
+}
+
+// FUN_001D1A90 (self en a0): arma vectores en la pila a partir del objeto de +248 y los pasa al metodo de +3584.
+Task func_001D1A90(Guest &g) {
+    Cpu &c = *g.c;
+    const std::uint32_t frame = c.r[sp].w[0];
+    set32(c.r[v0], 0x003E0000u);
+    const std::uint32_t object = g.read32(c.r[a0].w[0] + 248u);
+    set32(c.r[a1], g.read32(c.r[v0].w[0] - 84u));
+    g.cycles(8);
+    set32(c.r[a0], object + 192u);
+    co_await g.invoke(0x0014F080u, 0x001D1AB0u);
+    c.r[a1].d[0] = c.r[v0].d[0] & 65535ull;
+    g.cycles(3);
+    set32(c.r[a0], object + 192u);
+    co_await g.invoke(0x0014F060u, 0x001D1ABCu);
+    set32(c.r[a1], c.r[v0].w[0] + 64u);
+    g.cycles(3);
+    set32(c.r[a0], frame + 32u);
+    co_await g.invoke(0x00137CA0u, 0x001D1AC8u);
+    g.cycles(2);
+    set32(c.r[a0], frame + 32u);
+    co_await g.invoke(0x00145530u, 0x001D1AD0u);
+    g.cycles(2);
+    c.r[a0].d[0] = c.r[v0].d[0];
+    co_await g.invoke(0x00145500u, 0x001D1AD8u);
+    set32(c.r[a0], frame + 176u);
+    g.cycles(3);
+    set32(c.r[a1], frame + 32u);
+    co_await g.invoke(0x00137CA0u, 0x001D1AE4u);
+    set32(c.r[v1], 0x3F800000u);
+    set32(c.r[v0], 0x3E800000u);
+    g.write32(frame + 120u, 0u);
+    set32(c.r[a0], frame + 96u);
+    g.write32(frame + 112u, c.r[v1].w[0]);
+    g.write32(frame + 116u, c.r[v0].w[0]);
+    g.write32(frame + 124u, c.r[v1].w[0]);
+    ld128((frame + 112u) & ~15u, c.r[v0]);
+    g.write32(frame + 108u, c.r[v1].w[0]);
+    g.write32(frame + 96u, 0u);
+    g.write32(frame + 100u, 0u);
+    g.write32(frame + 104u, 0u);
+    g.cycles(14);
+    st128((frame + 96u) & ~15u, c.r[v0]);
+    co_await g.invoke(0x00323F00u, 0x001D1B1Cu);
+    set32(c.r[v0], 0x3F800000u);
+    g.write32(frame + 128u, 0u);
+    g.write32(frame + 140u, c.r[v0].w[0]);
+    set32(c.r[a0], frame + 144u);
+    ld128((frame + 96u) & ~15u, c.r[v0]);
+    set32(c.r[a1], frame + 128u);
+    g.write32(frame + 132u, 0u);
+    set32(c.r[a2], frame + 176u);
+    g.write32(frame + 136u, 0u);
+    g.cycles(11);
+    st128((frame + 128u) & ~15u, c.r[v0]);
+    co_await g.invoke(0x003239D0u, 0x001D1B48u);
+    set32(c.r[v1], 0x3F800000u);
+    g.write32(frame + 160u, 0u);
+    g.write32(frame + 172u, c.r[v1].w[0]);
+    ld128((frame + 144u) & ~15u, c.r[v1]);
+    g.write32(frame + 164u, 0u);
+    g.write32(frame + 168u, 0u);
+    st128((frame + 160u) & ~15u, c.r[v1]);
+    set32(c.r[a0], g.read32(object + 3584u));
+    g.cycles(10);
+    if (c.r[a0].d[0] != 0ull) {
+        const std::uint32_t table = g.read32(c.r[a0].w[0] + 168u);
+        set32(c.r[v0], 0x3F000000u);
+        c.f[12] = c.r[v0].w[0];
+        const std::uint32_t target = g.read32(table + 44u);
+        g.cycles(6);
+        set32(c.r[a1], frame + 160u);
+        co_await g.invoke(target, 0x001D1B88u);
+    }
+    g.cycles(4);
+    co_return c.r[v0].d[0];
+}
+
+// FUN_00281CB0 (self en a0): marca +228 en los objetos de +112 y +124 y avisa al resto de los miembros.
+Task func_00281CB0(Guest &g) {
+    Cpu &c = *g.c;
+    set32(c.r[v1], 1u);
+    const std::uint32_t base = c.r[a0].w[0];
+    set32(c.r[v0], g.read32(base + 112u));
+    g.write8(c.r[v0].w[0] + 228u, static_cast<std::uint8_t>(c.r[v1].w[0]));
+    set32(c.r[v0], g.read32(base + 124u));
+    g.cycles(11);
+    g.write8(c.r[v0].w[0] + 228u, static_cast<std::uint8_t>(c.r[v1].w[0]));
+    co_await g.invoke(0x001363C0u, 0x00281CDCu);
+    set32(c.r[a1], g.read32(c.r[v0].w[0] + 8u));
+    g.cycles(3);
+    if (c.r[a1].d[0] != 0ull) {
+        set32(c.r[a1], c.r[a1].w[0] + 672u);
+        g.cycles(1);
+    }
+    set32(c.r[a0], g.read32(base + 128u));
+    std::uint32_t target = method_l29(g, c.r[a0].w[0], 12u, 16u);
+    g.cycles(5);
+    co_await g.invoke(target, 0x00281D00u);
+    set32(c.r[a0], g.read32(base + 132u));
+    target = method_l29(g, c.r[a0].w[0], 80u, 16u);
+    g.cycles(5);
+    c.r[a1].d[0] = 0ull;
+    co_await g.invoke(target, 0x00281D14u);
+    set32(c.r[v0], g.read32(base + 132u));
+    set32(c.r[v0], g.read32(c.r[v0].w[0]));
+    set32(c.r[a0], g.read32(c.r[v0].w[0] + 256u));
+    target = method_l29(g, c.r[a0].w[0], 16u, 28u);
+    g.cycles(7);
+    set32(c.r[a1], 1u);
+    co_await g.invoke(target, 0x00281D30u);
+    set32(c.r[a0], g.read32(base + 1156u));
+    target = method_l29(g, c.r[a0].w[0], 56u, 80u);
+    g.cycles(5);
+    co_await g.invoke(target, 0x00281D44u);
+    set32(c.r[a0], g.read32(base + 1160u));
+    g.cycles(3);
+    if (c.r[a0].d[0] != 0ull) {
+        const std::uint32_t table = g.read32(c.r[a0].w[0] + 56u);
+        set32(c.r[a2], g.read32(base + 120u));
+        target = g.read32(table + 128u);
+        g.cycles(5);
+        set32(c.r[a1], g.read32(base + 116u));
+        co_await g.invoke(target, 0x00281D64u);
+    }
+    std::uint64_t team = 0ull;
+    g.cycles(1);
+    for (;;) {
+        c.r[v1].d[0] = team & 65535ull;
+        set32(c.r[a1], g.read32(base + 120u));
+        set32(c.r[v0], c.r[v1].w[0] << 5);
+        set32(c.r[v0], c.r[v0].w[0] + c.r[v1].w[0]);
+        set32(c.r[v0], c.r[v0].w[0] << 2);
+        set32(c.r[v0], base + c.r[v0].w[0]);
+        target = method_l29(g, c.r[v0].w[0], 288u, 36u);
+        g.cycles(10);
+        set32(c.r[a0], c.r[v0].w[0] + 276u);
+        co_await g.invoke(target, 0x00281D90u);
+        const bool more = advance_l29(c, team, 2);
+        g.cycles(5);
+        if (!more) break;
+        co_await g.loop(0x00281D68u);
+    }
+    g.cycles(5);
+    co_return c.r[v0].d[0];
+}
+
+namespace {
+
+// +18 cuenta las ordenes leidas; el tope esta en +16 de la tabla a la que apunta +0.
+bool count_command_l29(Guest &g, std::uint32_t object) {
+    Cpu &c = *g.c;
+    c.r[v0].d[0] = g.read16(object + 18u);
+    set32(c.r[v0], c.r[v0].w[0] + 1u);
+    g.write16(object + 18u, static_cast<std::uint16_t>(c.r[v0].w[0]));
+    c.r[v1].d[0] = c.r[v0].d[0] & 65535u;
+    set32(c.r[v0], g.read32(object));
+    set32(c.r[v0], g.read32(c.r[v0].w[0] + 16u));
+    c.r[at].d[0] = c.r[v1].d[0] < c.r[v0].d[0] ? 1u : 0u;
+    g.cycles(9);
+    return c.r[at].d[0] != 0u;
+}
+
+// Avanza el puntero de +4 el largo en bytes que la orden guarda en su +2. Deja listos a0 y v0.
+void skip_command_l29(Guest &g, std::uint64_t self) {
+    Cpu &c = *g.c;
+    const std::uint32_t object = static_cast<std::uint32_t>(self);
+    set32(c.r[v1], g.read32(object + 4u));
+    c.r[a0].d[0] = self;
+    c.r[v0].d[0] = g.read16(c.r[v1].w[0] + 2u);
+    set32(c.r[v0], c.r[v1].w[0] + c.r[v0].w[0]);
+    g.cycles(6);
+    g.write32(object + 4u, c.r[v0].w[0]);
+}
+
+}  // namespace
+
+// Lote 30 (2026-12-15, pc1).
+namespace {
+
+// Avanza un contador de 16 bits; `reg` queda en 1 mientras sea menor que `limit`.
+bool advance_l30(Cpu &c, int reg, std::uint64_t &counter, std::int64_t limit) {
+    set32(c.r[reg], static_cast<std::uint32_t>(counter) + 1u);
+    counter = c.r[reg].d[0] & 65535ull;
+    c.r[reg].d[0] = static_cast<std::int64_t>(counter) < limit ? 1ull : 0ull;
+    return c.r[reg].d[0] != 0ull;
+}
+
+// Cuatro tablas de un nivel de clase (+56, +20, +36 y +208): high - below[i].
+void write_level_tables_l30(Guest &g, std::uint64_t self, std::uint32_t high, std::uint32_t t56, std::uint32_t t20,
+                            std::uint32_t t36, std::uint32_t t208) {
+    Cpu &c = *g.c;
+    g.write32(self + 56u, high - t56);
+    g.write32(self + 20u, high - t20);
+    set32(c.r[v1], high - t36);
+    set32(c.r[v0], high - t208);
+    g.write32(self + 36u, high - t36);
+}
+
+// lote l149.
+
+// fighter_set_action_0029E440: a0 = objeto, a1 = estado, a2 = accion, a3 = variante. Llama por tabla (palabra en
+// (palabra en objeto+468)+184) con a0 = objeto+192 y a1 = 0; si la palabra de 16 bits en objeto+luchador::accion es
+// 2053, 2052, 2051, 2050, 2049, 2048 o 512 llama call_member_method56_001F9F60 (a0 = objeto+192). Guarda estado, accion y variante,
+// inicializa campos del objeto, llama por tabla (palabra en (palabra en objeto+luchador::tabla_virtual)+72), pone a
+// cero 14 bytes desde objeto+16940, llama FUN_0029E7B0 y FUN_003BA410, y si la palabra de 16 bits en
+// objeto+id_personaje es < 29 llama por tabla (palabra en (palabra en objeto+468)+212, a1 = gp-30544).
+// Llama por tabla si la palabra en objeto+3584 es distinta de 0 y FUN_003BC7F0 si la palabra en objeto+16624 es
+// distinta de 0. Retorna v0 final.
+Task fighter_set_action_0029E440(Guest &g) {
+    Cpu &c = *g.c;
+    std::uint32_t metodo = 0;
+    std::uint32_t fp1 = c.f[1];
+    const std::uint64_t objeto64 = c.r[a0].d[0];
+    const std::uint32_t objeto = static_cast<std::uint32_t>(objeto64);
+    const std::uint64_t nuevo_estado = c.r[a1].d[0];
+    const std::uint64_t nueva_accion = c.r[a2].d[0];
+    const std::uint64_t nueva_variante = c.r[a3].d[0];
+    metodo = g.read32(objeto + 468u);
+    li(c, a0, objeto + 192u);
+    metodo = g.read32(metodo + 184u);
+    g.cycles(15);
+    { const std::uint32_t t = metodo; c.r[a1].d[0] = 0ull; co_await g.invoke(t, 0x0029E47Cu); }
+    // Prueba la palabra de 16 bits en objeto+accion contra 2053, 2052, 2051, 2050, 2049, 2048 y 512 (en ese orden)
+    c.r[v1].d[0] = g.read16(objeto + luchador::accion);
+    const std::uint32_t claves_accion[7] = {2053u, 2052u, 2051u, 2050u, 2049u, 2048u, 512u};
+    bool coincide = false;
+    for (std::uint32_t i = 0; i < 7 && !coincide; ++i) {
+        li(c, v0, claves_accion[i]);
+        g.cycles(i == 0 ? 4 : 3);
+        coincide = c.r[v1].d[0] == c.r[v0].d[0];
+    }
+    g.cycles(2);
+    if (coincide) {
+        li(c, a0, objeto + 192u);
+        co_await g.invoke(0x001F9F60u, 0x0029E4E4u);
+    }
+    c.r[v0].sd[0] = static_cast<std::int32_t>(0x00470000u);
+    g.write16(objeto + luchador::estado_accion, static_cast<std::uint16_t>(static_cast<std::uint32_t>(nuevo_estado)));
+    fp1 = g.read32(c.r[v0].w[0] + 176u);
+    g.write16(objeto + luchador::accion, static_cast<std::uint16_t>(static_cast<std::uint32_t>(nueva_accion)));
+    g.write16(objeto + luchador::variante, static_cast<std::uint16_t>(static_cast<std::uint32_t>(nueva_variante)));
+    li(c, a2, 1u);
+    g.write32(objeto + luchador::tiempo_accion, 0u);
+    c.r[a1].d[0] = 65535ull;
+    g.write8(objeto + 15108u, 1u);
+    c.r[a0].d[0] = objeto64;
+    g.write16(objeto + 17428u, 65535u);
+    g.write16(objeto + 17430u, 0u);
+    c.r[v0].sd[0] = static_cast<std::int32_t>(0x00470000u);
+    g.write8(objeto + 17432u, 1u);
+    c.f[0] = g.read32(c.r[v0].w[0] + 184u);
+    g.write32(objeto + 17436u, 0u);
+    g.write32(objeto + 17440u, 0u);
+    g.write32(objeto + 17444u, fp1);
+    c.r[v0].sd[0] = static_cast<std::int32_t>(0x3C230000u);
+    g.write32(objeto + 17448u, c.f[0]);
+    c.r[v1].d[0] = 0x3C23D70Aull;
+    g.write8(objeto + 17452u, 1u);
+    li(c, v0, 0u - 1u);
+    g.write32(objeto + 17456u, 0x3C23D70Au);
+    g.write32(objeto + 17460u, 0u);
+    g.write32(objeto + 17464u, 0u);
+    g.write32(objeto + 17468u, 0u);
+    g.write16(objeto + 17472u, 65535u);
+    g.write16(objeto + 17476u, 65535u);
+    g.write32(objeto + 17480u, 0u);
+    g.write8(objeto + 17488u, 0u);
+    g.write8(objeto + 17489u, 0u);
+    g.write8(objeto + 17620u, 1u);
+    g.write8(objeto + 17621u, 0u);
+    metodo = g.read32(objeto + luchador::tabla_virtual);
+    metodo = g.read32(metodo + 72u);
+    g.cycles(38);
+    const std::uint64_t accion_16 = nueva_accion & 65535ull;
+    { const std::uint32_t t = metodo; co_await g.invoke(t, 0x0029E57Cu); }
+    g.write16(objeto + 16916u, 0u);
+    li(c, a0, 1u);
+    g.write8(objeto + 16918u, 0u);
+    c.r[v1].sd[0] = static_cast<std::int32_t>(0x3F800000u);
+    g.write32(objeto + 16920u, 0u);
+    c.r[v0].d[0] = 0ull;
+    g.write8(objeto + 16924u, 0u);
+    g.write8(objeto + 16925u, 0u);
+    g.write8(objeto + 16926u, 0u);
+    g.write8(objeto + 16927u, 0u);
+    g.write8(objeto + 16928u, 1u);
+    g.write32(objeto + 16932u, 0x3F800000u);
+    g.write32(objeto + 16936u, 0x3F800000u);
+    g.cycles(13);
+    // Pone a cero 7 bytes desde objeto+16940+i por vuelta; i va 0, 7 (sale cuando i >= 14)
+    { bool again;
+    do {
+        const std::uint32_t i = c.r[v0].w[0];
+        for (std::uint32_t k = 0; k < 7; ++k) {
+            g.write8(objeto + ((i + k) & 0xFFFFu) + 16940u, 0u);
+        }
+        li(c, a0, objeto + ((i + 4u) & 0xFFFFu));
+        c.r[v0].d[0] = static_cast<std::uint64_t>((i + 7u) & 0xFFFFu);
+        c.r[v1].d[0] = c.r[v0].sd[0] < 14ll ? 1ull : 0ull;
+        g.cycles(32);
+        again = c.r[v1].d[0] != 0ull;
+        if (again) { co_await g.loop(0x0029E5B0u); }
+    } while (again); }
+    li(c, a0, objeto + 16955u);
+    g.cycles(3);
+    g.write8(objeto + 16954u, 0u);
+    co_await g.invoke(0x0029E7B0u, 0x0029E63Cu);
+    li(c, a2, 1u);
+    li(c, a0, 0u - 1u);
+    g.write16(objeto + 16958u, 1u);
+    c.r[a1].sd[0] = static_cast<std::int32_t>(0x3F800000u);
+    g.write8(objeto + 16960u, 0u);
+    c.r[v1].sd[0] = static_cast<std::int32_t>(0xC1200000u);
+    g.write8(objeto + 16961u, 1u);
+    c.r[v0].sd[0] = static_cast<std::int32_t>(0x40400000u);
+    g.write16(objeto + luchador::bba_variante, 65535u);
+    g.write16(objeto + 16964u, 1u);
+    li(c, a0, objeto + 15008u);
+    g.write8(objeto + 16966u, 1u);
+    g.write32(objeto + 16968u, 0x3F800000u);
+    g.write8(objeto + 16972u, 0u);
+    g.write32(objeto + 16976u, 0u);
+    g.write32(objeto + 16980u, 0u);
+    g.write8(objeto + 16984u, 1u);
+    g.write8(objeto + 16985u, 0u);
+    g.write8(objeto + 16986u, 0u);
+    g.write8(objeto + 16987u, 0u);
+    g.write8(objeto + 17072u, 1u);
+    g.write8(objeto + 17073u, 1u);
+    g.write32(objeto + 17108u, 0xC1200000u);
+    g.write32(objeto + 17112u, 0x40400000u);
+    g.write8(objeto + 16913u, 1u);
+    g.write8(objeto + 17638u, 0u);
+    g.write8(objeto + 17216u, 0u);
+    g.write32(objeto + 17280u, 0u);
+    g.write8(objeto + 17296u, 0u);
+    g.write32(objeto + 17360u, 0u);
+    g.write8(objeto + 17217u, 0u);
+    g.write8(objeto + 17297u, 0u);
+    g.write8(objeto + 17104u, 0u);
+    g.cycles(35);
+    g.write8(objeto + 17105u, 0u);
+    co_await g.invoke(0x003BA410u, 0x0029E6C8u);
+    c.r[v1].sd[0] = static_cast<std::int32_t>(0x40A00000u);
+    li(c, a1, 1u);
+    g.write32(objeto + 17076u, 0x40A00000u);
+    g.write8(objeto + 1064u, 1u);
+    c.r[a0].d[0] = g.read16(objeto + luchador::id_personaje);
+    c.r[v1].d[0] = c.r[a0].sd[0] < 29ll ? 1ull : 0ull;
+    g.cycles(8);
+    if (c.r[v1].d[0] != 0ull) {
+        g.cycles(2);
+        c.r[v1].d[0] = 0ull;
+        co_await g.loop(0x0029E700u);
+    } else {
+        const bool menor_38 = c.r[a0].sd[0] < 38ll;
+        g.cycles(3);
+        if (menor_38) {
+            g.cycles(2);
+            c.r[v1].d[0] = c.r[a1].d[0] & 65535ull;
+        } else {
+            c.r[v1].d[0] = 2ull;
+            g.cycles(1);
+        }
+    }
+    c.r[v1].d[0] = c.r[v1].d[0] & 65535ull;
+    g.cycles(3);
+    if (c.r[v1].d[0] == 0ull) {
+        metodo = g.read32(objeto + 468u);
+        li(c, a0, objeto + 192u);
+        metodo = g.read32(metodo + 212u);
+        g.cycles(5);
+        { const std::uint32_t t = metodo; li(c, a1, c.r[gp].w[0] - 30544u); co_await g.invoke(t, 0x0029E780u); }
+        g.cycles(2);
+        c.r[v1].sd[0] = static_cast<std::int32_t>(0x3F800000u);
+        co_await g.loop(0x0029E710u);
+    } else {
+        c.r[v1].sd[0] = static_cast<std::int32_t>(0x3F800000u);
+        g.cycles(1);
+    }
+    g.write32(c.r[sp].w[0] + 96u, 0u);
+    g.write32(c.r[sp].w[0] + 100u, 0u);
+    c.f[12] = 0u;
+    g.write32(c.r[sp].w[0] + 108u, c.r[v1].w[0]);
+    g.write32(c.r[sp].w[0] + 104u, 0u);
+    li(c, a0, g.read32(objeto + 3584u));
+    g.cycles(8);
+    if (c.r[a0].d[0] != 0ull) {
+        metodo = g.read32(c.r[a0].w[0] + 168u);
+        metodo = g.read32(metodo + 44u);
+        g.cycles(4);
+        { const std::uint32_t t = metodo; li(c, a1, c.r[sp].w[0] + 96u); co_await g.invoke(t, 0x0029E740u); }
+    }
+    li(c, a0, g.read32(objeto + 16624u));
+    g.cycles(3);
+    if (c.r[a0].d[0] != 0ull) {
+        g.cycles(2);
+        { c.r[a1].d[0] = accion_16; co_await g.invoke(0x003BC7F0u, 0x0029E754u); }
+    }
+    g.write8(objeto + 17688u, 0u);
+    li(c, v1, 1u);
+    g.cycles(4);
+    g.write8(objeto + 16984u, 1u);
+    g.cycles(7);
+    co_return c.r[v0].d[0];
+}
+
+// battle_reserve_objects_0028FEC0: llama a FUN_00184280 (a1 = 0, a2 = palabra en a0+532) y lee el byte en
+// (palabra en gp-28968)+combate::sin_entrada. Si no es 0 hace 33 llamadas a object_pool_reserve_001838D0 con
+// (objeto, indice, tamano) de la tabla primera; si es 0 hace 32 con la tabla segunda. Cada llamada consume 4 ciclos
+// antes; la direccion de retorno de la llamada k es 0x0028FEFC + 16*k (primera) o 0x00290114 + 16*k (segunda).
+// Al final llama a FUN_0028FEA0 y retorna su v0.
+Task battle_reserve_objects_0028FEC0(Guest &g) {
+    struct Paso {
+        std::uint32_t indice;
+        std::uint32_t tamano;
+    };
+    static const Paso kConSalida[] = {
+        {1, 16},
+        {2, 8},
+        {3, 8},
+        {4, 8},
+        {5, 8},
+        {6, 8},
+        {7, 8},
+        {8, 8},
+        {9, 8},
+        {30, 2},
+        {31, 16},
+        {10, 4},
+        {11, 1},
+        {13, 64},
+        {14, 32},
+        {25, 16},
+        {16, 2},
+        {17, 2},
+        {19, 2},
+        {21, 2},
+        {20, 4},
+        {22, 4},
+        {23, 4},
+        {24, 4},
+        {26, 2},
+        {27, 10},
+        {28, 60},
+        {29, 2},
+        {39, 1},
+        {40, 4},
+        {41, 4},
+        {42, 1},
+        {43, 10}
+    };
+    static const Paso kSinSalida[] = {
+        {1, 8},
+        {2, 8},
+        {3, 8},
+        {4, 8},
+        {5, 8},
+        {6, 8},
+        {7, 8},
+        {8, 8},
+        {9, 8},
+        {30, 2},
+        {31, 16},
+        {10, 4},
+        {11, 1},
+        {13, 64},
+        {14, 32},
+        {25, 16},
+        {16, 16},
+        {17, 2},
+        {19, 2},
+        {21, 2},
+        {20, 4},
+        {15, 32},
+        {22, 2},
+        {23, 2},
+        {24, 2},
+        {26, 2},
+        {27, 5},
+        {28, 30},
+        {29, 2},
+        {38, 1},
+        {44, 1},
+        {43, 10}
+    };
+    Cpu &c = *g.c;
+    std::uint64_t objeto = c.r[s0].d[0];
+    c.r[a1].d[0] = 0ull;
+    li(c, a2, g.read32((c.r[a0].w[0] + 532u)));
+    g.cycles(7);
+    { objeto = c.r[a0].d[0]; co_await g.invoke(0x00184280u, 0x0028FEDCu); }
+    li(c, v0, g.read32((c.r[gp].w[0] - 28968u)));
+    c.r[v0].d[0] = g.read8((c.r[v0].w[0] + combate::sin_entrada));
+    g.cycles(4);
+    const bool con_salida = c.r[v0].d[0] != 0ull;
+    const Paso *pasos = con_salida ? kConSalida : kSinSalida;
+    const std::uint32_t n_pasos = con_salida ? 33u : 32u;
+    const std::uint32_t ret_base = con_salida ? 0x0028FEFCu : 0x00290114u;
+    for (std::uint32_t k = 0; k < n_pasos; ++k) {
+        c.r[a0].d[0] = objeto;
+        li(c, a1, pasos[k].indice);
+        g.cycles(4);
+        li(c, a2, pasos[k].tamano);
+        co_await g.invoke(0x001838D0u, ret_base + 16u * k);
+    }
+    // ciclos entre la ultima llamada y FUN_0028FEA0: 2 en la primera tabla, 1 en la segunda (mas 2 comunes despues)
+    g.cycles(con_salida ? 2 : 1);
+    c.r[a0].d[0] = objeto;
+    g.cycles(2);
+    { co_await g.invoke(0x0028FEA0u, 0x00290310u); }
+    g.cycles(4);
+    { co_return c.r[v0].d[0]; }
+}
+
+}  // namespace
+
+// FUN_0027F980 (self en a0): a los objetos de las 16 ranuras de cada duenio de los dos equipos les llama 002A14B0 y
+// 001F61A0(objeto+192); despues 0028FE40(+1976), limpia 32 palabras desde +140 y las de +268/+272 y llama a 001C7660.
+Task func_0027F980(Guest &g) {
+    Cpu &c = *g.c;
+    const std::uint64_t self = c.r[a0].d[0];
+    const std::uint32_t base = c.r[a0].w[0];
+    std::uint64_t team = 0ull, slot = 0ull;
+    g.cycles(9);
+    for (;;) {
+        team_entry_l29(c, team, self);
+        slot = 0ull;
+        const std::uint64_t owner = word(c.r[v0].w[0] + 276u);
+        g.cycles(7);
+        for (;;) {
+            c.r[a0].d[0] = owner;
+            g.cycles(3);
+            c.r[a1].d[0] = slot;
+            co_await g.invoke(0x0028A510u, 0x0027F9CCu);
+            const std::uint64_t object = c.r[v0].d[0];
+            g.cycles(3);
+            if (object != 0ull) {
+                g.cycles(2);
+                c.r[a0].d[0] = object;
+                co_await g.invoke(0x002A14B0u, 0x0027F9E0u);
+                g.cycles(2);
+                set32(c.r[a0], static_cast<std::uint32_t>(object) + 192u);
+                co_await g.invoke(0x001F61A0u, 0x0027F9E8u);
+            }
+            const bool more = advance_l30(c, v0, slot, 16);
+            g.cycles(5);
+            if (!more) break;
+            co_await g.loop(0x0027F9C0u);
+        }
+        const bool more = advance_l30(c, v0, team, 2);
+        g.cycles(5);
+        if (!more) break;
+        co_await g.loop(0x0027F9A4u);
+    }
+    g.cycles(2);
+    set32(c.r[a0], g.read32(base + 1976u));
+    co_await g.invoke(0x0028FE40u, 0x0027FA18u);
+    c.r[a0].d[0] = 0ull;
+    g.cycles(1);
+    for (;;) {
+        c.r[v1].d[0] = c.r[a0].d[0] & 65535ull;
+        set32(c.r[v0], c.r[a0].w[0] + 8u);
+        set32(c.r[v1], c.r[v1].w[0] << 2);
+        c.r[a0].d[0] = c.r[v0].d[0] & 65535ull;
+        set32(c.r[v1], base + c.r[v1].w[0]);
+        c.r[v0].d[0] = c.r[a0].sd[0] < 32 ? 1ull : 0ull;
+        const std::uint32_t entry = c.r[v1].w[0];
+        for (std::uint32_t field = 140u; field < 168u; field += 4u) g.write32(entry + field, 0u);
+        g.cycles(15);
+        const bool more = c.r[v0].d[0] != 0ull;
+        g.write32(entry + 168u, 0u);
+        if (!more) break;
+        co_await g.loop(0x0027FA1Cu);
+    }
+    g.write32(base + 268u, 0u);
+    g.write32(base + 272u, 0u);
+    set32(c.r[v0], g.read32(base + combate::hud));
+    g.cycles(5);
+    set32(c.r[a0], g.read32(c.r[v0].w[0] + 96u));
+    co_await g.invoke(0x001C7660u, 0x0027FA6Cu);
+    g.cycles(8);
+    co_return c.r[v0].d[0];
+}
+
+// FUN_00389010 (self en a0, cuantas en a1): recorre las 16 entradas de 48 bytes; arranca con 0033EF60 las libres que
+// tienen objeto en +16 y devuelve cuantas se usaron en total.
+Task func_00389010(Guest &g) {
+    Cpu &c = *g.c;
+    const std::uint64_t limit = c.r[a1].d[0] & 65535ull;
+    const std::uint32_t self = c.r[a0].w[0];
+    std::uint64_t used = 0ull, ready = 0ull, index = 0ull;
+    g.cycles(14);
+    for (;;) {
+        c.r[v0].d[0] = used & 65535ull;
+        c.r[at].d[0] = c.r[v0].sd[0] < static_cast<std::int64_t>(limit) ? 1ull : 0ull;
+        g.cycles(4);
+        if (c.r[at].d[0] != 0ull) {
+            c.r[v1].d[0] = index & 65535ull;
+            set32(c.r[v0], c.r[v1].w[0] << 1);
+            set32(c.r[v0], c.r[v0].w[0] + c.r[v1].w[0]);
+            set32(c.r[v0], c.r[v0].w[0] << 4);
+            set32(c.r[v1], self + c.r[v0].w[0]);
+            c.r[v0].d[0] = g.read8(c.r[v1].w[0] + 52u);
+            g.cycles(8);
+            const std::uint32_t state = c.r[v1].w[0] + 52u;
+            if (c.r[v0].d[0] == 0ull) {
+                set32(c.r[a0], g.read32(c.r[v1].w[0] + 16u));
+                g.cycles(3);
+                if (c.r[a0].d[0] != 0ull) {
+                    const std::uint32_t slot = c.r[v1].w[0] + 16u;
+                    g.cycles(3);
+                    set32(c.r[a1], 2u);
+                    co_await g.invoke(0x0033EF60u, 0x00389090u);
+                    set32(c.r[a0], 1u);
+                    set32(c.r[v0], 2u);
+                    g.write8(state, static_cast<std::uint8_t>(c.r[a0].w[0]));
+                    set32(c.r[v1], g.read32(slot));
+                    g.write8(c.r[v1].w[0] + 65u, 0u);
+                    set32(c.r[v1], g.read32(slot));
+                    g.write8(c.r[v1].w[0] + 66u, static_cast<std::uint8_t>(c.r[a0].w[0]));
+                    set32(c.r[v1], g.read32(slot));
+                    c.r[v1].d[0] = g.read16(c.r[v1].w[0] + 188u);
+                    g.cycles(11);
+                    if (c.r[v1].d[0] == c.r[v0].d[0]) {
+                        set32(c.r[v0], static_cast<std::uint32_t>(ready) + 1u);
+                        ready = c.r[v0].d[0] & 65535ull;
+                        g.cycles(2);
+                    } else {
+                        set32(c.r[v0], static_cast<std::uint32_t>(used) + 1u);
+                        g.cycles(3);
+                        used = c.r[v0].d[0] & 65535ull;
+                    }
+                }
+            }
+        }
+        const bool more = advance_l30(c, v0, index, 16);
+        g.cycles(5);
+        if (!more) break;
+        co_await g.loop(0x00389048u);
+    }
+    c.r[v1].d[0] = used & 65535ull;
+    c.r[v0].d[0] = ready & 65535ull;
+    set32(c.r[v0], c.r[v1].w[0] + c.r[v0].w[0]);
+    c.r[v0].d[0] = c.r[v0].d[0] & 65535ull;
+    g.cycles(14);
+    co_return c.r[v0].d[0];
+}
+
+// FUN_002831B0 (self en a0, banderas en a1): destructor de tres niveles de clase; con los 16 bits bajos de a1 positivos
+// libera con 00100400. Devuelve self.
+Task func_002831B0(Guest &g) {
+    Cpu &c = *g.c;
+    const std::uint64_t self = c.r[a0].d[0];
+    const std::uint64_t flags = c.r[a1].d[0];
+    g.cycles(7);
+    if (self != 0ull) {
+        write_level_tables_l30(g, self, 0x004D0000u, 19008u, 19000u, 18988u, 18928u);
+        g.cycles(13);
+        g.write32(self + 208u, c.r[v0].w[0]);
+        co_await g.invoke(0x002AF320u, 0x00283200u);
+        g.cycles(2);
+        if (self != 0ull) {
+            write_level_tables_l30(g, self, 0x004D0000u, 11920u, 11912u, 11900u, 11840u);
+            c.r[a0].d[0] = self;
+            g.cycles(14);
+            g.write32(self + 208u, c.r[v0].w[0]);
+            co_await g.invoke(0x00330D70u, 0x00283240u);
+            g.cycles(2);
+            if (self != 0ull) {
+                write_level_tables_l30(g, self, 0x004C0000u, 21424u, 21416u, 21404u, 21344u);
+                c.r[a0].d[0] = self;
+                g.cycles(14);
+                g.write32(self + 208u, c.r[v0].w[0]);
+                co_await g.invoke(0x00165560u, 0x00283280u);
+                set32(c.r[a0], static_cast<std::uint32_t>(self) + 64u);
+                g.cycles(3);
+                c.r[a1].d[0] = 0ull;
+                co_await g.invoke(0x002B7570u, 0x0028328Cu);
+                c.r[a0].d[0] = self;
+                g.cycles(3);
+                c.r[a1].d[0] = 0ull;
+                co_await g.invoke(0x00136DC0u, 0x00283298u);
+            }
+        }
+        c.r[v0].sd[0] = static_cast<std::int64_t>(flags << 48) >> 48;
+        g.cycles(4);
+        if (c.r[v0].sd[0] > 0) {
+            g.cycles(2);
+            c.r[a0].d[0] = self;
+            co_await g.invoke(0x00100400u, 0x002832B0u);
+        }
+    }
+    c.r[v0].d[0] = self;
+    g.cycles(6);
+    co_return c.r[v0].d[0];
+}
+
+// FUN_0027DE90 (self en a0): con +2234 y el estado 1, busca entre los duenios de los dos equipos el primer objeto cuyo
+// +16224 pasa 002B3D40 y, si lo hay, ejecuta el metodo +28 del miembro de +132 y las llamadas que le siguen.
+Task func_0027DE90(Guest &g) {
+    Cpu &c = *g.c;
+    c.r[v1].d[0] = g.read8(c.r[a0].w[0] + 2234u);
+    g.cycles(9);
+    const std::uint64_t self = c.r[a0].d[0];
+    const std::uint32_t base = c.r[a0].w[0];
+    if (c.r[v1].d[0] != 0ull) {
+        c.r[a0].d[0] = g.read16(base);
+        set32(c.r[v1], 1u);
+        g.cycles(4);
+        if (c.r[a0].d[0] == c.r[v1].d[0]) {
+            std::uint64_t team = 0ull, slot = 0ull;
+            g.cycles(1);
+            for (;;) {
+                team_entry_l29(c, team, self);
+                slot = 0ull;
+                const std::uint64_t owner = word(c.r[v0].w[0] + 276u);
+                g.cycles(8);
+                for (;;) {
+                    c.r[a0].d[0] = owner;
+                    g.cycles(3);
+                    c.r[a1].d[0] = slot;
+                    co_await g.invoke(0x0028A510u, 0x0027DEF4u);
+                    g.cycles(2);
+                    if (c.r[v0].d[0] != 0ull) {
+                        g.cycles(2);
+                        set32(c.r[a0], c.r[v0].w[0] + 16224u);
+                        co_await g.invoke(0x002B3D40u, 0x0027DF04u);
+                        g.cycles(2);
+                        if (c.r[v0].d[0] != 0ull) {
+                            set32(c.r[v0], g.read32(base + 132u));
+                            set32(c.r[v0], g.read32(c.r[v0].w[0]));
+                            set32(c.r[a0], g.read32(c.r[v0].w[0] + 256u));
+                            std::uint32_t target = g.read32(g.read32(c.r[a0].w[0] + 16u) + 28u);
+                            g.cycles(7);
+                            c.r[a1].d[0] = 0ull;
+                            co_await g.invoke(target, 0x0027DF28u);
+                            c.r[v0].sd[0] = static_cast<std::int32_t>(0x00470000u);
+                            const std::uint64_t member = word(g.read32(base + 132u));
+                            c.f[12] = g.read32(c.r[v0].w[0] - 1184u);
+                            set32(c.r[v0], g.read32(static_cast<std::uint32_t>(member) + 8u));
+                            g.cycles(6);
+                            set32(c.r[a0], c.r[v0].w[0] + 192u);
+                            co_await g.invoke(0x0015F010u, 0x0027DF40u);
+                            set32(c.r[a0], g.read32(static_cast<std::uint32_t>(member) + 8u));
+                            target = g.read32(g.read32(c.r[a0].w[0] + 8u) + 36u);
+                            g.cycles(5);
+                            co_await g.invoke(target, 0x0027DF54u);
+                            set32(c.r[a0], g.read32(base + 132u));
+                            g.cycles(3);
+                            set32(c.r[a1], c.r[gp].w[0] - 30872u);
+                            co_await g.invoke(0x0015A280u, 0x0027DF60u);
+                            g.cycles(8);
+                            co_return c.r[v0].d[0];
+                        }
+                    }
+                    const bool more = advance_l29(c, slot, 16);
+                    g.cycles(5);
+                    if (!more) break;
+                    co_await g.loop(0x0027DEE8u);
+                }
+                const bool more = advance_l29(c, team, 2);
+                g.cycles(5);
+                if (!more) break;
+                co_await g.loop(0x0027DEC8u);
+            }
+        }
+    }
+    g.cycles(7);
+    co_return c.r[v0].d[0];
+}
+
+// FUN_0028A570 (lista en a0, objeto en a1): lo pone en la primera de las 16 ranuras libres de la lista con su metodo +52 y
+// 003381C0; si la lista no tiene actual (+128 == -1), deja ahi el indice de la ranura que lo contiene.
+Task func_0028A570(Guest &g) {
+    Cpu &c = *g.c;
+    c.r[v1].d[0] = 0ull;
+    const std::uint32_t list = c.r[a0].w[0];
+    const std::uint64_t list_full = c.r[a0].d[0];
+    const std::uint64_t node = c.r[a1].d[0];
+    const std::uint32_t node_address = c.r[a1].w[0];
+    std::uint64_t found = 0ull;
+    g.cycles(8);
+    for (;;) {
+        c.r[v0].d[0] = c.r[v1].d[0] & 65535ull;
+        set32(c.r[v0], c.r[v0].w[0] << 2);
+        set32(c.r[v0], list + c.r[v0].w[0]);
+        set32(c.r[v0], g.read32(c.r[v0].w[0] + 64u));
+        g.cycles(6);
+        if (c.r[v0].d[0] == 0ull) {
+            const std::uint64_t shifted = c.r[v1].d[0] << 48;
+            g.cycles(3);
+            found = static_cast<std::uint64_t>(static_cast<std::int64_t>(shifted) >> 48);
+            break;
+        }
+        set32(c.r[v0], c.r[v1].w[0] + 1u);
+        c.r[v1].d[0] = c.r[v0].d[0] & 65535ull;
+        c.r[v0].d[0] = c.r[v1].sd[0] < 16 ? 1ull : 0ull;
+        g.cycles(5);
+        if (c.r[v0].d[0] == 0ull) {
+            found = word(0u - 1u);
+            g.cycles(1);
+            break;
+        }
+        co_await g.loop(0x0028A590u);
+    }
+    std::uint32_t target = g.read32(node_address + 12u);
+    c.r[a2].d[0] = found & 65535ull;
+    c.r[a0].d[0] = node;
+    target = g.read32(target + 52u);
+    g.cycles(6);
+    c.r[a1].d[0] = list_full;
+    co_await g.invoke(target, 0x0028A5E4u);
+    c.r[v0].d[0] = found << 48;
+    set32(c.r[a0], list + 44u);
+    c.r[v0].d[0] = static_cast<std::uint64_t>(c.r[v0].sd[0] >> 48);
+    set32(c.r[a1], node_address + 60u);
+    set32(c.r[v0], c.r[v0].w[0] << 2);
+    set32(c.r[v0], c.r[v0].w[0] + list);
+    g.cycles(8);
+    g.write32(c.r[v0].w[0] + 64u, node_address);
+    co_await g.invoke(0x003381C0u, 0x0028A604u);
+    c.r[a0].sd[0] = static_cast<std::int16_t>(g.read16(list + 128u));
+    set32(c.r[v1], 0u - 1u);
+    g.cycles(4);
+    if (c.r[a0].d[0] == c.r[v1].d[0]) {
+        c.r[a0].d[0] = 0ull;
+        g.cycles(1);
+        for (;;) {
+            c.r[v1].d[0] = c.r[a0].d[0] & 65535ull;
+            set32(c.r[v1], c.r[v1].w[0] << 2);
+            set32(c.r[v1], list + c.r[v1].w[0]);
+            set32(c.r[v1], g.read32(c.r[v1].w[0] + 64u));
+            g.cycles(6);
+            if (c.r[v1].d[0] == node) {
+                c.r[a1].d[0] = c.r[a0].d[0] << 48;
+                g.cycles(3);
+                c.r[a1].d[0] = static_cast<std::uint64_t>(c.r[a1].sd[0] >> 48);
+                break;
+            }
+            set32(c.r[v1], c.r[a0].w[0] + 1u);
+            c.r[a0].d[0] = c.r[v1].d[0] & 65535ull;
+            c.r[v1].d[0] = c.r[a0].sd[0] < 16 ? 1ull : 0ull;
+            g.cycles(5);
+            if (c.r[v1].d[0] == 0ull) {
+                set32(c.r[a1], 0u - 1u);
+                g.cycles(1);
+                break;
+            }
+            co_await g.loop(0x0028A618u);
+        }
+        c.r[a0].d[0] = c.r[a1].d[0] << 48;
+        set32(c.r[v1], 0u - 1u);
+        c.r[a0].d[0] = static_cast<std::uint64_t>(c.r[a0].sd[0] >> 48);
+        g.cycles(5);
+        if (c.r[a0].d[0] != c.r[v1].d[0]) {
+            g.cycles(2);
+            g.write16(list + 128u, static_cast<std::uint16_t>(c.r[a1].w[0]));
+        } else {
+            g.write16(list + 128u, static_cast<std::uint16_t>(c.r[v1].w[0]));
+            g.cycles(1);
+        }
+    }
+    g.cycles(6);
+    co_return c.r[v0].d[0];
+}
+
+// FUN_00338040 (salida en a0, lista en a1, f12): llama a 003385A0 con f12 sobre cada entrada de la lista hasta que una
+// devuelva un resultado valido y lo copia a la salida; si ninguna, deja la salida vacia.
+Task func_00338040(Guest &g) {
+    Cpu &c = *g.c;
+    const std::uint32_t out = c.r[a0].w[0];
+    const std::uint32_t list = c.r[a1].w[0];
+    std::uint64_t index = 0ull;
+    c.r[v1].d[0] = g.read16(list);
+    c.r[at].d[0] = 0ll < c.r[v1].sd[0] ? 1ull : 0ull;
+    g.cycles(13);
+    const std::uint32_t value = c.f[12];
+    bool found = false;
+    if (c.r[at].d[0] != 0ull) {
+        for (;;) {
+            set32(c.r[v1], g.read32(list + 4u));
+            c.r[a0].d[0] = index & 65535ull;
+            set32(c.r[a0], c.r[a0].w[0] << 2);
+            set32(c.r[v1], c.r[v1].w[0] + c.r[a0].w[0]);
+            set32(c.r[a1], g.read32(c.r[v1].w[0]));
+            g.cycles(7);
+            if (c.r[a1].d[0] != 0ull) {
+                set32(c.r[a0], c.r[sp].w[0] + 80u);
+                g.cycles(3);
+                c.f[12] = value;
+                co_await g.invoke(0x003385A0u, 0x0033809Cu);
+                c.r[a0].d[0] = g.read16(c.r[sp].w[0] + 80u);
+                c.r[v1].d[0] = 65535ull;
+                g.cycles(4);
+                const bool none = c.r[a0].d[0] == c.r[v1].d[0];
+                c.r[a1].d[0] = g.read16(c.r[sp].w[0] + 80u);
+                if (!none) {
+                    found = true;
+                    break;
+                }
+            }
+            c.r[v1].d[0] = g.read16(list);
+            set32(c.r[a0], static_cast<std::uint32_t>(index) + 1u);
+            index = c.r[a0].d[0] & 65535ull;
+            c.r[v1].d[0] = static_cast<std::int64_t>(index) < c.r[v1].sd[0] ? 1ull : 0ull;
+            g.cycles(6);
+            if (c.r[v1].d[0] == 0ull) break;
+            co_await g.loop(0x00338074u);
+        }
+    }
+    if (found) {
+        g.write16(out, static_cast<std::uint16_t>(c.r[a1].w[0]));
+        set32(c.r[a3], c.r[sp].w[0] + 86u);
+        c.r[v1].sd[0] = static_cast<std::int16_t>(g.read16(c.r[sp].w[0] + 82u));
+        set32(c.r[a2], out + 6u);
+        set32(c.r[a1], 8u);
+        g.write16(out + 2u, static_cast<std::uint16_t>(c.r[v1].w[0]));
+        c.r[v1].d[0] = g.read16(c.r[sp].w[0] + 84u);
+        g.write16(out + 4u, static_cast<std::uint16_t>(c.r[v1].w[0]));
+        g.cycles(8);
+        for (;;) {
+            c.r[a0].sd[0] = static_cast<std::int8_t>(g.read8(c.r[a3].w[0]));
+            set32(c.r[a1], c.r[a1].w[0] - 1u);
+            c.r[v1].sd[0] = static_cast<std::int8_t>(g.read8(c.r[a3].w[0] + 1u));
+            g.write8(c.r[a2].w[0], static_cast<std::uint8_t>(c.r[a0].w[0]));
+            set32(c.r[a3], c.r[a3].w[0] + 2u);
+            g.write8(c.r[a2].w[0] + 1u, static_cast<std::uint8_t>(c.r[v1].w[0]));
+            g.cycles(8);
+            const bool more = c.r[a1].sd[0] > 0;
+            set32(c.r[a2], c.r[a2].w[0] + 2u);
+            if (!more) break;
+            co_await g.loop(0x003380CCu);
+        }
+        c.f[0] = g.read32(c.r[sp].w[0] + 104u);
+        g.write32(out + 24u, c.f[0]);
+        c.f[0] = g.read32(c.r[sp].w[0] + 108u);
+        g.write32(out + 28u, c.f[0]);
+        c.f[0] = g.read32(c.r[sp].w[0] + 112u);
+        g.cycles(7);
+        g.write32(out + 32u, c.f[0]);
+    } else {
+        c.r[a0].d[0] = 65535ull;
+        g.write16(out, static_cast<std::uint16_t>(c.r[a0].w[0]));
+        set32(c.r[v1], 0u - 2u);
+        g.write16(out + 2u, static_cast<std::uint16_t>(c.r[v1].w[0]));
+        g.write16(out + 4u, static_cast<std::uint16_t>(c.r[a0].w[0]));
+        g.write32(out + 24u, 0u);
+        g.write32(out + 28u, 0u);
+        g.write32(out + 32u, 0u);
+        g.cycles(8);
+    }
+    g.cycles(7);
+    co_return c.r[v0].d[0];
+}
+
+// FUN_001D68D0 (self en a0): llama los metodos de salida de los objetos que tiene: +44 (y lo borra), los dos de +24, +56,
+// +16, +20 y los ocho bloques de 1136 bytes de +12.
+Task func_001D68D0(Guest &g) {
+    Cpu &c = *g.c;
+    const std::uint32_t self = c.r[a0].w[0];
+    set32(c.r[a0], g.read32(self + 44u));
+    g.cycles(9);
+    if (c.r[a0].d[0] != 0ull) {
+        const std::uint32_t target = method_l29(g, c.r[a0].w[0], 144u, 72u);
+        g.cycles(4);
+        co_await g.invoke(target, 0x001D6904u);
+        g.write32(self + 44u, 0u);
+        g.cycles(1);
+    }
+    std::uint64_t index = 0ull, cursor = word(self);
+    g.cycles(2);
+    for (;;) {
+        set32(c.r[a0], g.read32(static_cast<std::uint32_t>(cursor) + 24u));
+        g.cycles(3);
+        if (c.r[a0].d[0] != 0ull) {
+            const std::uint32_t target = method_l29(g, c.r[a0].w[0], 276u, 24u);
+            g.cycles(4);
+            set32(c.r[a1], g.read32(self + 48u));
+            co_await g.invoke(target, 0x001D692Cu);
+            g.cycles(1);
+        }
+        index = word(static_cast<std::uint32_t>(index) + 1u);
+        c.r[v1].d[0] = static_cast<std::int64_t>(index) < 2 ? 1ull : 0ull;
+        g.cycles(4);
+        cursor = word(static_cast<std::uint32_t>(cursor) + 4u);
+        if (c.r[v1].d[0] == 0ull) break;
+        co_await g.loop(0x001D6910u);
+    }
+    set32(c.r[a0], g.read32(self + 56u));
+    g.cycles(3);
+    if (c.r[a0].d[0] != 0ull) {
+        const std::uint32_t target = method_l29(g, c.r[a0].w[0], 80u, 20u);
+        g.cycles(4);
+        c.r[a1].d[0] = 0ull;
+        co_await g.invoke(target, 0x001D695Cu);
+    }
+    set32(c.r[a0], g.read32(self + 16u));
+    g.cycles(3);
+    if (c.r[a0].d[0] != 0ull) {
+        const std::uint32_t target = method_l29(g, c.r[a0].w[0], 8u, 44u);
+        g.cycles(4);
+        co_await g.invoke(target, 0x001D6978u);
+    }
+    set32(c.r[a0], g.read32(self + 20u));
+    g.cycles(3);
+    if (c.r[a0].d[0] != 0ull) {
+        const std::uint32_t target = method_l29(g, c.r[a0].w[0], 8u, 44u);
+        g.cycles(4);
+        co_await g.invoke(target, 0x001D6994u);
+    }
+    set32(c.r[v1], g.read32(self + 12u));
+    g.cycles(3);
+    if (c.r[v1].d[0] != 0ull) {
+        std::uint64_t block = 0ull, offset = 0ull;
+        g.cycles(2);
+        for (;;) {
+            set32(c.r[v0], g.read32(self + 12u));
+            set32(c.r[a0], c.r[v0].w[0] + static_cast<std::uint32_t>(offset));
+            const std::uint32_t target = method_l29(g, c.r[a0].w[0], 16u, 24u);
+            g.cycles(6);
+            set32(c.r[a1], g.read32(self + 48u));
+            co_await g.invoke(target, 0x001D69C8u);
+            block = word(static_cast<std::uint32_t>(block) + 1u);
+            c.r[v1].d[0] = static_cast<std::int64_t>(block) < 8 ? 1ull : 0ull;
+            g.cycles(4);
+            offset = word(static_cast<std::uint32_t>(offset) + 1136u);
+            if (c.r[v1].d[0] == 0ull) break;
+            co_await g.loop(0x001D69B0u);
+        }
+        g.cycles(2);
+        co_await g.loop(0x001D69A0u);
+    }
+    g.cycles(7);
+    co_return c.r[v0].d[0];
+}
+
+// FUN_001DA960 (self en a0, ids en a1 y a3, a2, t0..t2): traduce los dos ids con la tabla de 0046A2A0 y, si ambos son
+// validos, los deja en +80/+82; con t2 nulo crea ademas el objeto de 16 bytes de +76.
+Task func_001DA960(Guest &g) {
+    Cpu &c = *g.c;
+    const std::uint32_t self = c.r[a0].w[0];
+    c.r[a0].d[0] = c.r[a1].d[0] & 65535ull;
+    c.r[v1].d[0] = c.r[a0].sd[0] < 29 ? 1ull : 0ull;
+    g.cycles(9);
+    for (int pass = 0;; ++pass) {
+        if (c.r[v1].d[0] == 0ull) {
+            g.cycles(2);
+            c.r[v1].d[0] = 65535ull;
+        } else {
+            c.r[v1].sd[0] = static_cast<std::int32_t>(0x00470000u);
+            set32(c.r[a0], c.r[a0].w[0] << 1);
+            set32(c.r[v1], c.r[v1].w[0] - 23904u);
+            set32(c.r[v1], c.r[v1].w[0] + c.r[a0].w[0]);
+            c.r[v1].d[0] = g.read16(c.r[v1].w[0]);
+            g.cycles(5);
+        }
+        if (pass == 1) break;
+        c.r[t3].d[0] = c.r[v1].d[0] & 65535ull;
+        c.r[a0].d[0] = c.r[a3].d[0] & 65535ull;
+        c.r[v1].d[0] = c.r[a0].sd[0] < 29 ? 1ull : 0ull;
+        g.cycles(5);
+    }
+    c.r[a1].d[0] = c.r[v1].d[0] & 65535ull;
+    c.r[a0].d[0] = 65535ull;
+    c.r[v1].d[0] = c.r[t3].d[0] & 65535ull;
+    g.cycles(5);
+    bool valid = c.r[v1].d[0] != c.r[a0].d[0];
+    if (valid) {
+        c.r[v1].d[0] = c.r[a1].d[0] & 65535ull;
+        g.cycles(3);
+        valid = c.r[v1].d[0] != c.r[a0].d[0];
+    }
+    if (!valid) {
+        set32(c.r[v1], 0u - 1u);
+        g.cycles(3);
+        g.write32(self + 144u, c.r[v1].w[0]);
+    } else {
+        g.write32(self + 148u, c.r[t1].w[0]);
+        g.write16(self + 80u, static_cast<std::uint16_t>(c.r[t3].w[0]));
+        g.write32(self + 84u, c.r[a2].w[0]);
+        g.write16(self + 82u, static_cast<std::uint16_t>(c.r[a1].w[0]));
+        g.cycles(6);
+        const bool create = c.r[t2].d[0] == 0ull;
+        g.write32(self + 88u, c.r[t0].w[0]);
+        if (!create) {
+            set32(c.r[v1], 1u);
+            g.write8(self + 72u, static_cast<std::uint8_t>(c.r[v1].w[0]));
+            g.write32(self + 76u, c.r[t2].w[0]);
+            g.write32(self + 136u, 0u);
+            g.cycles(4);
+        } else {
+            set32(c.r[a0], 16u);
+            g.cycles(3);
+            g.write8(self + 72u, 0u);
+            co_await g.invoke(0x00100590u, 0x001DAA3Cu);
+            g.cycles(2);
+            const std::uint64_t object = c.r[v0].d[0];
+            if (object != 0ull) {
+                g.cycles(2);
+                c.r[a0].d[0] = object;
+                co_await g.invoke(0x0014D940u, 0x001DAA4Cu);
+            }
+            g.write32(self + 76u, static_cast<std::uint32_t>(object));
+            set32(c.r[a1], 256u);
+            set32(c.r[a0], g.read32(self + 76u));
+            c.r[a2].d[0] = c.r[a1].d[0];
+            c.r[a3].d[0] = 0ull;
+            g.cycles(7);
+            set32(c.r[t0], 1u);
+            co_await g.invoke(0x0014D7B0u, 0x001DAA68u);
+            g.cycles(2);
+            g.write32(self + 136u, 0u);
+            co_await g.loop(0x001DAA18u);
+        }
+        g.write32(self + 144u, 0u);
+        g.cycles(3);
+        g.write8(self + 128u, 0u);
+    }
+    g.cycles(5);
+    co_return c.r[v0].d[0];
+}
+
+// FUN_0027AEB0 (destino en a0, origen en a1, a2): copia con 0027AFE0 los bloques de 448 bytes, los dos ids de +14336,
+// reinicia los campos de estado y llama a 002AC4B0.
+Task match_copy_settings_0027AEB0(Guest &g) {
+    Cpu &c = *g.c;
+    const std::uint32_t self = c.r[a0].w[0];
+    const std::uint32_t source = c.r[a1].w[0];
+    const std::uint32_t third = c.r[a2].w[0];
+    std::uint64_t cursor = word(self + partida::participantes), from = c.r[a1].d[0];
+    g.cycles(12);
+    for (;;) {
+        c.r[a0].d[0] = cursor;
+        g.cycles(3);
+        c.r[a1].d[0] = from;
+        co_await g.invoke(0x0027AFE0u, 0x0027AEECu);
+        cursor = word(static_cast<std::uint32_t>(cursor) + 448u);
+        set32(c.r[v0], self + partida::escenario);
+        c.r[v0].d[0] = cursor < c.r[v0].d[0] ? 1ull : 0ull;
+        g.cycles(5);
+        from = word(static_cast<std::uint32_t>(from) + 448u);
+        if (c.r[v0].d[0] == 0ull) break;
+        co_await g.loop(0x0027AEE0u);
+    }
+    c.r[a1].d[0] = g.read16(source + configuracion_partida::escenario);
+    set32(c.r[v1], 1u);
+    c.r[a0].d[0] = g.read16(source + configuracion_partida::tiempo);
+    set32(c.r[v0], 0u - 1u);
+    g.write16(self + partida::escenario, static_cast<std::uint16_t>(c.r[a1].w[0]));
+    g.write16(self + partida::tiempo, static_cast<std::uint16_t>(c.r[a0].w[0]));
+    g.write32(self + 132u, third);
+    g.write32(self + 60u, 0u);
+    g.write32(self + partida::tipo_partida, 0u);
+    g.write8(self + 422u, 0u);
+    g.write8(self + 423u, 0u);
+    g.write8(self + 424u, 1u);
+    g.write8(self + partida::admite_pausa, 1u);
+    for (std::uint32_t field = 428u; field <= 430u; ++field) g.write8(self + field, 0u);
+    g.write16(self + partida::mando_pausa, 65535u);
+    for (std::uint32_t field : {431u, 432u, 434u, 436u, 64u, 65u}) g.write8(self + field, 0u);
+    g.write32(self + partida::tipo_fin, 0u);
+    g.write32(self + 112u, 0u);
+    g.write16(self + 116u, 0u);
+    g.write32(self + 120u, 0u);
+    g.write16(self + 124u, 0u);
+    g.write32(self + 96u, 0u);
+    g.write32(self + 92u, 0u);
+    for (std::uint32_t field = 86u; field >= 72u; field -= 2u) g.write16(self + field, 0u);
+    g.write16(self + 88u, 65535u);
+    g.write32(self + 104u, 0u);
+    g.write32(self + 100u, 0u);
+    g.write8(self + 108u, 0u);
+    g.write8(self + 109u, 0u);
+    g.cycles(45);
+    g.write8(self + 110u, 0u);
+    co_await g.invoke(0x002AC4B0u, 0x0027AFB4u);
+    g.cycles(8);
+    co_return c.r[v0].d[0];
+}
+
+// FUN_00282630 (self en a0, id en a1): crea el objeto de 144 bytes de +136, lo arranca con su metodo +12 y 001CCB90, y le
+// pone en +140 uno de dos valores segun la tabla de 0048A2C0.
+Task func_00282630(Guest &g) {
+    Cpu &c = *g.c;
+    const std::uint32_t self = c.r[a0].w[0];
+    const std::uint64_t id = c.r[a1].d[0];
+    set32(c.r[a0], 144u);
+    g.cycles(9);
+    co_await g.invoke(0x00100590u, 0x00282654u);
+    g.cycles(2);
+    const std::uint64_t object = c.r[v0].d[0];
+    if (object != 0ull) {
+        const std::uint32_t base = static_cast<std::uint32_t>(object);
+        g.cycles(2);
+        c.r[a0].d[0] = object;
+        co_await g.invoke(0x0021FB40u, 0x002826D4u);
+        g.write32(base + 68u, 0x004D0000u - 20384u);
+        g.write32(base + 128u, 0x004D0000u - 20364u);
+        g.write32(base + 92u, 0x004D0000u - 20356u);
+        g.write32(base + 108u, 0x004D0000u - 20344u);
+        g.write32(base + 140u, 0x3F800000u);
+        g.write32(base + 68u, 0x004D0000u - 20512u);
+        g.write32(base + 128u, 0x004D0000u - 20492u);
+        set32(c.r[v1], 0x004D0000u - 20484u);
+        set32(c.r[v0], 0x004D0000u - 20472u);
+        g.write32(base + 92u, c.r[v1].w[0]);
+        g.cycles(27);
+        g.write32(base + 108u, c.r[v0].w[0]);
+        co_await g.loop(0x0028265Cu);
+    }
+    g.write32(self + 136u, static_cast<std::uint32_t>(object));
+    set32(c.r[a0], g.read32(self + 136u));
+    const std::uint32_t target = method_l29(g, c.r[a0].w[0], 68u, 12u);
+    g.cycles(6);
+    set32(c.r[a1], 5u);
+    co_await g.invoke(target, 0x00282674u);
+    set32(c.r[a0], g.read32(self + 136u));
+    set32(c.r[a1], 8211u);
+    g.cycles(4);
+    set32(c.r[a2], 0u - 1u);
+    co_await g.invoke(0x001CCB90u, 0x00282684u);
+    c.r[v1].sd[0] = static_cast<std::int32_t>(0x00490000u);
+    c.r[a0].d[0] = id & 65535ull;
+    set32(c.r[v1], c.r[v1].w[0] - 23872u);
+    set32(c.r[v1], c.r[v1].w[0] + c.r[a0].w[0]);
+    c.r[v1].d[0] = g.read8(c.r[v1].w[0]);
+    g.cycles(7);
+    const bool set = c.r[v1].d[0] != 0ull;
+    c.r[v1].sd[0] = static_cast<std::int32_t>(0x00470000u);
+    set32(c.r[a0], g.read32(self + 136u));
+    c.f[0] = g.read32(c.r[v1].w[0] + (set ? 288u : 296u));
+    if (set) g.cycles(5);
+    g.write32(c.r[a0].w[0] + 140u, c.f[0]);
+    if (!set) g.cycles(4);
+    g.cycles(7);
+    co_return c.r[v0].d[0];
+}
+
+// FUN_001D6AA0 (self en a0): devuelve 1 si todos los objetos que tiene (+24, +12 o +16, y +20) responden que si.
+Task func_001D6AA0(Guest &g) {
+    Cpu &c = *g.c;
+    std::uint64_t index = 0ull;
+    const std::uint32_t self = c.r[a0].w[0];
+    std::uint64_t cursor = word(self);
+    bool ready = true;
+    g.cycles(8);
+    for (;;) {
+        set32(c.r[a0], g.read32(static_cast<std::uint32_t>(cursor) + 24u));
+        g.cycles(3);
+        if (c.r[a0].d[0] != 0ull) {
+            const std::uint32_t target = method_l29(g, c.r[a0].w[0], 276u, 28u);
+            g.cycles(4);
+            co_await g.invoke(target, 0x001D6ADCu);
+            g.cycles(2);
+            if (c.r[v0].d[0] == 0ull) {
+                ready = false;
+                break;
+            }
+        }
+        index = word(static_cast<std::uint32_t>(index) + 1u);
+        c.r[v0].d[0] = static_cast<std::int64_t>(index) < 2 ? 1ull : 0ull;
+        g.cycles(4);
+        cursor = word(static_cast<std::uint32_t>(cursor) + 4u);
+        if (c.r[v0].d[0] == 0ull) break;
+        co_await g.loop(0x001D6AC0u);
+    }
+    if (ready) {
+        set32(c.r[v0], g.read32(self + 12u));
+        g.cycles(3);
+        if (c.r[v0].d[0] != 0ull) {
+            std::uint64_t block = 0ull, offset = 0ull;
+            g.cycles(2);
+            for (;;) {
+                set32(c.r[v0], g.read32(self + 12u));
+                set32(c.r[a0], c.r[v0].w[0] + static_cast<std::uint32_t>(offset));
+                const std::uint32_t target = method_l29(g, c.r[a0].w[0], 16u, 28u);
+                g.cycles(6);
+                co_await g.invoke(target, 0x001D6B58u);
+                g.cycles(2);
+                if (c.r[v0].d[0] == 0ull) {
+                    ready = false;
+                    break;
+                }
+                block = word(static_cast<std::uint32_t>(block) + 1u);
+                c.r[v0].d[0] = static_cast<std::int64_t>(block) < 8 ? 1ull : 0ull;
+                g.cycles(4);
+                offset = word(static_cast<std::uint32_t>(offset) + 1136u);
+                if (c.r[v0].d[0] == 0ull) break;
+                co_await g.loop(0x001D6B40u);
+            }
+            if (ready) {
+                g.cycles(2);
+                set32(c.r[v0], g.read32(self + 16u));
+                co_await g.loop(0x001D6B0Cu);
+            }
+        } else {
+            set32(c.r[v0], g.read32(self + 16u));
+            g.cycles(1);
+        }
+        // Desde el bucle de bloques v0 trae el objeto de +16, igual que sin bloques.
+        if (ready) {
+            g.cycles(2);
+            if (c.r[v0].d[0] != 0ull) {
+                set32(c.r[a0], g.read32(c.r[v0].w[0] + 12u));
+                const std::uint32_t target = method_l29(g, c.r[a0].w[0], 16u, 24u);
+                g.cycles(5);
+                co_await g.invoke(target, 0x001D6B28u);
+                g.cycles(2);
+                ready = c.r[v0].d[0] != 0ull;
+            }
+        }
+    }
+    if (ready) {
+        set32(c.r[v0], g.read32(self + 20u));
+        g.cycles(3);
+        if (c.r[v0].d[0] != 0ull) {
+            set32(c.r[a0], g.read32(c.r[v0].w[0] + 12u));
+            const std::uint32_t target = method_l29(g, c.r[a0].w[0], 16u, 24u);
+            g.cycles(5);
+            co_await g.invoke(target, 0x001D6BA0u);
+            g.cycles(2);
+            ready = c.r[v0].d[0] != 0ull;
+        }
+    }
+    if (ready) {
+        set32(c.r[v0], 1u);
+        g.cycles(1);
+    } else {
+        g.cycles(2);
+        c.r[v0].d[0] = 0ull;
+    }
+    g.cycles(6);
+    co_return c.r[v0].d[0];
+}
+
+// FUN_001D6BD0 (self en a0): con 64 * (+80 / 300) positivo llena los ocho floats del bloque +160 del objeto de +20 (si no,
+// con ceros) y le llama el metodo +36.
+Task func_001D6BD0(Guest &g) {
+    Cpu &c = *g.c;
+    const std::uint32_t self = c.r[a0].w[0];
+    c.r[v0].sd[0] = static_cast<std::int32_t>(0x43960000u);
+    c.f[3] = c.r[v0].w[0];
+    c.f[2] = g.read32(self + 80u);
+    c.r[v0].sd[0] = static_cast<std::int32_t>(0x42800000u);
+    c.f[1] = c.r[v0].w[0];
+    c.f[0] = 0u;
+    c.f[2] = fp::ee::div(c.fcr31, c.f[2], c.f[3]);
+    c.f[1] = fp::ee::mul(c.fcr31, c.f[1], c.f[2]);
+    fpu_compare(c, fp::key(c.f[1]) <= fp::key(c.f[0]));
+    g.cycles(14);
+    const auto block = [&c, &g, self] {
+        set32(c.r[v0], g.read32(self + 20u));
+        set32(c.r[v0], g.read32(c.r[v0].w[0] + 160u));
+        return c.r[v0].w[0];
+    };
+    const bool positive = (c.fcr31 & kFpuCondition) == 0u;
+    if (positive) {
+        set32(c.r[v0], g.read32(self + 20u));
+        c.f[0] = c.f[1] ^ fp::kSign;
+        c.r[a1].sd[0] = static_cast<std::int32_t>(0xC0800000u);
+        c.r[v1].sd[0] = static_cast<std::int32_t>(0x40800000u);
+        set32(c.r[v0], g.read32(c.r[v0].w[0] + 160u));
+        g.write32(c.r[v0].w[0], c.f[0]);
+        std::uint32_t out = block();
+        g.write32(out + 4u, c.r[a1].w[0]);
+        out = block();
+        g.write32(out + 8u, c.f[1]);
+        out = block();
+        g.write32(out + 12u, c.r[a1].w[0]);
+        out = block();
+        g.write32(out + 16u, c.f[0]);
+        out = block();
+        g.write32(out + 20u, c.r[v1].w[0]);
+        out = block();
+        g.write32(out + 24u, c.f[1]);
+        out = block();
+        g.write32(out + 28u, c.r[v1].w[0]);
+        g.cycles(27);
+    } else {
+        for (std::uint32_t field = 0u; field < 28u; field += 4u) {
+            const std::uint32_t out = block();
+            g.write32(out + field, c.f[0]);
+        }
+        const std::uint32_t out = block();
+        g.cycles(25);
+        g.write32(out + 28u, c.f[0]);
+        co_await g.loop(0x001D6C74u);
+    }
+    set32(c.r[a0], g.read32(self + 20u));
+    const std::uint32_t target = method_l29(g, c.r[a0].w[0], 8u, 36u);
+    g.cycles(5);
+    co_await g.invoke(target, 0x001D6C88u);
+    g.cycles(4);
+    co_return c.r[v0].d[0];
+}
+
+// FUN_003528D0 (self en a0): descuenta de +72 el paso de 005116E4; en el estado 4 pone el estado 2, y con las 2 entradas
+// de +68 sin nada pendiente (o con el boton 8 de 0013B180) llama a 0027A850.
+Task func_003528D0(Guest &g) {
+    Cpu &c = *g.c;
+    const std::uint32_t self = c.r[a0].w[0];
+    g.cycles(7);
+    co_await g.invoke(0x00135C90u, 0x003528ECu);
+    c.r[a0].d[0] = c.r[v0].d[0];
+    g.cycles(3);
+    set32(c.r[a1], 0u - 1u);
+    co_await g.invoke(0x0013B180u, 0x003528F8u);
+    c.r[v1].d[0] = c.r[v0].d[0] & 65535ull;
+    c.r[v1].d[0] = c.r[v1].d[0] & 8ull;
+    g.cycles(4);
+    if (c.r[v1].d[0] != 0ull) {
+        set32(c.r[v1], 1u);
+        g.cycles(3);
+        g.write8(self + 76u, static_cast<std::uint8_t>(c.r[v1].w[0]));
+        co_await g.loop(0x00352908u);
+    }
+    c.r[v1].sd[0] = static_cast<std::int32_t>(0x00510000u);
+    c.f[0] = g.read32(c.r[v1].w[0] + 5860u);
+    c.f[1] = g.read32(self + 72u);
+    set32(c.r[v1], 4u);
+    c.f[0] = fp::ee::sub(c.fcr31, c.f[1], c.f[0]);
+    g.write32(self + 72u, c.f[0]);
+    set32(c.r[a1], g.read32(self + 68u));
+    set32(c.r[a0], g.read32(c.r[a1].w[0] + 48u));
+    g.cycles(10);
+    if (c.r[a0].d[0] == c.r[v1].d[0]) {
+        set32(c.r[v1], 2u);
+        g.write16(self, static_cast<std::uint16_t>(c.r[v1].w[0]));
+        g.cycles(4);
+        g.write16(self + 60u, 0u);
+        co_await g.loop(0x003529C4u);
+    } else {
+        c.r[v1].d[0] = g.read8(self + 76u);
+        g.cycles(3);
+        bool done = false;
+        if (c.r[v1].d[0] != 0ull) {
+            done = true;
+            g.cycles(1);
+        }
+        set32(c.r[v1], g.read32(c.r[a1].w[0] + 140u));
+        g.cycles(3);
+        if (c.r[v1].d[0] != 0ull) {
+            std::uint64_t index = 0ull;
+            g.cycles(1);
+            for (;;) {
+                set32(c.r[a0], g.read32(self + 68u));
+                c.r[v1].d[0] = index & 65535ull;
+                set32(c.r[v0], c.r[v1].w[0] << 5);
+                c.r[a1].d[0] = 0ull;
+                set32(c.r[v0], c.r[v0].w[0] + c.r[v1].w[0]);
+                set32(c.r[v1], c.r[v0].w[0] << 2);
+                set32(c.r[v0], g.read32(c.r[a0].w[0] + 140u));
+                set32(c.r[v0], c.r[v0].w[0] + c.r[v1].w[0]);
+                g.cycles(10);
+                set32(c.r[a0], c.r[v0].w[0] + 276u);
+                co_await g.invoke(0x0028A510u, 0x00352978u);
+                const std::uint32_t target = method_l29(g, c.r[v0].w[0], 12u, 96u);
+                g.cycles(4);
+                c.r[a0].d[0] = c.r[v0].d[0];
+                co_await g.invoke(target, 0x00352988u);
+                c.r[v1].d[0] = c.r[v0].d[0] & 255ull;
+                g.cycles(3);
+                if (c.r[v1].d[0] == 0ull) {
+                    done = true;
+                    g.cycles(1);
+                }
+                const bool more = advance_l29(c, index, 2);
+                g.cycles(5);
+                if (!more) break;
+                co_await g.loop(0x00352950u);
+            }
+            g.cycles(1);
+        }
+        g.cycles(2);
+        if (!done) {
+            g.cycles(6);
+            co_return c.r[v0].d[0];
+        }
+        set32(c.r[a0], g.read32(self + 68u));
+        g.cycles(3);
+        c.r[a1].d[0] = 0ull;
+        co_await g.invoke(0x0027A850u, 0x003529C4u);
+    }
+    g.cycles(7);
+    co_return c.r[v0].d[0];
+}
+
+// FUN_0027FE40 (self en a0): para cada par de objetos distintos de las 16 ranuras de los duenios de los dos equipos llama
+// a 002AFD80(primero, segundo).
+Task func_0027FE40(Guest &g) {
+    Cpu &c = *g.c;
+    const std::uint64_t self = c.r[a0].d[0];
+    std::uint64_t team = 0ull, slot = 0ull, other_team = 0ull, other_slot = 0ull;
+    g.cycles(12);
+    for (;;) {
+        team_entry_l29(c, team, self);
+        slot = 0ull;
+        const std::uint64_t owner = word(c.r[v0].w[0] + 276u);
+        g.cycles(8);
+        for (;;) {
+            c.r[a0].d[0] = owner;
+            g.cycles(3);
+            c.r[a1].d[0] = slot;
+            co_await g.invoke(0x0028A550u, 0x0027FE9Cu);
+            const std::uint64_t object = c.r[v0].d[0];
+            g.cycles(3);
+            if (object != 0ull) {
+                other_team = 0ull;
+                g.cycles(2);
+                for (;;) {
+                    team_entry_l29(c, other_team, self);
+                    other_slot = 0ull;
+                    const std::uint64_t other_owner = word(c.r[v0].w[0] + 276u);
+                    g.cycles(8);
+                    for (;;) {
+                        c.r[a0].d[0] = other_owner;
+                        g.cycles(3);
+                        c.r[a1].d[0] = other_slot;
+                        co_await g.invoke(0x0028A550u, 0x0027FEDCu);
+                        c.r[a1].d[0] = c.r[v0].d[0];
+                        g.cycles(3);
+                        if (c.r[a1].d[0] != 0ull) {
+                            g.cycles(2);
+                            if (object != c.r[a1].d[0]) {
+                                g.cycles(2);
+                                c.r[a0].d[0] = object;
+                                co_await g.invoke(0x002AFD80u, 0x0027FEF8u);
+                            }
+                        }
+                        const bool more = advance_l29(c, other_slot, 16);
+                        g.cycles(5);
+                        if (!more) break;
+                        co_await g.loop(0x0027FED0u);
+                    }
+                    const bool more = advance_l29(c, other_team, 2);
+                    g.cycles(5);
+                    if (!more) break;
+                    co_await g.loop(0x0027FEB0u);
+                }
+            }
+            const bool more = advance_l29(c, slot, 16);
+            g.cycles(5);
+            if (!more) break;
+            co_await g.loop(0x0027FE90u);
+        }
+        const bool more = advance_l29(c, team, 2);
+        g.cycles(5);
+        if (!more) break;
+        co_await g.loop(0x0027FE70u);
+    }
+    g.cycles(11);
+    co_return c.r[v0].d[0];
+}
+
+// FUN_0027E220 (self en a0): repone el objeto del miembro de +132, limpia sus campos, suelta el recurso de +2200 y llama el
+// metodo +116 del objeto de +136.
+Task func_0027E220(Guest &g) {
+    Cpu &c = *g.c;
+    const std::uint32_t self = c.r[a0].w[0];
+    const std::uint64_t member = word(g.read32(self + 132u));
+    const std::uint32_t member_address = static_cast<std::uint32_t>(member);
+    c.f[12] = g.read32(c.r[gp].w[0] - 30800u);
+    set32(c.r[v0], g.read32(member_address + 8u));
+    g.cycles(10);
+    set32(c.r[a0], c.r[v0].w[0] + 192u);
+    co_await g.invoke(0x0015F010u, 0x0027E248u);
+    set32(c.r[a0], g.read32(member_address + 8u));
+    std::uint32_t target = method_l29(g, c.r[a0].w[0], 8u, 36u);
+    g.cycles(5);
+    co_await g.invoke(target, 0x0027E25Cu);
+    set32(c.r[v0], g.read32(self + 132u));
+    set32(c.r[v0], g.read32(c.r[v0].w[0]));
+    set32(c.r[a0], g.read32(c.r[v0].w[0] + 256u));
+    target = method_l29(g, c.r[a0].w[0], 16u, 28u);
+    g.cycles(7);
+    set32(c.r[a1], 1u);
+    co_await g.invoke(target, 0x0027E278u);
+    set32(c.r[a0], g.read32(self + 132u));
+    g.cycles(3);
+    set32(c.r[a1], c.r[gp].w[0] - 30876u);
+    co_await g.invoke(0x0015A280u, 0x0027E284u);
+    g.cycles(2);
+    set32(c.r[a0], g.read32(self + combate::hud));
+    co_await g.invoke(0x00292140u, 0x0027E28Cu);
+    set32(c.r[a0], g.read32(self + combate::hud));
+    c.r[v1].sd[0] = static_cast<std::int32_t>(0x00470000u);
+    c.f[0] = g.read32(c.r[v1].w[0] + 336u);
+    set32(c.r[a1], g.read32(c.r[a0].w[0] + 84u));
+    set32(c.r[v1], 0u - 1u);
+    c.r[a0].d[0] = g.read16(c.r[a1].w[0] + 66u);
+    c.r[a0].d[0] = c.r[a0].d[0] & 65533ull;
+    g.write16(c.r[a1].w[0] + 66u, static_cast<std::uint16_t>(c.r[a0].w[0]));
+    g.write32(self + 2208u, 0u);
+    g.write32(self + 2212u, 0u);
+    g.write32(self + 104u, 0u);
+    g.write32(self + 100u, 0u);
+    g.write8(self + 96u, 0u);
+    g.write32(self + 84u, c.f[0]);
+    set32(c.r[a0], g.read32(self + 2200u));
+    g.cycles(17);
+    if (c.r[a0].d[0] != c.r[v1].d[0]) {
+        c.r[v0].sd[0] = static_cast<std::int32_t>(0x00460000u);
+        c.f[0] = g.read32(c.r[v0].w[0] + 21720u);
+        g.write32(c.r[sp].w[0] + 60u, c.f[0]);
+        g.cycles(5);
+        const std::uint64_t handle = word(g.read32(self + 2200u));
+        co_await g.invoke(0x001363C0u, 0x0027E2F8u);
+        g.cycles(2);
+        co_await g.invoke(0x001363C0u, 0x0027E300u);
+        g.cycles(2);
+        const bool live = static_cast<std::int64_t>(handle) >= 0;
+        set32(c.r[v1], g.read32(c.r[v0].w[0] + 20u));
+        if (live) {
+            set32(c.r[v0], g.read32(c.r[v1].w[0] + 4u));
+            set32(c.r[a1], c.r[sp].w[0] + 60u);
+            set32(c.r[v1], static_cast<std::uint32_t>(handle) << 2);
+            set32(c.r[v1], c.r[v1].w[0] + static_cast<std::uint32_t>(handle));
+            set32(c.r[v1], c.r[v1].w[0] << 3);
+            g.cycles(7);
+            set32(c.r[a0], c.r[v0].w[0] + c.r[v1].w[0]);
+            co_await g.invoke(0x001CF3B0u, 0x0027E330u);
+            g.cycles(2);
+            set32(c.r[v1], 0u - 1u);
+            co_await g.loop(0x0027E30Cu);
+        } else {
+            set32(c.r[v1], 0u - 1u);
+            g.cycles(1);
+        }
+        g.cycles(2);
+        g.write32(self + 2200u, c.r[v1].w[0]);
+        co_await g.loop(0x0027E2D0u);
+    }
+    set32(c.r[a0], g.read32(self + 136u));
+    g.cycles(3);
+    if (c.r[a0].d[0] != 0ull) {
+        target = method_l29(g, c.r[a0].w[0], 68u, 116u);
+        g.cycles(4);
+        set32(c.r[a1], 1u);
+        co_await g.invoke(target, 0x0027E348u);
+        g.cycles(2);
+        co_await g.loop(0x0027E2DCu);
+    }
+    g.cycles(6);
+    co_return c.r[v0].d[0];
+}
+
+// FUN_00281900 (self en a0): suelta el recurso de +2200, llama el metodo +116 del objeto de +136 y, con +2196, pide con
+// 001CEAA0 un recurso nuevo y lo configura.
+Task func_00281900(Guest &g) {
+    Cpu &c = *g.c;
+    set32(c.r[v1], 0u - 1u);
+    const std::uint32_t self = c.r[a0].w[0];
+    set32(c.r[a0], g.read32(self + 2200u));
+    g.cycles(9);
+    if (c.r[a0].d[0] != c.r[v1].d[0]) {
+        g.write32(c.r[sp].w[0] + 60u, 0u);
+        g.cycles(3);
+        const std::uint64_t handle = word(g.read32(self + 2200u));
+        co_await g.invoke(0x001363C0u, 0x00281950u);
+        g.cycles(2);
+        co_await g.invoke(0x001363C0u, 0x00281958u);
+        g.cycles(2);
+        const bool live = static_cast<std::int64_t>(handle) >= 0;
+        set32(c.r[v1], g.read32(c.r[v0].w[0] + 20u));
+        if (live) {
+            set32(c.r[v0], g.read32(c.r[v1].w[0] + 4u));
+            set32(c.r[a1], c.r[sp].w[0] + 60u);
+            set32(c.r[v1], static_cast<std::uint32_t>(handle) << 2);
+            set32(c.r[v1], c.r[v1].w[0] + static_cast<std::uint32_t>(handle));
+            set32(c.r[v1], c.r[v1].w[0] << 3);
+            g.cycles(7);
+            set32(c.r[a0], c.r[v0].w[0] + c.r[v1].w[0]);
+            co_await g.invoke(0x001CF3B0u, 0x00281988u);
+            g.cycles(2);
+            set32(c.r[v1], 0u - 1u);
+            co_await g.loop(0x00281964u);
+        } else {
+            set32(c.r[v1], 0u - 1u);
+            g.cycles(1);
+        }
+        g.cycles(2);
+        g.write32(self + 2200u, c.r[v1].w[0]);
+        co_await g.loop(0x00281924u);
+    }
+    set32(c.r[a0], g.read32(self + 136u));
+    g.cycles(3);
+    if (c.r[a0].d[0] != 0ull) {
+        const std::uint32_t target = method_l29(g, c.r[a0].w[0], 68u, 116u);
+        g.cycles(4);
+        set32(c.r[a1], 1u);
+        co_await g.invoke(target, 0x002819A0u);
+        g.cycles(2);
+        set32(c.r[v1], g.read32(self + 2196u));
+        co_await g.loop(0x00281934u);
+    } else {
+        set32(c.r[v1], g.read32(self + 2196u));
+        g.cycles(1);
+    }
+    g.cycles(2);
+    if (c.r[v1].d[0] != 0ull) {
+        g.cycles(2);
+        co_await g.invoke(0x001363C0u, 0x002819B0u);
+        g.cycles(2);
+        co_await g.invoke(0x001363C0u, 0x002819B8u);
+        set32(c.r[a1], g.read32(self + 2196u));
+        g.cycles(3);
+        set32(c.r[a0], g.read32(c.r[v0].w[0] + 20u));
+        co_await g.invoke(0x001CEAA0u, 0x002819C4u);
+        g.write32(self + 2200u, c.r[v0].w[0]);
+        set32(c.r[v1], 0u - 1u);
+        const std::uint64_t handle = word(g.read32(self + 2200u));
+        g.cycles(5);
+        bool live = handle != c.r[v1].d[0];
+        std::uint64_t manager = 0ull;
+        if (live) {
+            g.cycles(2);
+            co_await g.invoke(0x001363C0u, 0x002819E0u);
+            g.cycles(2);
+            co_await g.invoke(0x001363C0u, 0x002819E8u);
+            g.cycles(2);
+            live = static_cast<std::int64_t>(handle) >= 0;
+            manager = word(g.read32(c.r[v0].w[0] + 20u));
+        }
+        if (!live) {
+            g.cycles(5);
+            co_return c.r[v0].d[0];
+        }
+        const std::uint32_t base = static_cast<std::uint32_t>(manager);
+        c.r[v0].sd[0] = static_cast<std::int32_t>(0x3F800000u);
+        c.r[a0].d[0] = manager;
+        c.f[12] = c.r[v0].w[0];
+        g.cycles(5);
+        c.r[a1].d[0] = handle;
+        co_await g.invoke(0x001CE930u, 0x00281A04u);
+        set32(c.r[v1], g.read32(base + 4u));
+        set32(c.r[v0], static_cast<std::uint32_t>(handle) << 2);
+        set32(c.r[a0], c.r[v0].w[0] + static_cast<std::uint32_t>(handle));
+        set32(c.r[a1], 1u);
+        c.r[v0].sd[0] = static_cast<std::int32_t>(0x40000000u);
+        set32(c.r[a0], c.r[a0].w[0] << 3);
+        c.f[12] = c.r[v0].w[0];
+        g.cycles(9);
+        set32(c.r[a0], c.r[v1].w[0] + c.r[a0].w[0]);
+        co_await g.invoke(0x001CF5B0u, 0x00281A28u);
+        g.cycles(2);
+        co_await g.loop(0x0028193Cu);
+    }
+    g.cycles(6);
+    co_return c.r[v0].d[0];
+}
+
+// FUN_001D4150 (self en a0, a1): gp-29108 y llama los metodos de salida de los objetos de +224,
+// +216, +228, +232, +240 y de cada bloque de 384 bytes de +212; termina en 001AFD70.
+Task func_001D4150(Guest &g) {
+    Cpu &c = *g.c;
+    const std::uint32_t self = c.r[a0].w[0];
+    const std::uint64_t self_full = c.r[a0].d[0];
+    set32(c.r[v0], g.read32(self + 64u));
+    g.write32(c.r[gp].w[0] - 29108u, c.r[v0].w[0]);
+    const std::uint32_t holder = g.read32(self + 224u);
+    g.cycles(12);
+    const std::uint64_t argument1 = c.r[a1].d[0];
+    if (holder != 0u) {
+        set32(c.r[a0], g.read32(holder + 12u));
+        g.cycles(3);
+        if (c.r[a0].d[0] != 0ull) {
+            g.cycles(2);
+            co_await g.invoke(0x0025DA80u, 0x001D4194u);
+        }
+        set32(c.r[a0], g.read32(holder + 8u));
+        g.cycles(3);
+        if (c.r[a0].d[0] != 0ull) {
+            const std::uint32_t target = method_l29(g, c.r[a0].w[0], 16u, 24u);
+            g.cycles(4);
+            c.r[a1].d[0] = argument1;
+            co_await g.invoke(target, 0x001D41B0u);
+        }
+    }
+    set32(c.r[a0], g.read32(self + 216u));
+    g.cycles(3);
+    if (c.r[a0].d[0] != 0ull) {
+        const std::uint32_t target = method_l29(g, c.r[a0].w[0], 768u, 376u);
+        g.cycles(4);
+        co_await g.invoke(target, 0x001D41CCu);
+    }
+    set32(c.r[a0], g.read32(self + 228u));
+    g.cycles(3);
+    if (c.r[a0].d[0] != 0ull) {
+        const std::uint32_t target = method_l29(g, c.r[a0].w[0], 80u, 20u);
+        g.cycles(4);
+        c.r[a1].d[0] = 0ull;
+        co_await g.invoke(target, 0x001D41E8u);
+    }
+    set32(c.r[a0], g.read32(self + 232u));
+    g.cycles(3);
+    if (c.r[a0].d[0] != 0ull) {
+        const std::uint32_t target = method_l29(g, c.r[a0].w[0], 12u, 24u);
+        g.cycles(4);
+        co_await g.invoke(target, 0x001D4204u);
+    }
+    set32(c.r[a0], g.read32(self + 240u));
+    g.cycles(3);
+    if (c.r[a0].d[0] != 0ull) {
+        const std::uint32_t target = method_l29(g, c.r[a0].w[0], 116u, 16u);
+        g.cycles(4);
+        co_await g.invoke(target, 0x001D4220u);
+    }
+    set32(c.r[v0], g.read32(self + 212u));
+    g.cycles(3);
+    if (c.r[v0].d[0] != 0ull) {
+        set32(c.r[v0], g.read32(self + 352u));
+        c.r[at].d[0] = 0ll < c.r[v0].sd[0] ? 1ull : 0ull;
+        g.cycles(4);
+        std::uint64_t index = 0ull;
+        if (c.r[at].d[0] != 0ull) {
+            std::uint64_t offset = 0ull;
+            g.cycles(1);
+            for (;;) {
+                set32(c.r[v0], g.read32(self + 212u));
+                set32(c.r[a0], c.r[v0].w[0] + static_cast<std::uint32_t>(offset));
+                const std::uint32_t target = method_l29(g, c.r[a0].w[0], 8u, 44u);
+                g.cycles(6);
+                co_await g.invoke(target, 0x001D4258u);
+                set32(c.r[v0], g.read32(self + 352u));
+                index = word(static_cast<std::uint32_t>(index) + 1u);
+                c.r[v0].d[0] = static_cast<std::int64_t>(index) < c.r[v0].sd[0] ? 1ull : 0ull;
+                g.cycles(5);
+                offset = word(static_cast<std::uint32_t>(offset) + 384u);
+                if (c.r[v0].d[0] == 0ull) break;
+                co_await g.loop(0x001D4240u);
+            }
+            g.cycles(1);
+        }
+    }
+    c.r[a0].d[0] = self_full;
+    g.cycles(3);
+    c.r[a1].d[0] = argument1;
+    co_await g.invoke(0x001AFD70u, 0x001D427Cu);
+    g.cycles(7);
+    co_return c.r[v0].d[0];
+}
+
+// FUN_001D5610 (self en a0): deja en +204 un bloque de 72 bytes, crea sus 2 objetos de 36 bytes y pone en cero los campos
+// de self; termina con -1 en +284..+300 y en +330/+332.
+Task func_001D5610(Guest &g) {
+    Cpu &c = *g.c;
+    const std::uint64_t self = c.r[a0].d[0];
+    const std::uint32_t base = static_cast<std::uint32_t>(self);
+    g.cycles(11);
+    co_await g.invoke(0x001B5680u, 0x001D563Cu);
+    g.cycles(2);
+    set32(c.r[a0], 72u);
+    co_await g.invoke(0x00100480u, 0x001D5644u);
+    g.cycles(2);
+    std::uint64_t block = c.r[v0].d[0];
+    if (block != 0ull) {
+        c.r[a1].sd[0] = static_cast<std::int32_t>(0x001D0000u);
+        c.r[a2].sd[0] = static_cast<std::int32_t>(0x001D0000u);
+        c.r[a0].d[0] = block;
+        set32(c.r[a1], c.r[a1].w[0] + 22448u);
+        set32(c.r[a2], c.r[a2].w[0] + 14464u);
+        set32(c.r[a3], 28u);
+        g.cycles(8);
+        set32(c.r[t0], 2u);
+        co_await g.invoke(0x001022A0u, 0x001D566Cu);
+        block = c.r[v0].d[0];
+        g.cycles(1);
+    }
+    g.write32(base + 204u, static_cast<std::uint32_t>(block));
+    std::uint64_t index = 0ull;
+    std::uint64_t offset = 0ull;
+    std::uint64_t wide = self;
+    std::uint64_t narrow = self;
+    g.cycles(5);
+    for (;;) {
+        set32(c.r[v0], g.read32(base + 204u));
+        set32(c.r[a0], 160u);
+        g.cycles(4);
+        const std::uint64_t entry = word(c.r[v0].w[0] + static_cast<std::uint32_t>(offset));
+        co_await g.invoke(0x00100480u, 0x001D5694u);
+        g.cycles(2);
+        std::uint64_t object = c.r[v0].d[0];
+        if (object != 0ull) {
+            c.r[a1].sd[0] = static_cast<std::int32_t>(0x001D0000u);
+            c.r[a2].sd[0] = static_cast<std::int32_t>(0x00140000u);
+            c.r[a0].d[0] = object;
+            set32(c.r[a1], c.r[a1].w[0] + 22368u);
+            set32(c.r[a2], c.r[a2].w[0] - 24448u);
+            set32(c.r[a3], 36u);
+            g.cycles(8);
+            set32(c.r[t0], 4u);
+            co_await g.invoke(0x001022A0u, 0x001D5728u);
+            g.cycles(2);
+            object = c.r[v0].d[0];
+            co_await g.loop(0x001D56A0u);
+        } else {
+            g.cycles(1);
+        }
+        const std::uint32_t slot = static_cast<std::uint32_t>(entry);
+        g.write32(slot, static_cast<std::uint32_t>(object));
+        g.write32(slot + 4u, 0u);
+        index = word(static_cast<std::uint32_t>(index) + 1u);
+        g.write32(slot + 8u, 0u);
+        c.r[a0].sd[0] = static_cast<std::int32_t>(0x3F800000u);
+        g.write32(slot + 12u, 0u);
+        c.r[v1].d[0] = static_cast<std::int64_t>(index) < 2ll ? 1ull : 0ull;
+        g.write32(slot + 16u, 0u);
+        offset = word(static_cast<std::uint32_t>(offset) + 28u);
+        g.write32(slot + 20u, 0u);
+        g.write32(static_cast<std::uint32_t>(wide) + 244u, 0u);
+        g.write32(static_cast<std::uint32_t>(wide) + 252u, c.r[a0].w[0]);
+        g.write16(static_cast<std::uint32_t>(narrow) + 264u, 0u);
+        wide = word(static_cast<std::uint32_t>(wide) + 4u);
+        g.write16(static_cast<std::uint32_t>(narrow) + 262u, 0u);
+        g.write16(static_cast<std::uint32_t>(narrow) + 260u, 0u);
+        g.cycles(18);
+        narrow = word(static_cast<std::uint32_t>(narrow) + 6u);
+        if (c.r[v1].d[0] == 0ull) {
+            break;
+        }
+        co_await g.loop(0x001D5684u);
+    }
+    set32(c.r[a0], 0u - 1u);
+    c.r[v1].d[0] = 65535ull;
+    g.write32(base + 288u, c.r[a0].w[0]);
+    g.write32(base + 284u, c.r[a0].w[0]);
+    g.write32(base + 300u, c.r[a0].w[0]);
+    g.write16(base + 332u, static_cast<std::uint16_t>(c.r[v1].w[0]));
+    g.cycles(8);
+    g.write16(base + 330u, static_cast<std::uint16_t>(c.r[v1].w[0]));
+    g.cycles(10);
+    co_return c.r[v0].d[0];
+}
+
+// FUN_003310F0 (self en a0, a1, a2): guarda en +12 a2 (o 00527570 si es cero) y, segun el tipo (+12, +4) del objeto de
+// +0, arma la entrada con 003219E0 y 00321C40 antes de llamar a 00150640; con a1 en cero llama primero a 001363C0.
+Task func_003310F0(Guest &g) {
+    Cpu &c = *g.c;
+    const std::uint64_t self = c.r[a0].d[0];
+    const std::uint32_t base = static_cast<std::uint32_t>(self);
+    g.cycles(8);
+    const bool fallback = c.r[a2].d[0] == 0ull;
+    std::uint64_t arg = c.r[a1].d[0];
+    if (!fallback) {
+        g.cycles(2);
+        g.write32(base + 12u, c.r[a2].w[0]);
+    } else {
+        c.r[a2].sd[0] = static_cast<std::int32_t>(0x00520000u);
+        set32(c.r[a2], c.r[a2].w[0] + 30064u);
+        g.write32(base + 12u, c.r[a2].w[0]);
+        g.cycles(3);
+    }
+    g.cycles(2);
+    c.r[a1].d[0] = self;
+    if (self != 0ull) {
+        set32(c.r[a1], g.read32(base + 8u));
+        g.cycles(1);
+    }
+    g.cycles(2);
+    set32(c.r[a0], g.read32(base + 12u));
+    co_await g.invoke(0x002B7520u, 0x00331138u);
+    g.cycles(2);
+    if (arg == 0ull) {
+        g.cycles(2);
+        co_await g.invoke(0x001363C0u, 0x0033121Cu);
+        g.cycles(2);
+        arg = word(g.read32(c.r[v0].w[0] + 12u));
+        co_await g.loop(0x00331140u);
+    }
+    set32(c.r[v1], g.read32(base));
+    set32(c.r[v0], 2u);
+    set32(c.r[v1], g.read32(c.r[v1].w[0] + 12u));
+    set32(c.r[v1], g.read32(c.r[v1].w[0] + 4u));
+    g.cycles(6);
+    std::uint32_t mode = 0u;
+    bool build = true;
+    if (c.r[v1].d[0] != c.r[v0].d[0]) {
+        set32(c.r[v0], 1u);
+        g.cycles(3);
+        if (c.r[v1].d[0] == c.r[v0].d[0]) {
+            mode = 2u;
+        } else {
+            g.cycles(2);
+            if (c.r[v1].d[0] == 0ull) {
+                mode = 1u;
+            } else {
+                g.cycles(2);
+                set32(c.r[a0], g.read32(base + 4u));
+                build = false;
+            }
+        }
+    }
+    if (build) {
+        g.cycles(2);
+        std::uint64_t source = self;
+        if (self != 0ull) {
+            source = word(g.read32(base + 8u));
+            g.cycles(1);
+        }
+        set32(c.r[a0], g.read32(static_cast<std::uint32_t>(arg) + 208u));
+        g.cycles(3);
+        c.r[a1].d[0] = 0ull;
+        if (mode != 0u) {
+            set32(c.r[a1], mode);
+        }
+        co_await g.invoke(0x003219E0u, mode == 1u ? 0x0033118Cu : mode == 2u ? 0x003311BCu : 0x003311ECu);
+        set32(c.r[a0], g.read32(c.r[v0].w[0]));
+        set32(c.r[a2], g.read32(c.r[a0].w[0] + 16u));
+        g.cycles(4);
+        c.r[a1].d[0] = source;
+        co_await g.invoke(0x00321C40u, mode == 1u ? 0x0033119Cu : mode == 2u ? 0x003311CCu : 0x003311FCu);
+        if (mode != 0u) {
+            g.cycles(2);
+        }
+        set32(c.r[a0], g.read32(base + 4u));
+        g.cycles(1);
+    }
+    set32(c.r[a2], g.read32(base + 12u));
+    g.cycles(3);
+    c.r[a1].d[0] = arg;
+    co_await g.invoke(0x00150640u, 0x0033120Cu);
+    g.cycles(2);
+    g.cycles(5);
+    co_return c.r[v0].d[0];
+}
+
+// FUN_001D7800 (self en a0, a1): con los 16 bits bajos de a1 en cero solo escribe las tablas y los desplazamientos de las
+// partes de self; si no, antes guarda las direcciones de las partes y llama a sus 4 constructores.
+Task func_001D7800(Guest &g) {
+    Cpu &c = *g.c;
+    const std::uint64_t arg = c.r[a1].d[0];
+    c.r[v0].d[0] = arg << 48;
+    c.r[v0].d[0] = static_cast<std::uint64_t>(c.r[v0].sd[0] >> 48);
+    g.cycles(9);
+    const bool build = c.r[v0].d[0] != 0ull;
+    const std::uint32_t self = c.r[a0].w[0];
+    const std::uint64_t self_wide = c.r[a0].d[0];
+    if (build) {
+        set32(c.r[a0], self + 20u);
+        set32(c.r[a1], self + 48u);
+        g.write32(self + 60u, c.r[a0].w[0]);
+        set32(c.r[v1], self + 416u);
+        g.write32(self + 672u, c.r[a0].w[0]);
+        set32(c.r[v0], self + 704u);
+        g.write32(self, c.r[a1].w[0]);
+        g.write32(self + 4u, c.r[v1].w[0]);
+        g.cycles(10);
+        g.write32(self + 8u, c.r[v0].w[0]);
+        co_await g.invoke(0x0013EF40u, 0x001D790Cu);
+        set32(c.r[a0], self + 48u);
+        g.cycles(3);
+        c.r[a1].d[0] = 0ull;
+        co_await g.invoke(0x0014C240u, 0x001D7918u);
+        set32(c.r[a0], self + 416u);
+        g.cycles(3);
+        c.r[a1].d[0] = 0ull;
+        co_await g.invoke(0x00151450u, 0x001D7924u);
+        set32(c.r[a0], self + 704u);
+        g.cycles(3);
+        set32(c.r[a1], 1u);
+        co_await g.invoke(0x00319160u, 0x001D7930u);
+        g.cycles(2);
+        co_await g.loop(0x001D7824u);
+    }
+    c.r[v0].sd[0] = static_cast<std::int32_t>(0x004D0000u);
+    const std::uint32_t table_a = 0x004D0000u - 11680u;
+    set32(c.r[v0], c.r[v0].w[0] - 11760u);
+    const std::uint32_t table_b = 0x004D0000u - 11716u;
+    g.write32(self + 16u, c.r[v0].w[0]);
+    set32(c.r[t3], 0x004D0000u - 11632u);
+    set32(c.r[a3], g.read32(self));
+    set32(c.r[t2], 0x004D0000u - 11612u);
+    set32(c.r[t1], 0x004D0000u - 11564u);
+    set32(c.r[t0], 0x004D0000u - 11492u);
+    set32(c.r[a2], self + 20u);
+    set32(c.r[a1], self + 48u);
+    g.write32(c.r[a3].w[0] + 8u, table_a);
+    set32(c.r[a0], self + 416u);
+    set32(c.r[a3], g.read32(self));
+    set32(c.r[v1], self + 704u);
+    c.r[v0].d[0] = self_wide;
+    set32(c.r[a3], g.read32(c.r[a3].w[0] + 12u));
+    g.write32(c.r[a3].w[0] + 16u, table_b);
+    set32(c.r[a3], g.read32(self));
+    g.write32(c.r[a3].w[0] + 216u, c.r[t3].w[0]);
+    set32(c.r[a3], g.read32(self));
+    g.write32(c.r[a3].w[0] + 220u, c.r[t2].w[0]);
+    set32(c.r[a3], g.read32(self + 4u));
+    g.write32(c.r[a3].w[0] + 276u, c.r[t1].w[0]);
+    set32(c.r[a3], g.read32(self + 8u));
+    g.write32(c.r[a3].w[0] + 144u, c.r[t0].w[0]);
+    set32(c.r[a3], g.read32(self));
+    set32(c.r[a3], g.read32(c.r[a3].w[0] + 12u));
+    set32(c.r[a2], c.r[a2].w[0] - c.r[a3].w[0]);
+    g.write32(c.r[a3].w[0] + 20u, c.r[a2].w[0]);
+    set32(c.r[a2], g.read32(self));
+    set32(c.r[a1], c.r[a1].w[0] - c.r[a2].w[0]);
+    g.write32(c.r[a2].w[0] + 356u, c.r[a1].w[0]);
+    set32(c.r[a1], g.read32(self + 4u));
+    set32(c.r[a0], c.r[a0].w[0] - c.r[a1].w[0]);
+    g.write32(c.r[a1].w[0] + 280u, c.r[a0].w[0]);
+    set32(c.r[a0], g.read32(self + 8u));
+    set32(c.r[v1], c.r[v1].w[0] - c.r[a0].w[0]);
+    g.write32(c.r[a0].w[0] + 416u, c.r[v1].w[0]);
+    g.cycles(48);
+    g.write32(self + 12u, 0u);
+    g.cycles(5);
+    co_return c.r[v0].d[0];
+}
+
+// FUN_001D5D50 (self en a0, a1, a2): crea 2 objetos de 7040 bytes en +24, inicia el primero con a1 y el segundo con a2
+// (mas los datos del primero) y les llama los metodos +164 (con +32 y +36) y +172.
+Task func_001D5D50(Guest &g) {
+    Cpu &c = *g.c;
+    const std::uint64_t second = c.r[a2].d[0];
+    const std::uint32_t self = c.r[a0].w[0];
+    const std::uint64_t first = c.r[a1].d[0];
+    std::uint64_t index = 0ull;
+    std::uint64_t cursor = c.r[a0].d[0];
+    g.cycles(13);
+    for (;;) {
+        g.cycles(2);
+        set32(c.r[a0], 7040u);
+        co_await g.invoke(0x00100590u, 0x001D5D8Cu);
+        g.cycles(2);
+        std::uint64_t object = c.r[v0].d[0];
+        if (object != 0ull) {
+            c.r[a0].d[0] = object;
+            g.cycles(3);
+            set32(c.r[a1], 1u);
+            co_await g.invoke(0x001FAC30u, 0x001D5E74u);
+            g.cycles(2);
+            co_await g.loop(0x001D5D98u);
+        } else {
+            g.cycles(1);
+        }
+        g.cycles(2);
+        const bool is_first = index == 0ull;
+        g.write32(static_cast<std::uint32_t>(cursor) + 24u, static_cast<std::uint32_t>(object));
+        if (!is_first) {
+            set32(c.r[a0], g.read32(static_cast<std::uint32_t>(cursor) + 24u));
+            g.cycles(3);
+            c.r[a1].d[0] = second;
+            co_await g.invoke(0x001F96A0u, 0x001D5DACu);
+            set32(c.r[v0], g.read32(static_cast<std::uint32_t>(cursor) + 24u));
+            object = word(g.read32(c.r[v0].w[0] + 880u));
+            g.cycles(4);
+            set32(c.r[a0], c.r[sp].w[0] + 112u);
+            co_await g.invoke(0x001599B0u, 0x001D5DBCu);
+            c.f[12] = g.read32(c.r[gp].w[0] - 31884u);
+            g.cycles(3);
+            c.r[a0].d[0] = c.r[v0].d[0];
+            co_await g.invoke(0x00322BF0u, 0x001D5DC8u);
+            c.r[a1].d[0] = c.r[v0].d[0];
+            set32(c.r[a0], c.r[sp].w[0] + 176u);
+            g.cycles(4);
+            c.r[a2].d[0] = object;
+            co_await g.invoke(0x00322740u, 0x001D5DD8u);
+            set32(c.r[a0], c.r[sp].w[0] + 240u);
+            g.cycles(3);
+            set32(c.r[a1], c.r[sp].w[0] + 176u);
+            co_await g.invoke(0x00159950u, 0x001D5DE4u);
+            c.r[a0].d[0] = object;
+            g.cycles(3);
+            c.r[a1].d[0] = c.r[v0].d[0];
+            co_await g.invoke(0x00159920u, 0x001D5DF0u);
+            g.cycles(2);
+        } else {
+            set32(c.r[a0], g.read32(static_cast<std::uint32_t>(cursor) + 24u));
+            g.cycles(3);
+            c.r[a1].d[0] = first;
+            co_await g.invoke(0x001F96A0u, 0x001D5E04u);
+            g.cycles(1);
+        }
+        set32(c.r[a0], g.read32(static_cast<std::uint32_t>(cursor) + 24u));
+        std::uint32_t target = method_l29(g, c.r[a0].w[0], 276u, 164u);
+        g.cycles(5);
+        set32(c.r[a1], g.read32(self + 32u));
+        co_await g.invoke(target, 0x001D5E1Cu);
+        set32(c.r[a0], g.read32(static_cast<std::uint32_t>(cursor) + 24u));
+        target = method_l29(g, c.r[a0].w[0], 276u, 164u);
+        g.cycles(5);
+        set32(c.r[a1], g.read32(self + 36u));
+        co_await g.invoke(target, 0x001D5E30u);
+        set32(c.r[a0], g.read32(static_cast<std::uint32_t>(cursor) + 24u));
+        target = method_l29(g, c.r[a0].w[0], 276u, 172u);
+        g.cycles(5);
+        set32(c.r[a1], 1u);
+        co_await g.invoke(target, 0x001D5E44u);
+        set32(c.r[a0], g.read32(static_cast<std::uint32_t>(cursor) + 24u));
+        index = word(static_cast<std::uint32_t>(index) + 1u);
+        set32(c.r[a1], 1u);
+        c.r[v1].d[0] = static_cast<std::int64_t>(index) < 2ll ? 1ull : 0ull;
+        g.write8(c.r[a0].w[0] + 1568u, static_cast<std::uint8_t>(c.r[a1].w[0]));
+        g.cycles(7);
+        cursor = word(static_cast<std::uint32_t>(cursor) + 4u);
+        if (c.r[v1].d[0] == 0ull) {
+            break;
+        }
+        co_await g.loop(0x001D5D84u);
+    }
+    g.cycles(2);
+    g.cycles(9);
+    co_return c.r[v0].d[0];
+}
+
+// FUN_001DF300 (self en a0): despues de 001B6880 reinicia +192..+289, prepara las partes de +304, +352 y +416 con
+// vectores del stack y les pone su tabla en +32.
+Task func_001DF300(Guest &g) {
+    Cpu &c = *g.c;
+    g.cycles(6);
+    const std::uint64_t self_wide = c.r[a0].d[0];
+    const std::uint32_t self = c.r[a0].w[0];
+    co_await g.invoke(0x001B6880u, 0x001DF318u);
+    const std::uint32_t frame = c.r[sp].w[0];
+    c.r[v0].sd[0] = static_cast<std::int32_t>(0x004C0000u);
+    std::uint64_t part = word(self + 304u);
+    set32(c.r[v0], c.r[v0].w[0] - 592u);
+    c.r[a0].d[0] = part;
+    g.write32(self + 192u, c.r[v0].w[0]);
+    set32(c.r[a1], frame + 80u);
+    g.write32(self + 224u, 0u);
+    c.r[v0].sd[0] = static_cast<std::int32_t>(0x3F800000u);
+    for (std::uint32_t field = 228u; field <= 252u; field += 4u) {
+        g.write32(self + field, 0u);
+    }
+    for (std::uint32_t field = 286u; field <= 289u; ++field) {
+        g.write8(self + field, 0u);
+    }
+    g.write32(frame + 92u, c.r[v0].w[0]);
+    g.write32(frame + 80u, 0u);
+    g.write32(frame + 84u, 0u);
+    g.cycles(24);
+    g.write32(frame + 88u, 0u);
+    co_await g.invoke(0x00329C10u, 0x001DF378u);
+    c.r[v1].sd[0] = static_cast<std::int32_t>(0x004C0000u);
+    c.r[v0].sd[0] = static_cast<std::int32_t>(0x3F800000u);
+    set32(c.r[v1], c.r[v1].w[0] - 10288u);
+    set32(c.r[a1], frame + 64u);
+    g.write32(static_cast<std::uint32_t>(part) + 32u, c.r[v1].w[0]);
+    set32(c.r[a2], frame + 112u);
+    part = word(self + 352u);
+    g.write32(frame + 124u, c.r[v0].w[0]);
+    c.r[a0].d[0] = part;
+    g.write32(frame + 112u, 0u);
+    g.write32(frame + 116u, 0u);
+    g.write32(frame + 120u, 0u);
+    g.write32(frame + 64u, 0u);
+    g.write32(frame + 68u, 0u);
+    g.write32(frame + 72u, 0u);
+    g.cycles(17);
+    g.write32(frame + 76u, 0u);
+    co_await g.invoke(0x00329B50u, 0x001DF3BCu);
+    c.r[v1].sd[0] = static_cast<std::int32_t>(0x004C0000u);
+    c.r[v0].sd[0] = static_cast<std::int32_t>(0x3F800000u);
+    set32(c.r[v1], c.r[v1].w[0] - 10320u);
+    set32(c.r[a1], frame + 48u);
+    g.write32(static_cast<std::uint32_t>(part) + 32u, c.r[v1].w[0]);
+    set32(c.r[a2], frame + 96u);
+    part = word(self + 416u);
+    g.write32(frame + 108u, c.r[v0].w[0]);
+    c.r[a0].d[0] = part;
+    g.write32(frame + 96u, 0u);
+    g.write32(frame + 100u, 0u);
+    g.write32(frame + 104u, 0u);
+    g.write32(frame + 48u, 0u);
+    g.write32(frame + 52u, 0u);
+    g.write32(frame + 56u, 0u);
+    g.cycles(17);
+    g.write32(frame + 60u, 0u);
+    co_await g.invoke(0x00329B50u, 0x001DF400u);
+    c.r[v1].sd[0] = static_cast<std::int32_t>(0x004C0000u);
+    c.r[v0].d[0] = self_wide;
+    set32(c.r[v1], c.r[v1].w[0] - 10320u);
+    g.write32(static_cast<std::uint32_t>(part) + 32u, c.r[v1].w[0]);
+    for (const std::uint32_t field : {260u, 256u, 268u, 264u, 196u, 200u, 204u, 208u, 212u, 220u, 216u}) {
+        g.write32(self + field, 0u);
+    }
+    g.cycles(20);
+    co_return c.r[v0].d[0];
+}
+
+// FUN_0027F7B0 (self en a0, a1, a2, a3, f12): con +2231 y +2236 en cero guarda los argumentos en +1992..+2004, prepara el
+// bloque +17428 de a1 y de a2 (llamando a 00295660 por cada uno) y llama a 002940A0.
+Task battle_start_bba_scene_0027F7B0(Guest &g) {
+    Cpu &c = *g.c;
+    c.r[v1].d[0] = g.read8(c.r[a0].w[0] + 2231u);
+    g.cycles(8);
+    const std::uint32_t self = c.r[a0].w[0];
+    if (c.r[v1].d[0] == 0ull) {
+        c.r[v1].d[0] = g.read8(self + 2236u);
+        g.cycles(3);
+        if (c.r[v1].d[0] == 0ull) {
+            g.write32(self + combate::escena_atacante, c.r[a1].w[0]);
+            c.r[v0].sd[0] = static_cast<std::int32_t>(0x00470000u);
+            g.write32(self + combate::escena_victima, c.r[a2].w[0]);
+            const std::uint32_t x = g.read32(c.r[v0].w[0] + 176u);
+            g.write16(self + combate::escena_variante, static_cast<std::uint16_t>(c.r[a3].w[0]));
+            set32(c.r[t0], 1u);
+            g.write32(self + 2004u, c.f[12]);
+            set32(c.r[a0], 2u);
+            g.write8(self + combate::control_bloqueado, static_cast<std::uint8_t>(c.r[t0].w[0]));
+            c.r[v1].d[0] = 65535ull;
+            g.write16(self, static_cast<std::uint16_t>(c.r[a0].w[0]));
+            g.write16(self + combate::paso, 0u);
+            g.write32(self + 2208u, 0u);
+            c.r[v0].sd[0] = static_cast<std::int32_t>(0x00470000u);
+            set32(c.r[a0], g.read32(self + combate::escena_atacante));
+            const std::uint32_t y = g.read32(c.r[v0].w[0] + 184u);
+            g.write8(c.r[a0].w[0] + 15108u, static_cast<std::uint8_t>(c.r[t0].w[0]));
+            c.r[v0].sd[0] = static_cast<std::int32_t>(0x3C230000u);
+            set32(c.r[a0], g.read32(self + combate::escena_victima));
+            c.r[v0].d[0] |= 55050ull;
+            g.write8(c.r[a0].w[0] + 15108u, static_cast<std::uint8_t>(c.r[t0].w[0]));
+            const auto fill = [&c, &g, x, y](std::uint32_t block, int flag, int id) {
+                g.write16(block + 17428u, static_cast<std::uint16_t>(c.r[id].w[0]));
+                set32(c.r[a0], block + 17428u);
+                g.write16(block + 17430u, 0u);
+                set32(c.r[a0], c.r[a0].w[0] + 48u);
+                g.write8(block + 17432u, static_cast<std::uint8_t>(c.r[flag].w[0]));
+                g.write32(block + 17436u, 0u);
+                g.write32(block + 17440u, 0u);
+                g.write32(block + 17444u, x);
+                g.write32(block + 17448u, y);
+                g.write8(block + 17452u, static_cast<std::uint8_t>(c.r[flag].w[0]));
+                g.write32(block + 17456u, c.r[v0].w[0]);
+                g.write32(block + 17460u, 0u);
+                g.write32(block + 17464u, 0u);
+                g.write32(block + 17468u, 0u);
+            };
+            set32(c.r[a1], g.read32(self + combate::escena_atacante));
+            std::uint32_t block = c.r[a1].w[0];
+            fill(block, t0, v1);
+            g.cycles(38);
+            g.write16(block + 17472u, static_cast<std::uint16_t>(c.r[v1].w[0]));
+            co_await g.invoke(0x00295660u, 0x0027F87Cu);
+            set32(c.r[a2], g.read32(self + combate::escena_victima));
+            block = c.r[a2].w[0];
+            c.r[a1].d[0] = 65535ull;
+            c.r[v0].sd[0] = static_cast<std::int32_t>(0x3C230000u);
+            set32(c.r[v1], 1u);
+            c.r[v0].d[0] |= 55050ull;
+            fill(block, v1, a1);
+            g.cycles(21);
+            g.write16(block + 17472u, static_cast<std::uint16_t>(c.r[a1].w[0]));
+            co_await g.invoke(0x00295660u, 0x0027F8D0u);
+            set32(c.r[a0], g.read32(self + combate::escena_atacante));
+            c.f[12] = g.read32(self + 2004u);
+            c.r[v0].sd[0] = static_cast<std::int32_t>(0x3F800000u);
+            c.f[13] = c.r[v0].w[0];
+            g.cycles(6);
+            c.f[14] = c.f[13];
+            co_await g.invoke(0x002940A0u, 0x0027F8E8u);
+            g.write8(self + 2230u, 0u);
+            g.cycles(2);
+        } else {
+            g.cycles(2);
+        }
+    } else {
+        g.cycles(1);
+    }
+    g.cycles(5);
+    co_return c.r[v0].d[0];
+}
+
+// FUN_00276500 (self en a0, a1): destructor de self (ignora self en cero): destruye sus partes de +1140, +836, +544, +276
+// y +64 y, con los 16 bits bajos de a1 positivos, libera self con 00100400.
+Task func_00276500(Guest &g) {
+    Cpu &c = *g.c;
+    const std::uint64_t self = c.r[a0].d[0];
+    const std::uint32_t base = static_cast<std::uint32_t>(self);
+    g.cycles(7);
+    const std::uint64_t flags = c.r[a1].d[0];
+    if (self != 0ull) {
+        c.r[v1].sd[0] = static_cast<std::int32_t>(0x004D0000u);
+        c.r[v0].sd[0] = static_cast<std::int32_t>(0x004D0000u);
+        set32(c.r[v1], c.r[v1].w[0] - 20656u);
+        set32(c.r[v0], c.r[v0].w[0] - 20648u);
+        g.write32(base + 56u, c.r[v1].w[0]);
+        c.r[v1].sd[0] = static_cast<std::int32_t>(0x004D0000u);
+        g.write32(base + 20u, c.r[v0].w[0]);
+        set32(c.r[v1], c.r[v1].w[0] - 20636u);
+        c.r[v0].sd[0] = static_cast<std::int32_t>(0x004D0000u);
+        set32(c.r[v0], c.r[v0].w[0] - 20576u);
+        g.write32(base + 36u, c.r[v1].w[0]);
+        g.cycles(13);
+        g.write32(base + 76u, c.r[v0].w[0]);
+        co_await g.invoke(0x00282B40u, 0x00276550u);
+        set32(c.r[a0], base + 848u);
+        g.cycles(3);
+        const bool third = c.r[a0].d[0] != 0ull;
+        g.write32(c.r[gp].w[0] - 28968u, 0u);
+        if (third) {
+            c.r[v0].sd[0] = static_cast<std::int32_t>(0x004D0000u);
+            set32(c.r[v0], c.r[v0].w[0] - 20680u);
+            g.cycles(4);
+            g.write32(base + 1140u, c.r[v0].w[0]);
+            co_await g.invoke(0x00289940u, 0x002765F4u);
+            g.cycles(2);
+            set32(c.r[a0], base + 544u);
+            co_await g.loop(0x00276560u);
+        } else {
+            set32(c.r[a0], base + 544u);
+            g.cycles(1);
+        }
+        g.cycles(2);
+        if (c.r[a0].d[0] != 0ull) {
+            c.r[v0].sd[0] = static_cast<std::int32_t>(0x004D0000u);
+            set32(c.r[v0], c.r[v0].w[0] - 20680u);
+            g.cycles(4);
+            g.write32(base + 836u, c.r[v0].w[0]);
+            co_await g.invoke(0x00289940u, 0x0027660Cu);
+            g.cycles(2);
+            co_await g.loop(0x00276568u);
+        }
+        c.r[a1].sd[0] = static_cast<std::int32_t>(0x00270000u);
+        set32(c.r[a0], base + 276u);
+        set32(c.r[a1], c.r[a1].w[0] + 26208u);
+        set32(c.r[a2], 132u);
+        g.cycles(6);
+        set32(c.r[a3], 2u);
+        co_await g.invoke(0x00102030u, 0x00276580u);
+        set32(c.r[a0], base + 64u);
+        g.cycles(3);
+        if (c.r[a0].d[0] != 0ull) {
+            c.r[v0].sd[0] = static_cast<std::int32_t>(0x004C0000u);
+            set32(c.r[v0], c.r[v0].w[0] - 26048u);
+            g.write32(base + 76u, c.r[v0].w[0]);
+            const std::uint32_t target = method_l29(g, c.r[a0].w[0], 12u, 20u);
+            g.cycles(7);
+            co_await g.invoke(target, 0x00276630u);
+            set32(c.r[v0], base + 64u);
+            g.cycles(3);
+            if (c.r[v0].d[0] != 0ull) {
+                c.r[v0].sd[0] = static_cast<std::int32_t>(0x004C0000u);
+                set32(c.r[v0], c.r[v0].w[0] - 26080u);
+                g.cycles(4);
+                g.write32(base + 76u, c.r[v0].w[0]);
+            }
+            co_await g.loop(0x0027658Cu);
+        }
+        g.cycles(2);
+        if (self != 0ull) {
+            c.r[v0].sd[0] = static_cast<std::int32_t>(0x004C0000u);
+            c.r[v1].sd[0] = static_cast<std::int32_t>(0x004C0000u);
+            set32(c.r[v0], c.r[v0].w[0] + 14016u);
+            set32(c.r[v1], c.r[v1].w[0] + 14024u);
+            g.write32(base + 56u, c.r[v0].w[0]);
+            c.r[a0].d[0] = self;
+            c.r[v0].sd[0] = static_cast<std::int32_t>(0x004C0000u);
+            g.write32(base + 20u, c.r[v1].w[0]);
+            set32(c.r[v0], c.r[v0].w[0] + 14036u);
+            c.r[a1].d[0] = 0ull;
+            g.cycles(12);
+            g.write32(base + 36u, c.r[v0].w[0]);
+            co_await g.invoke(0x00136DC0u, 0x002765C4u);
+        }
+        c.r[v0].d[0] = flags << 48;
+        c.r[v0].d[0] = static_cast<std::uint64_t>(c.r[v0].sd[0] >> 48);
+        g.cycles(4);
+        if (c.r[v0].sd[0] > 0) {
+            g.cycles(2);
+            c.r[a0].d[0] = self;
+            co_await g.invoke(0x00100400u, 0x002765DCu);
+        }
+    }
+    g.cycles(2);
+    c.r[v0].d[0] = self;
+    g.cycles(5);
+    co_return c.r[v0].d[0];
+}
+
+// FUN_00281080 (self en a0): si el float de 0051170C no es cero, por cada uno de los 2 bloques de self (+276, paso 132) y
+// sus 16 entradas (0028A510) llama a 0027F7B0 para las que apuntan a un +16818 igual a gp-30828 o gp-30824; despues pone
+// en cero +16992 de todas.
+Task battle_check_bba_hits_00281080(Guest &g) {
+    Cpu &c = *g.c;
+    c.r[v1].sd[0] = static_cast<std::int32_t>(0x00510000u);
+    c.f[1] = 0u;
+    c.f[0] = g.read32(c.r[v1].w[0] + 5900u);
+    fpu_compare(c, fp::key(c.f[1]) == fp::key(c.f[0]));
+    g.cycles(13);
+    const bool skip = (c.fcr31 & kFpuCondition) != 0u;
+    const std::uint64_t self = c.r[a0].d[0];
+    const std::uint32_t base = static_cast<std::uint32_t>(self);
+    if (!skip) {
+        std::uint64_t found = 0ull;
+        std::uint64_t side = 0ull;
+        g.cycles(2);
+        for (;;) {
+            c.r[v1].d[0] = side & 65535ull;
+            std::uint64_t slot = 0ull;
+            set32(c.r[v0], c.r[v1].w[0] << 5);
+            set32(c.r[v0], c.r[v0].w[0] + c.r[v1].w[0]);
+            set32(c.r[v0], c.r[v0].w[0] << 2);
+            set32(c.r[v0], base + c.r[v0].w[0]);
+            const std::uint64_t block = word(c.r[v0].w[0] + 276u);
+            g.cycles(7);
+            for (;;) {
+                c.r[v0].d[0] = found & 255ull;
+                g.cycles(3);
+                if (c.r[v0].d[0] == 0ull) {
+                    g.cycles(3);
+                    c.r[a0].d[0] = block;
+                    c.r[a1].d[0] = slot;
+                    co_await g.invoke(0x0028A510u, 0x00281184u);
+                    g.cycles(2);
+                    if (c.r[v0].d[0] != 0ull) {
+                        set32(c.r[a1], g.read32(c.r[v0].w[0] + 16992u));
+                        g.cycles(3);
+                        if (c.r[a1].d[0] != 0ull) {
+                            c.r[a0].d[0] = g.read16(c.r[a1].w[0] + 16818u);
+                            c.r[v1].d[0] = g.read16(c.r[gp].w[0] - 30828u);
+                            g.cycles(4);
+                            bool match = c.r[v1].d[0] == c.r[a0].d[0];
+                            if (!match) {
+                                c.r[v1].d[0] = g.read16(c.r[gp].w[0] - 30824u);
+                                g.cycles(3);
+                                match = c.r[v1].d[0] == c.r[a0].d[0];
+                                if (match) {
+                                    g.cycles(1);
+                                }
+                            }
+                            if (match) {
+                                c.r[a3].d[0] = g.read16(c.r[v0].w[0] + 16996u);
+                                c.f[12] = g.read32(c.r[v0].w[0] + 17000u);
+                                c.r[a0].d[0] = self;
+                                g.cycles(5);
+                                c.r[a2].d[0] = c.r[v0].d[0];
+                                co_await g.invoke(0x0027F7B0u, 0x002811CCu);
+                                g.cycles(2);
+                                found = 1ull;
+                            }
+                        }
+                    }
+                    co_await g.loop(0x002810E8u);
+                } else {
+                    g.cycles(1);
+                }
+                set32(c.r[v0], static_cast<std::uint32_t>(slot) + 1u);
+                slot = c.r[v0].d[0] & 65535ull;
+                c.r[v0].d[0] = static_cast<std::int64_t>(slot) < 16ll ? 1ull : 0ull;
+                g.cycles(5);
+                if (c.r[v0].d[0] == 0ull) {
+                    break;
+                }
+                co_await g.loop(0x002810D8u);
+            }
+            set32(c.r[v0], static_cast<std::uint32_t>(side) + 1u);
+            side = c.r[v0].d[0] & 65535ull;
+            c.r[v0].d[0] = static_cast<std::int64_t>(side) < 2ll ? 1ull : 0ull;
+            g.cycles(5);
+            if (c.r[v0].d[0] == 0ull) {
+                break;
+            }
+            co_await g.loop(0x002810BCu);
+        }
+        std::uint64_t other = 0ull;
+        g.cycles(1);
+        for (;;) {
+            c.r[v1].d[0] = other & 65535ull;
+            std::uint64_t slot = 0ull;
+            set32(c.r[v0], c.r[v1].w[0] << 5);
+            set32(c.r[v0], c.r[v0].w[0] + c.r[v1].w[0]);
+            set32(c.r[v0], c.r[v0].w[0] << 2);
+            set32(c.r[v0], base + c.r[v0].w[0]);
+            const std::uint64_t block = word(c.r[v0].w[0] + 276u);
+            g.cycles(7);
+            for (;;) {
+                c.r[a0].d[0] = block;
+                g.cycles(3);
+                c.r[a1].d[0] = slot;
+                co_await g.invoke(0x0028A510u, 0x0028113Cu);
+                g.cycles(2);
+                if (c.r[v0].d[0] != 0ull) {
+                    g.write32(c.r[v0].w[0] + 16992u, 0u);
+                    g.cycles(1);
+                }
+                set32(c.r[v1], static_cast<std::uint32_t>(slot) + 1u);
+                slot = c.r[v1].d[0] & 65535ull;
+                c.r[v1].d[0] = static_cast<std::int64_t>(slot) < 16ll ? 1ull : 0ull;
+                g.cycles(5);
+                if (c.r[v1].d[0] == 0ull) {
+                    break;
+                }
+                co_await g.loop(0x00281130u);
+            }
+            set32(c.r[v1], static_cast<std::uint32_t>(other) + 1u);
+            other = c.r[v1].d[0] & 65535ull;
+            c.r[v1].d[0] = static_cast<std::int64_t>(other) < 2ll ? 1ull : 0ull;
+            g.cycles(5);
+            if (c.r[v1].d[0] == 0ull) {
+                break;
+            }
+            co_await g.loop(0x00281114u);
+        }
+        g.cycles(2);
+    }
+    g.cycles(8);
+    co_return c.r[v0].d[0];
+}
+
+// FUN_00281A50 (self en a0): devuelve 1 si las consultas de las partes de self (+128, +132, +1156, +1160 o +1976, +1980 y
+// los 2 bloques de +276) responden todas distinto de cero.
+Task func_00281A50(Guest &g) {
+    Cpu &c = *g.c;
+    const std::uint64_t self = c.r[a0].d[0];
+    const std::uint32_t base = static_cast<std::uint32_t>(self);
+    set32(c.r[a0], g.read32(c.r[a0].w[0] + 128u));
+    std::uint32_t target = method_l29(g, c.r[a0].w[0], 12u, 32u);
+    g.cycles(11);
+    std::uint64_t result = 1ull;
+    co_await g.invoke(target, 0x00281A7Cu);
+    c.r[v0].d[0] &= 255ull;
+    g.cycles(3);
+    if (c.r[v0].d[0] == 0ull) {
+        result = 0ull;
+        g.cycles(1);
+    }
+    set32(c.r[v0], g.read32(base + 132u));
+    set32(c.r[a0], g.read32(c.r[v0].w[0]));
+    target = method_l29(g, c.r[a0].w[0], 276u, 28u);
+    g.cycles(6);
+    co_await g.invoke(target, 0x00281AA4u);
+    c.r[v0].d[0] &= 255ull;
+    g.cycles(3);
+    if (c.r[v0].d[0] == 0ull) {
+        result = 0ull;
+        g.cycles(1);
+    }
+    set32(c.r[a0], g.read32(base + 1156u));
+    target = method_l29(g, c.r[a0].w[0], 56u, 88u);
+    g.cycles(5);
+    co_await g.invoke(target, 0x00281AC8u);
+    c.r[v0].d[0] &= 255ull;
+    g.cycles(3);
+    if (c.r[v0].d[0] == 0ull) {
+        result = 0ull;
+        g.cycles(1);
+    }
+    set32(c.r[a0], g.read32(base + 1160u));
+    g.cycles(3);
+    if (c.r[a0].d[0] != 0ull) {
+        target = method_l29(g, c.r[a0].w[0], 56u, 124u);
+        g.cycles(4);
+        co_await g.invoke(target, 0x00281AF4u);
+        c.r[v0].d[0] &= 255ull;
+        g.cycles(3);
+        if (c.r[v0].d[0] == 0ull) {
+            g.cycles(2);
+            result = 0ull;
+        }
+    }
+    set32(c.r[a0], g.read32(base + 1976u));
+    target = method_l29(g, c.r[a0].w[0], 56u, 120u);
+    g.cycles(5);
+    co_await g.invoke(target, 0x00281B98u);
+    c.r[v0].d[0] &= 255ull;
+    g.cycles(3);
+    if (c.r[v0].d[0] == 0ull) {
+        g.cycles(2);
+        result = 0ull;
+    }
+    co_await g.loop(0x00281B08u);
+    set32(c.r[a0], g.read32(base + 1980u));
+    target = method_l29(g, c.r[a0].w[0], 192u, 68u);
+    g.cycles(5);
+    co_await g.invoke(target, 0x00281B1Cu);
+    c.r[v0].d[0] &= 255ull;
+    g.cycles(3);
+    if (c.r[v0].d[0] == 0ull) {
+        result = 0ull;
+        g.cycles(1);
+    }
+    std::uint64_t side = 0ull;
+    g.cycles(1);
+    for (;;) {
+        c.r[v1].d[0] = side & 65535ull;
+        set32(c.r[v0], c.r[v1].w[0] << 5);
+        set32(c.r[v0], c.r[v0].w[0] + c.r[v1].w[0]);
+        set32(c.r[v0], c.r[v0].w[0] << 2);
+        set32(c.r[v0], base + c.r[v0].w[0]);
+        target = method_l29(g, c.r[v0].w[0], 288u, 44u);
+        g.cycles(9);
+        set32(c.r[a0], c.r[v0].w[0] + 276u);
+        co_await g.invoke(target, 0x00281B54u);
+        c.r[v0].d[0] &= 255ull;
+        g.cycles(3);
+        if (c.r[v0].d[0] == 0ull) {
+            result = 0ull;
+            g.cycles(2);
+        }
+        set32(c.r[v0], static_cast<std::uint32_t>(side) + 1u);
+        side = c.r[v0].d[0] & 65535ull;
+        c.r[v0].d[0] = static_cast<std::int64_t>(side) < 2ll ? 1ull : 0ull;
+        g.cycles(5);
+        if (c.r[v0].d[0] == 0ull) {
+            break;
+        }
+        co_await g.loop(0x00281B30u);
+    }
+    g.cycles(2);
+    c.r[v0].d[0] = result;
+    g.cycles(6);
+    co_return c.r[v0].d[0];
+}
+
+// FUN_001D6FB0 (self en a0): con +24 en cero borra los miembros +56, +32, +36, +20, +16 y +4 y libera +12; si no, primero
+// llama a +168 de los 2 objetos de +24 (con +32 y +36), los borra y sigue igual.
+Task func_001D6FB0(Guest &g) {
+    Cpu &c = *g.c;
+    set32(c.r[v0], g.read32(c.r[a0].w[0] + 24u));
+    g.cycles(8);
+    const bool busy = c.r[v0].d[0] != 0ull;
+    const std::uint32_t base = c.r[a0].w[0];
+    std::uint32_t target = 0u;
+    if (!busy) {
+        set32(c.r[a0], g.read32(base + 56u));
+        g.cycles(1);
+    } else {
+        std::uint64_t index = 0ull;
+        std::uint32_t cursor = base;
+        g.cycles(2);
+        for (;;) {
+            set32(c.r[a0], g.read32(cursor + 24u));
+            target = method_l29(g, c.r[a0].w[0], 276u, 168u);
+            g.cycles(5);
+            set32(c.r[a1], g.read32(base + 32u));
+            co_await g.invoke(target, 0x001D70C4u);
+            set32(c.r[a0], g.read32(cursor + 24u));
+            target = method_l29(g, c.r[a0].w[0], 276u, 168u);
+            g.cycles(5);
+            set32(c.r[a1], g.read32(base + 36u));
+            co_await g.invoke(target, 0x001D70D8u);
+            set32(c.r[a0], g.read32(cursor + 24u));
+            g.cycles(3);
+            if (c.r[a0].d[0] != 0ull) {
+                target = method_l29(g, c.r[a0].w[0], 276u, 8u);
+                g.cycles(4);
+                set32(c.r[a1], 1u);
+                co_await g.invoke(target, 0x001D70F4u);
+                g.cycles(1);
+            }
+            index = word(static_cast<std::uint32_t>(index) + 1u);
+            g.write32(cursor + 24u, 0u);
+            c.r[v0].d[0] = static_cast<std::int64_t>(index) < 2ll ? 1ull : 0ull;
+            g.cycles(5);
+            cursor += 4u;
+            if (c.r[v0].d[0] == 0ull) {
+                break;
+            }
+            co_await g.loop(0x001D70B0u);
+        }
+        g.cycles(2);
+        set32(c.r[a0], g.read32(base + 56u));
+        co_await g.loop(0x001D6FD4u);
+    }
+    g.cycles(2);
+    if (c.r[a0].d[0] != 0ull) {
+        target = method_l29(g, c.r[a0].w[0], 80u, 8u);
+        g.cycles(4);
+        set32(c.r[a1], 1u);
+        co_await g.invoke(target, 0x001D6FECu);
+    }
+    g.write32(base + 56u, 0u);
+    g.cycles(4);
+    if (member_to_delete_l29(g, base + 32u, 32u, 8u, target)) co_await g.invoke(target, 0x001D700Cu);
+    g.write32(base + 32u, 0u);
+    g.cycles(4);
+    if (member_to_delete_l29(g, base + 36u, 32u, 8u, target)) co_await g.invoke(target, 0x001D702Cu);
+    g.write32(base + 36u, 0u);
+    c.r[a1].sd[0] = static_cast<std::int32_t>(0x001D0000u);
+    set32(c.r[a0], g.read32(base + 12u));
+    g.cycles(5);
+    set32(c.r[a1], c.r[a1].w[0] + 13856u);
+    co_await g.invoke(0x00101F90u, 0x001D7040u);
+    g.write32(base + 12u, 0u);
+    g.cycles(4);
+    if (member_to_delete_l29(g, base + 20u, 8u, 8u, target)) co_await g.invoke(target, 0x001D7060u);
+    g.write32(base + 20u, 0u);
+    g.cycles(4);
+    if (member_to_delete_l29(g, base + 16u, 8u, 8u, target)) co_await g.invoke(target, 0x001D7080u);
+    g.write32(base + 16u, 0u);
+    g.cycles(4);
+    if (member_to_delete_l29(g, base + 4u, 16u, 8u, target)) co_await g.invoke(target, 0x001D70A0u);
+    g.cycles(2);
+    g.write32(base + 4u, 0u);
+    g.cycles(6);
+    co_return c.r[v0].d[0];
+}
+
+// FUN_0027A8A0 (self en a0): borra los miembros de self: +140, los 32 de +288 y +160 (del ultimo al primero), +144, +148,
+// +14824 y +14828, con 001363C0 en el medio.
+Task func_0027A8A0(Guest &g) {
+    Cpu &c = *g.c;
+    const std::uint32_t base = c.r[a0].w[0];
+    std::uint32_t target = 0u;
+    set32(c.r[a0], g.read32(c.r[a0].w[0] + 140u));
+    g.cycles(10);
+    if (c.r[a0].d[0] != 0ull) {
+        g.cycles(2);
+        target = method_l29(g, c.r[a0].w[0], 56u, 44u);
+        g.cycles(4);
+        set32(c.r[a1], 1u);
+        co_await g.invoke(target, 0x0027A8E0u);
+        g.write32(base + 140u, 0u);
+        g.cycles(1);
+    }
+    g.write32(base + 132u, 0u);
+    std::uint64_t index = 0ull;
+    g.cycles(2);
+    for (;;) {
+        set32(c.r[v1], 31u);
+        c.r[v0].d[0] = index & 65535ull;
+        set32(c.r[v0], c.r[v1].w[0] - c.r[v0].w[0]);
+        c.r[v0].d[0] &= 65535ull;
+        set32(c.r[v0], c.r[v0].w[0] << 2);
+        const std::uint32_t entry = base + c.r[v0].w[0];
+        set32(c.r[a0], g.read32(entry + 288u));
+        g.cycles(9);
+        if (c.r[a0].d[0] != 0ull) {
+            g.cycles(2);
+            target = method_l29(g, c.r[a0].w[0], 56u, 44u);
+            g.cycles(4);
+            set32(c.r[a1], 1u);
+            co_await g.invoke(target, 0x0027A928u);
+            g.write32(entry + 288u, 0u);
+            g.cycles(2);
+        }
+        set32(c.r[a0], g.read32(entry + 160u));
+        g.cycles(3);
+        if (c.r[a0].d[0] != 0ull) {
+            g.cycles(2);
+            target = method_l29(g, c.r[a0].w[0], 12u, 8u);
+            g.cycles(4);
+            set32(c.r[a1], 1u);
+            co_await g.invoke(target, 0x0027A954u);
+            g.cycles(1);
+            g.write32(entry + 160u, 0u);
+            g.cycles(2);
+        }
+        set32(c.r[v0], static_cast<std::uint32_t>(index) + 1u);
+        index = c.r[v0].d[0] & 65535ull;
+        c.r[v0].d[0] = static_cast<std::int64_t>(index) < 32ll ? 1ull : 0ull;
+        g.cycles(5);
+        if (c.r[v0].d[0] == 0ull) {
+            break;
+        }
+        co_await g.loop(0x0027A8ECu);
+    }
+    g.cycles(2);
+    g.write32(base + 60u, 0u);
+    co_await g.invoke(0x001363C0u, 0x0027A97Cu);
+    g.write8(c.r[v0].w[0] + 28u, 0u);
+    g.cycles(4);
+    if (member_to_delete_l29(g, base + 144u, 56u, 44u, target)) co_await g.invoke(target, 0x0027A99Cu);
+    g.write32(base + 144u, 0u);
+    g.cycles(4);
+    if (member_to_delete_l29(g, base + 148u, 56u, 44u, target)) co_await g.invoke(target, 0x0027A9BCu);
+    g.write32(base + 148u, 0u);
+    g.cycles(4);
+    if (member_to_delete_l29(g, base + 14824u, 56u, 44u, target)) co_await g.invoke(target, 0x0027A9DCu);
+    g.write32(base + 14824u, 0u);
+    g.cycles(4);
+    if (member_to_delete_l29(g, base + 14828u, 56u, 44u, target)) co_await g.invoke(target, 0x0027A9FCu);
+    g.write32(base + 14828u, 0u);
+    g.cycles(8);
+    co_return c.r[v0].d[0];
+}
+
+// FUN_00283420 (self en a0): arma el objeto (tablas, campos en cero, partes en +276, +544, +848, +1164 y los dos bloques
+// de 80 bytes de +2032) y lo guarda en gp-28968.
+Task func_00283420(Guest &g) {
+    Cpu &c = *g.c;
+    set32(c.r[a1], 2048u);
+    g.cycles(7);
+    const std::uint64_t self = c.r[a0].d[0];
+    const std::uint32_t base = static_cast<std::uint32_t>(self);
+    co_await g.invoke(0x00136ED0u, 0x0028343Cu);
+    c.r[v1].sd[0] = static_cast<std::int32_t>(0x004C0000u);
+    c.r[v0].sd[0] = static_cast<std::int32_t>(0x004C0000u);
+    set32(c.r[v1], c.r[v1].w[0] + 14016u);
+    c.r[a0].sd[0] = static_cast<std::int32_t>(0x004C0000u);
+    g.write32(base + 56u, c.r[v1].w[0]);
+    set32(c.r[v0], c.r[v0].w[0] + 14024u);
+    c.r[v1].sd[0] = static_cast<std::int32_t>(0x004C0000u);
+    g.write32(base + 20u, c.r[v0].w[0]);
+    set32(c.r[v1], c.r[v1].w[0] + 14036u);
+    c.r[v0].sd[0] = static_cast<std::int32_t>(0x004C0000u);
+    g.write32(base + 36u, c.r[v1].w[0]);
+    c.r[t2].sd[0] = static_cast<std::int32_t>(0x004D0000u);
+    set32(c.r[v0], c.r[v0].w[0] - 26080u);
+    g.write16(base + combate::paso, 0u);
+    g.write32(base + 76u, c.r[v0].w[0]);
+    c.r[t1].sd[0] = static_cast<std::int32_t>(0x004D0000u);
+    g.write32(base + 64u, 0u);
+    c.r[v1].sd[0] = static_cast<std::int32_t>(0x004D0000u);
+    g.write32(base + 68u, 0u);
+    c.r[v0].sd[0] = static_cast<std::int32_t>(0x004D0000u);
+    set32(c.r[a0], c.r[a0].w[0] - 26048u);
+    g.write32(base + 72u, 0u);
+    g.write32(base + 76u, c.r[a0].w[0]);
+    c.r[a1].sd[0] = static_cast<std::int32_t>(0x00290000u);
+    c.r[a2].sd[0] = static_cast<std::int32_t>(0x3F800000u);
+    g.write32(base + 80u, 0u);
+    g.write32(base + 84u, c.r[a2].w[0]);
+    set32(c.r[t2], c.r[t2].w[0] - 20656u);
+    g.write32(base + combate::dt, 0u);
+    c.r[a2].sd[0] = static_cast<std::int32_t>(0x00270000u);
+    g.write32(base + 92u, 0u);
+    set32(c.r[t1], c.r[t1].w[0] - 20648u);
+    g.write32(base + 104u, 0u);
+    set32(c.r[v1], c.r[v1].w[0] - 20636u);
+    g.write32(base + 100u, 0u);
+    set32(c.r[v0], c.r[v0].w[0] - 20576u);
+    g.write8(base + 96u, 0u);
+    set32(c.r[a0], base + combate::equipos);
+    g.write32(base + 56u, c.r[t2].w[0]);
+    set32(c.r[a1], c.r[a1].w[0] - 22224u);
+    g.write32(base + 20u, c.r[t1].w[0]);
+    set32(c.r[a2], c.r[a2].w[0] + 26208u);
+    g.write32(base + 36u, c.r[v1].w[0]);
+    set32(c.r[a3], 132u);
+    g.write32(base + 76u, c.r[v0].w[0]);
+    set32(c.r[t0], 2u);
+    for (std::uint32_t off = 112u; off <= 132u; off += 4u) g.write32(base + off, 0u);
+    g.cycles(54);
+    g.write32(base + 136u, 0u);
+    co_await g.invoke(0x001020B0u, 0x00283514u);
+    g.cycles(2);
+    set32(c.r[a0], base + combate::camara_pelea);
+    co_await g.invoke(0x00289950u, 0x0028351Cu);
+    g.cycles(2);
+    set32(c.r[a0], base + 848u);
+    co_await g.invoke(0x00289950u, 0x00283524u);
+    g.write32(base + 1152u, 0u);
+    set32(c.r[a0], base + 1164u);
+    g.write32(base + combate::hud, 0u);
+    g.cycles(5);
+    g.write32(base + 1160u, 0u);
+    co_await g.invoke(0x0028BEA0u, 0x00283538u);
+    g.write32(base + 1976u, 0u);
+    c.r[v0].d[0] = 65535ull;
+    g.write32(base + 1980u, 0u);
+    std::uint64_t block = word(base + 2032u);
+    g.write32(base + 1984u, 0u);
+    g.write32(base + 1988u, 0u);
+    g.write32(base + combate::escena_atacante, 0u);
+    g.write32(base + combate::escena_victima, 0u);
+    g.write16(base + combate::escena_variante, static_cast<std::uint16_t>(c.r[v0].w[0]));
+    g.write32(base + combate::ganador, 0u);
+    g.write32(base + combate::perdedor, 0u);
+    g.cycles(11);
+    for (;;) {
+        g.cycles(2);
+        c.r[a0].d[0] = block;
+        co_await g.invoke(0x00322CE0u, 0x0028356Cu);
+        block = word(static_cast<std::uint32_t>(block) + 80u);
+        set32(c.r[v0], base + 2192u);
+        c.r[v0].d[0] = block < c.r[v0].d[0] ? 1ull : 0ull;
+        g.cycles(5);
+        if (c.r[v0].d[0] == 0ull) {
+            break;
+        }
+        co_await g.loop(0x00283564u);
+    }
+    g.write32(base + 2196u, 0u);
+    c.r[v0].d[0] = self;
+    g.write32(base + 2248u, 0u);
+    g.write32(base + 2252u, 0u);
+    g.write32(base + 2256u, 0u);
+    g.write32(base + 2260u, 0u);
+    g.write32(c.r[gp].w[0] - 28968u, base);
+    g.cycles(12);
+    co_return c.r[v0].d[0];
+}
+
+// FUN_0028A6D0 (self en a0): a cada uno de los 16 objetos de +64 le llama +56, lo saca de self (+44, casilla y +128),
+// despues desengancha self de la lista de su duenio y llama 00338220.
+Task func_0028A6D0(Guest &g) {
+    Cpu &c = *g.c;
+    const std::uint64_t self = c.r[a0].d[0];
+    const std::uint32_t base = static_cast<std::uint32_t>(self);
+    std::uint64_t index = 0ull;
+    std::uint64_t object = 0ull;
+    std::uint64_t found = 0ull;
+    std::uint32_t slot = 0u;
+    std::uint32_t target = 0u;
+    g.cycles(9);
+    for (;;) {
+        c.r[v0].d[0] = index & 65535ull;
+        set32(c.r[v0], c.r[v0].w[0] << 2);
+        set32(c.r[v0], base + c.r[v0].w[0]);
+        object = word(g.read32(c.r[v0].w[0] + 64u));
+        g.cycles(6);
+        slot = c.r[v0].w[0] + 64u;
+        if (object != 0ull) {
+            target = method_l29(g, static_cast<std::uint32_t>(object), 12u, 56u);
+            g.cycles(4);
+            c.r[a0].d[0] = object;
+            co_await g.invoke(target, 0x0028A71Cu);
+            c.r[v1].d[0] = 0ull;
+            g.cycles(1);
+            for (;;) {
+                c.r[v0].d[0] = c.r[v1].d[0] & 65535ull;
+                set32(c.r[v0], c.r[v0].w[0] << 2);
+                set32(c.r[v0], base + c.r[v0].w[0]);
+                set32(c.r[v0], g.read32(c.r[v0].w[0] + 64u));
+                g.cycles(6);
+                if (c.r[v0].d[0] == object) {
+                    c.r[v0].d[0] = c.r[v1].d[0] << 48;
+                    g.cycles(3);
+                    c.r[v0].sd[0] = c.r[v0].sd[0] >> 48;
+                    break;
+                }
+                set32(c.r[v0], c.r[v1].w[0] + 1u);
+                c.r[v1].d[0] = c.r[v0].d[0] & 65535ull;
+                c.r[v0].d[0] = c.r[v1].sd[0] < 16ll ? 1ull : 0ull;
+                g.cycles(5);
+                if (c.r[v0].d[0] == 0ull) {
+                    set32(c.r[v0], 0u - 1u);
+                    g.cycles(1);
+                    break;
+                }
+                co_await g.loop(0x0028A720u);
+            }
+            found = c.r[v0].d[0] << 48;
+            found = static_cast<std::uint64_t>(static_cast<std::int64_t>(found) >> 48);
+            set32(c.r[v0], 0u - 1u);
+            g.cycles(5);
+            if (found != c.r[v0].d[0]) {
+                set32(c.r[v0], static_cast<std::uint32_t>(found) << 2);
+                set32(c.r[v0], base + c.r[v0].w[0]);
+                g.cycles(4);
+                g.write32(c.r[v0].w[0] + 64u, 0u);
+                co_await g.loop(0x0028A778u);
+            } else {
+                g.cycles(1);
+            }
+            set32(c.r[a1], static_cast<std::uint32_t>(object) + 60u);
+            g.cycles(3);
+            set32(c.r[a0], base + 44u);
+            co_await g.invoke(0x00338160u, 0x0028A784u);
+            c.r[v0].sd[0] = static_cast<std::int16_t>(g.read16(base + 128u));
+            g.cycles(3);
+            if (found == c.r[v0].d[0]) {
+                set32(c.r[v0], 0u - 1u);
+                g.cycles(3);
+                g.write16(base + 128u, static_cast<std::uint16_t>(c.r[v0].w[0]));
+                co_await g.loop(0x0028A790u);
+            }
+            g.write32(slot, 0u);
+            g.cycles(2);
+        }
+        set32(c.r[v0], static_cast<std::uint32_t>(index) + 1u);
+        index = c.r[v0].d[0] & 65535ull;
+        c.r[v0].d[0] = static_cast<std::int64_t>(index) < 16ll ? 1ull : 0ull;
+        g.cycles(5);
+        if (c.r[v0].d[0] == 0ull) {
+            break;
+        }
+        co_await g.loop(0x0028A6F4u);
+    }
+    set32(c.r[v0], 0u - 1u);
+    g.write16(base + 128u, static_cast<std::uint16_t>(c.r[v0].w[0]));
+    set32(c.r[v0], g.read32(base));
+    g.cycles(5);
+    if (c.r[v0].d[0] != 0ull) {
+        set32(c.r[v1], c.r[v0].w[0] + 8u);
+        set32(c.r[v0], g.read32(c.r[v0].w[0] + 8u));
+        g.cycles(4);
+        if (c.r[v0].d[0] == self) {
+            set32(c.r[v0], g.read32(base + 4u));
+            g.cycles(3);
+            const bool next = c.r[v0].d[0] != 0ull;
+            g.cycles(2);
+            g.write32(c.r[v1].w[0], next ? c.r[v0].w[0] : 0u);
+        } else {
+            set32(c.r[v1], c.r[v0].w[0] + 4u);
+            set32(c.r[v0], g.read32(c.r[v0].w[0] + 4u));
+            g.cycles(4);
+            if (c.r[v0].d[0] == self) {
+                set32(c.r[v0], g.read32(base + 4u));
+                g.cycles(1);
+            } else {
+                for (;;) {
+                    set32(c.r[v1], c.r[v0].w[0] + 4u);
+                    set32(c.r[v0], g.read32(c.r[v0].w[0] + 4u));
+                    g.cycles(7);
+                    if (c.r[v0].d[0] == self) {
+                        break;
+                    }
+                    co_await g.loop(0x0028A7E0u);
+                }
+                g.cycles(2);
+                set32(c.r[v0], g.read32(base + 4u));
+            }
+            g.write32(c.r[v1].w[0], c.r[v0].w[0]);
+            g.cycles(1);
+        }
+    }
+    g.write32(base + 4u, 0u);
+    set32(c.r[a0], base + 44u);
+    g.cycles(4);
+    g.write32(base, 0u);
+    co_await g.invoke(0x00338220u, 0x0028A85Cu);
+    g.cycles(8);
+    co_return c.r[v0].d[0];
+}
+
+// FUN_001D6720 (self en a0): descuenta el paso de 0x510000+5904 a los contadores +80, +92 y +96, llama 001D6050 y, segun
+// +80 y +84, llama 001D64B0 o el sonido 774 y la llamada de +40; devuelve 0 si termino.
+Task func_001D6720(Guest &g) {
+    Cpu &c = *g.c;
+    c.r[v0].sd[0] = static_cast<std::int32_t>(0x00510000u);
+    c.f[0] = 0u;
+    const std::uint64_t self = c.r[a0].d[0];
+    const std::uint32_t base = static_cast<std::uint32_t>(self);
+    c.f[2] = g.read32(c.r[v0].w[0] + 5904u);
+    std::uint64_t result = 1ull;
+    std::uint32_t target = 0u;
+    c.f[1] = g.read32(c.r[a0].w[0] + 80u);
+    c.f[1] = fp::ee::sub(c.fcr31, c.f[1], c.f[2]);
+    g.write32(c.r[a0].w[0] + 80u, c.f[1]);
+    c.f[1] = g.read32(c.r[a0].w[0] + 96u);
+    c.f[1] = fp::ee::sub(c.fcr31, c.f[1], c.f[2]);
+    fpu_compare(c, fp::key(c.f[1]) < fp::key(c.f[0]));
+    g.cycles(17);
+    const bool expired = (c.fcr31 & kFpuCondition) != 0;
+    g.write32(c.r[a0].w[0] + 96u, c.f[1]);
+    if (expired) {
+        c.r[v0].sd[0] = static_cast<std::int32_t>(0x41400000u);
+        g.cycles(3);
+        g.write32(base + 96u, c.r[v0].w[0]);
+        co_await g.loop(0x001D6764u);
+    }
+    c.r[v0].sd[0] = static_cast<std::int32_t>(0x00510000u);
+    c.r[a0].d[0] = self;
+    c.f[1] = g.read32(base + 92u);
+    c.f[0] = g.read32(c.r[v0].w[0] + 5904u);
+    c.f[0] = fp::ee::sub(c.fcr31, c.f[1], c.f[0]);
+    g.cycles(7);
+    g.write32(base + 92u, c.f[0]);
+    co_await g.invoke(0x001D6050u, 0x001D6780u);
+    c.f[0] = g.read32(base + 80u);
+    c.f[2] = 0u;
+    fpu_compare(c, fp::key(c.f[0]) <= fp::key(c.f[2]));
+    g.cycles(6);
+    if (!(c.fcr31 & kFpuCondition)) {
+        c.f[1] = g.read32(base + 84u);
+        c.r[v0].d[0] = word(0x3F7D70A4u);
+        c.f[0] = c.r[v0].w[0];
+        fpu_compare(c, fp::key(c.f[1]) < fp::key(c.f[0]));
+        g.cycles(8);
+        if (c.fcr31 & kFpuCondition) {
+            fpu_compare(c, fp::key(c.f[1]) < fp::key(c.f[2]));
+            g.cycles(3);
+            if (!(c.fcr31 & kFpuCondition)) {
+                g.cycles(2);
+                c.r[a0].d[0] = self;
+                co_await g.invoke(0x001D64B0u, 0x001D67CCu);
+                g.cycles(2);
+                c.r[v0].d[0] = result;
+                goto leave;
+            }
+        }
+    }
+    c.f[1] = g.read32(base + 84u);
+    c.f[0] = 0u;
+    fpu_compare(c, fp::key(c.f[1]) < fp::key(c.f[0]));
+    g.cycles(6);
+    set32(c.r[v0], 1u);
+    if (!(c.fcr31 & kFpuCondition)) {
+        c.r[v0].d[0] = 0ull;
+        g.cycles(1);
+    }
+    c.r[v0].d[0] = c.r[v0].d[0] ^ 1ull;
+    c.r[v0].d[0] = c.r[v0].d[0] & 255ull;
+    set32(c.r[v0], c.r[v0].w[0] << 2);
+    set32(c.r[v0], c.r[v0].w[0] + base);
+    set32(c.r[a0], g.read32(c.r[v0].w[0] + 24u));
+    g.cycles(7);
+    set32(c.r[a1], 774u);
+    co_await g.invoke(0x00155A50u, 0x001D680Cu);
+    set32(c.r[a0], g.read32(base + 40u));
+    g.cycles(3);
+    if (c.r[a0].d[0] != 0ull) {
+        target = g.read32(c.r[a0].w[0] + 56u);
+        set32(c.r[a1], 42u);
+        set32(c.r[a3], g.read32(base + 48u));
+        c.r[a2].d[0] = 0ull;
+        target = g.read32(target + 128u);
+        g.cycles(7);
+        c.r[t0].d[0] = 0ull;
+        co_await g.invoke(target, 0x001D6834u);
+        g.cycles(2);
+        if (c.r[v0].d[0] != 0ull) {
+            target = g.read32(c.r[v0].w[0] + 144u);
+            c.r[a0].d[0] = c.r[v0].d[0];
+            target = g.read32(target + 96u);
+            g.cycles(5);
+            set32(c.r[a1], base + 64u);
+            co_await g.invoke(target, 0x001D6850u);
+        }
+    }
+    set32(c.r[v0], g.read32(base + 56u));
+    set32(c.r[v0], g.read32(c.r[v0].w[0]));
+    g.cycles(4);
+    set32(c.r[a0], g.read32(c.r[v0].w[0] + 256u));
+    co_await g.invoke(0x0013EE30u, 0x001D6860u);
+    set32(c.r[a3], 1u);
+    g.cycles(3);
+    if (c.r[v0].d[0] == c.r[a3].d[0]) {
+        result = 0ull;
+        g.cycles(1);
+    } else {
+        set32(c.r[a0], g.read32(base + 56u));
+        set32(c.r[a1], c.r[gp].w[0] - 31896u);
+        g.cycles(4);
+        set32(c.r[a2], c.r[gp].w[0] - 31892u);
+        co_await g.invoke(0x0015A210u, 0x001D6898u);
+        g.cycles(2);
+        co_await g.invoke(0x001363C0u, 0x001D68A0u);
+        set32(c.r[a0], g.read32(base + 56u));
+        target = method_l29(g, c.r[a0].w[0], 80u, 16u);
+        g.cycles(5);
+        set32(c.r[a1], g.read32(c.r[v0].w[0] + 12u));
+        co_await g.invoke(target, 0x001D68B4u);
+        g.cycles(2);
+        result = 0ull;
+        co_await g.loop(0x001D6870u);
+    }
+    c.r[v0].d[0] = result;
+    g.cycles(1);
+leave:
+    g.cycles(2);
+    g.cycles(4);
+    co_return c.r[v0].d[0];
+}
+
+// FUN_001D3F50 (self en a0): devuelve 1 si el pedido de +224 termino (con estado 4 borra el de +12) y las partes +216,
+// +228, +232, +240 y 001AFBF0 estan listas.
+Task func_001D3F50(Guest &g) {
+    Cpu &c = *g.c;
+    std::uint64_t self = 0ull;
+    std::uint32_t base = 0u;
+    std::uint32_t request = 0u;
+    std::uint32_t target = 0u;
+    request = g.read32(c.r[a0].w[0] + 224u);
+    g.cycles(7);
+    self = c.r[a0].d[0];
+    base = static_cast<std::uint32_t>(self);
+    if (request == 0u) goto parts;
+    set32(c.r[a0], g.read32(request + 12u));
+    g.cycles(3);
+    if (c.r[a0].d[0] == 0ull) goto second;
+    g.cycles(2);
+    co_await g.invoke(0x0025D9F0u, 0x001D3F80u);
+    g.cycles(2);
+    if (c.r[v0].d[0] != 0ull) goto arrived;
+    g.cycles(2);
+    c.r[v0].d[0] = 0ull;
+    goto check;
+second:
+    set32(c.r[a0], g.read32(request + 8u));
+    g.cycles(3);
+    if (c.r[a0].d[0] == 0ull) goto none;
+    target = method_l29(g, c.r[a0].w[0], 16u, 28u);
+    g.cycles(4);
+    co_await g.invoke(target, 0x001D3FACu);
+    g.cycles(2);
+    if (c.r[v0].d[0] != 0ull) goto none;
+    c.r[v0].d[0] = 0ull;
+    g.cycles(1);
+check:
+    g.cycles(2);
+    if (c.r[v0].d[0] != 0ull) goto parts;
+    g.cycles(2);
+    c.r[v0].d[0] = 0ull;
+    goto leave;
+none:
+    g.cycles(2);
+    c.r[v0].d[0] = 1ull;
+    co_await g.loop(0x001D3FB8u);
+    goto check;
+arrived:
+    set32(c.r[v0], g.read32(request + 12u));
+    set32(c.r[v1], 4u);
+    set32(c.r[v0], g.read32(c.r[v0].w[0]));
+    g.cycles(3);
+    g.write16(c.r[v0].w[0], static_cast<std::uint16_t>(c.r[v1].w[0]));
+    set32(c.r[a0], g.read32(request + 12u));
+    set32(c.r[v0], g.read32(c.r[a0].w[0]));
+    set32(c.r[v0], g.read32(c.r[v0].w[0] + 48u));
+    g.cycles(6);
+    if (c.r[v0].d[0] != c.r[v1].d[0]) {
+        g.cycles(2);
+        c.r[v0].d[0] = 0ull;
+        co_await g.loop(0x001D3FB8u);
+        goto check;
+    }
+    g.cycles(2);
+    if (c.r[a0].d[0] != 0ull) {
+        target = method_l29(g, c.r[a0].w[0], 36u, 8u);
+        g.cycles(4);
+        set32(c.r[a1], 1u);
+        co_await g.invoke(target, 0x001D4030u);
+    }
+    g.cycles(2);
+    g.write32(request + 12u, 0u);
+    co_await g.loop(0x001D3F90u);
+    goto second;
+parts:
+    set32(c.r[a0], g.read32(base + 216u));
+    g.cycles(3);
+    if (c.r[a0].d[0] != 0ull) {
+        target = method_l29(g, c.r[a0].w[0], 768u, 364u);
+        g.cycles(4);
+        co_await g.invoke(target, 0x001D3FE4u);
+        g.cycles(2);
+        if (c.r[v0].d[0] == 0ull) goto failed;
+    }
+    set32(c.r[v0], g.read32(base + 228u));
+    g.cycles(3);
+    if (c.r[v0].d[0] != 0ull) {
+        set32(c.r[a0], g.read32(c.r[v0].w[0]));
+        target = method_l29(g, c.r[a0].w[0], 276u, 28u);
+        g.cycles(5);
+        co_await g.invoke(target, 0x001D4068u);
+        g.cycles(2);
+        if (c.r[v0].d[0] == 0ull) goto failed;
+    }
+    set32(c.r[a0], g.read32(base + 232u));
+    g.cycles(3);
+    if (c.r[a0].d[0] != 0ull) {
+        target = method_l29(g, c.r[a0].w[0], 12u, 32u);
+        g.cycles(4);
+        co_await g.invoke(target, 0x001D4094u);
+        g.cycles(2);
+        if (c.r[v0].d[0] == 0ull) goto failed;
+    }
+    set32(c.r[a0], g.read32(base + 240u));
+    g.cycles(3);
+    if (c.r[a0].d[0] != 0ull) {
+        target = method_l29(g, c.r[a0].w[0], 116u, 20u);
+        g.cycles(4);
+        co_await g.invoke(target, 0x001D40C0u);
+        g.cycles(2);
+        if (c.r[v0].d[0] == 0ull) goto failed;
+    }
+    g.cycles(2);
+    c.r[a0].d[0] = self;
+    co_await g.invoke(0x001AFBF0u, 0x001D40D8u);
+    g.cycles(2);
+    if (c.r[v0].d[0] == 0ull) goto failed;
+    set32(c.r[v0], 1u);
+    g.cycles(1);
+    goto leave;
+failed:
+    g.cycles(2);
+    c.r[v0].d[0] = 0ull;
+leave:
+    g.cycles(5);
+    co_return c.r[v0].d[0];
+}
+
+// FUN_00333410: recorre la lista de ordenes (puntero en +4) hasta un puntero nulo o una orden 9, saltando con FUN_00333520;
+// una orden 11 o pasarse del tope anulan el puntero. Despues salta una orden mas y devuelve objeto + 14.
+Task func_00333410(Guest &g) {
+    Cpu &c = *g.c;
+    const std::uint64_t self = c.r[a0].d[0];
+    const std::uint32_t object = c.r[a0].w[0];
+    g.cycles(4);
+    for (;;) {
+        set32(c.r[a0], g.read32(object + 4u));
+        g.cycles(1);
+        for (;;) {
+            c.r[v0].d[0] = c.r[a0].d[0] != 0u ? 1u : 0u;
+            c.r[v0].d[0] ^= 1u;
+            g.cycles(4);
+            if (c.r[v0].d[0] != 0u) goto last;
+            c.r[v1].d[0] = g.read16(c.r[a0].w[0]);
+            set32(c.r[v0], 9u);
+            g.cycles(4);
+            if (c.r[v1].d[0] == c.r[v0].d[0]) goto last;
+            g.cycles(2);
+            if (c.r[a0].d[0] == 0u) break;
+            set32(c.r[v0], 11u);
+            g.cycles(3);
+            if (c.r[v1].d[0] == c.r[v0].d[0] || !count_command_l29(g, object)) {
+                g.cycles(2);
+                g.write32(object + 4u, 0u);
+                break;
+            }
+            skip_command_l29(g, self);
+            co_await g.invoke(0x00333520u, 0x00333494u);
+            g.cycles(2);
+            set32(c.r[a0], g.read32(object + 4u));
+            co_await g.loop(0x00333424u);
+        }
+        co_await g.loop(0x00333420u);
+    }
+last:
+    g.cycles(2);
+    if (c.r[a0].d[0] != 0u) {
+        c.r[v1].d[0] = g.read16(c.r[a0].w[0]);
+        set32(c.r[v0], 11u);
+        g.cycles(4);
+        if (c.r[v1].d[0] != c.r[v0].d[0] && count_command_l29(g, object)) {
+            skip_command_l29(g, self);
+            co_await g.invoke(0x00333520u, 0x003334FCu);
+            g.cycles(2);
+            set32(c.r[v0], object + 14u);
+            g.cycles(4);
+            co_return c.r[v0].d[0];
+        }
+        g.write32(object + 4u, 0u);
+        g.cycles(1);
+    }
+    set32(c.r[v0], object + 14u);
+    g.cycles(5);
+    co_return c.r[v0].d[0];
+}
+
+// FUN_003B2BF0: segun el estado de +0. Con 1, si el metodo +120 del miembro +88 devuelve algo distinto de cero, borra los
+// miembros +64 (salvo con +68 puesto), +76, +80, +84 y +88 y llama a FUN_00136940; con otro valor llama a FUN_003B27A0.
+// Devuelve v0.
+Task func_003B2BF0(Guest &g) {
+    Cpu &c = *g.c;
+    set32(c.r[v0], 1u);
+    c.r[v1].d[0] = g.read16(c.r[a0].w[0]);
+    g.cycles(7);
+    const std::uint64_t self = c.r[a0].d[0];
+    const std::uint32_t object = c.r[a0].w[0];
+    if (c.r[v1].d[0] == c.r[v0].d[0]) {
+        set32(c.r[a0], g.read32(object + 88u));
+        const std::uint32_t poll = method_l29(g, c.r[a0].w[0], 56u, 120u);
+        g.cycles(5);
+        co_await g.invoke(poll, 0x003B2C30u);
+        g.cycles(2);
+        if (c.r[v0].d[0] != 0u) {
+            set32(c.r[a0], g.read32(object + 64u));
+            g.cycles(3);
+            if (c.r[a0].d[0] != 0u) {
+                c.r[v0].d[0] = g.read8(object + 68u);
+                g.cycles(3);
+                if (c.r[v0].d[0] == 0u) {
+                    g.cycles(2);
+                    if (c.r[a0].d[0] != 0u) {
+                        const std::uint32_t destroy = method_l29(g, c.r[a0].w[0], 12u, 8u);
+                        g.cycles(4);
+                        set32(c.r[a1], 1u);
+                        co_await g.invoke(destroy, 0x003B2C68u);
+                    }
+                }
+            }
+            g.write32(object + 64u, 0u);
+            g.cycles(4);
+            std::uint32_t destroy = 0;
+            if (member_to_delete_l29(g, object + 76u, 16u, 8u, destroy)) co_await g.invoke(destroy, 0x003B2C88u);
+            g.write32(object + 76u, 0u);
+            g.cycles(3);
+            set32(c.r[a0], g.read32(object + 80u));
+            co_await g.invoke(0x00100380u, 0x003B2C94u);
+            g.write32(object + 80u, 0u);
+            g.cycles(3);
+            set32(c.r[a0], g.read32(object + 84u));
+            co_await g.invoke(0x00100400u, 0x003B2CA0u);
+            g.write32(object + 84u, 0u);
+            g.cycles(4);
+            if (member_to_delete_l29(g, object + 88u, 56u, 44u, destroy)) co_await g.invoke(destroy, 0x003B2CC0u);
+            c.r[a0].d[0] = self;
+            g.cycles(3);
+            g.write32(object + 88u, 0u);
+            co_await g.invoke(0x00136940u, 0x003B2CCCu);
+            g.cycles(2);
+        } else {
+            g.cycles(1);
+        }
+    } else {
+        g.cycles(2);
+        if (c.r[v1].d[0] != 0u) {
+            g.cycles(2);
+            c.r[a0].d[0] = self;
+        } else {
+            c.r[a0].d[0] = self;
+            g.cycles(1);
+        }
+        g.cycles(2);
+        co_await g.invoke(0x003B27A0u, 0x003B2CE0u);
+        g.cycles(2);
+        co_await g.loop(0x003B2CCCu);
+        g.cycles(2);
+    }
+    g.cycles(3);
+    co_return c.r[v0].d[0];
+}

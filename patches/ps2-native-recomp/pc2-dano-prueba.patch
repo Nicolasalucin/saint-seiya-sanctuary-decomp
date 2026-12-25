@@ -1,0 +1,19 @@
+--- a/tests/armor_damage.cpp
++++ b/tests/armor_damage.cpp
+@@ -4,6 +4,7 @@
+ #include "../runtime/src/gs/armor_damage_types.hpp"
+ 
+ #include <cstdio>
++#include <limits>
+ 
+ using namespace ps2::gs::damage;
+ 
+@@ -45,7 +46,7 @@
+         check(step == (lost > 90 ? 3u : lost > 60 ? 2u : lost > 25 ? 1u : 0u) && step >= last, "the steps of the cracks", static_cast<unsigned>(lost));
+         last = step;
+     }
+-    check(step_of(-5.0f) == 0 && step_of(1e9f) == 3 && step_of(0.0f / 0.0f * 0.0f) == 0, "a life out of its range");
++    check(step_of(-5.0f) == 0 && step_of(1e9f) == 3 && step_of(std::numeric_limits<float>::quiet_NaN()) == 0, "a life out of its range");
+ 
+     const std::vector<Knight> rows = read_knights("30,10,0.5,-1,-1,2.1.1.0.0,-,3.99.99.9.200,-,77.1.1.1.1;this is not a row;999,0,1,1,1,-,-,-,-,-;31,5,-1,-1,-1,-,-,-,-,-");
+     check(rows.size() == 2, "a row that is not one is left out");

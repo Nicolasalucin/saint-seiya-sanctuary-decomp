@@ -1,0 +1,284 @@
+diff --git a/runtime/src/vu_micro.cpp b/runtime/src/vu_micro.cpp
+--- a/runtime/src/vu_micro.cpp
++++ b/runtime/src/vu_micro.cpp
+@@ -564,7 +564,10 @@
+     g_kicks[g_kick_count++ & 7u] = KickNote{first, count, g_trace_vu1_pc & 16383u, cut || !done};
+     if (harness::active() && u.data == g_vu1_mem && harness::kicked(u.data, qwords, first, count)) return;
+     if (count) {
+-        if (first + count <= qwords) gif::transfer(1, u.data + first * 16, count);
++        static const bool meshes = gif::mesh_on();
++        if (first + count <= qwords) {
++            if (!meshes || cut || !done || !gif::mesh(u.data + first * 16, count, g_trace_vu1_pc & 16383u)) gif::transfer(1, u.data + first * 16, count);
++        }
+         else xgkick_wrapped(u, first, count);
+     }
+     // More than the whole memory is never a real packet: the GIF met a "tag" that is not one. The packet ends with this kick, as the
+@@ -1669,6 +1672,13 @@
+     std::fclose(f);
+ }
+ 
++// The PS2_VU_TIME report, for a host that ends with _Exit (which runs no atexit); the host calls it once, at the end.
++void time_report_now() {
++    if (!std::getenv("PS2_VU_TIME")) return;
++    time_report();
++    gif::mesh_report();
++}
++
+ void state(ps2::state::Stream &s) {
+     s.tag("vu");
+     s.pod(g_vu1);
+diff --git a/runtime/src/gs/gif.cpp b/runtime/src/gs/gif.cpp
+--- a/runtime/src/gs/gif.cpp
++++ b/runtime/src/gs/gif.cpp
+@@ -13,6 +13,7 @@
+ #include <cstdio>
+ #include <cstdlib>
+ #include <cstring>
++#include <map>
+ #include <mutex>
+ #include <vector>
+ 
+@@ -114,6 +115,8 @@
+ // The data of this message are a gs::TripTicket standing for qwc quadwords of image data: a depth download's bytes, sent back
+ // unchanged (gs.cpp).
+ constexpr int kTripFlag = 0x200;
++// The data of this message are a triangle strip already decoded by mesh(): the GIF tag, qwc gs::Vertex and one byte each (1: it draws).
++constexpr int kMeshFlag = 0x400;
+ 
+ // Signs that the GIF is reading something that is not a packet (vertex data taken for a tag, which then sprays the rest over random
+ // registers): writes to GS registers that do not exist, and XGKICK packets without an end. A game does neither on purpose. Counted
+@@ -395,7 +398,21 @@
+     for (Path &p : g_paths) p = Path{};
+ }
+ 
++namespace {
++const bool g_timed = std::getenv("PS2_VU_TIME") != nullptr;
++std::uint64_t g_path1_ticks = 0, g_path1_messages = 0;
++struct PathTimer {  // the drawing thread's time in PATH1 messages, only with PS2_VU_TIME
++    const bool on;
++    const std::uint64_t from;
++    explicit PathTimer(int path) : on(g_timed && (path & 3) == 1), from(on ? __builtin_readcyclecounter() : 0) {}
++    ~PathTimer() {
++        if (on) g_path1_ticks += __builtin_readcyclecounter() - from, ++g_path1_messages;
++    }
++};
++}  // namespace
++
+ void render(int path, const std::uint8_t *data, std::uint32_t qwc) {
++    const PathTimer timer(path);
+     gs::trace::g_path = path & 3;  // one store a message; the draw trace prints it with each shape
+     if (path & kTripFlag) [[unlikely]] {
+         path &= 3;
+@@ -413,6 +430,16 @@
+         walk(p, none.empty() ? bytes.data() : none.data(), qwc, sink);
+         return;
+     }
++    if (path & kMeshFlag) {
++        Reg128 tag;
++        std::memcpy(&tag, data, 16);
++        ++g_tags[1][0];
++        g_last_tag[1][0] = tag.d[0];
++        g_last_tag[1][1] = tag.d[1];
++        const std::uint8_t *vertices = data + 16;
++        gs::draw_strip((tag.d[0] >> 47) & 0x7FFu, reinterpret_cast<const gs::Vertex *>(vertices), vertices + qwc * sizeof(gs::Vertex), qwc);
++        return;
++    }
+     if (path & kEndPacket) [[unlikely]] {
+         path &= 3;
+         note(g_runaway[path], path, 0, 0, qwc);  // qwc carries the kick address here
+@@ -486,6 +513,84 @@
+     h.data.insert(h.data.end(), data, data + static_cast<std::size_t>(qwc) * 16);
+ }
+ 
++bool mesh_on() {
++    static const bool on = [] { const char *e = std::getenv("PS2_NATIVE_MALLAS"); return e && e[0] == '1'; }();
++    return on;
++}
++
++namespace {
++struct MeshRow {
++    std::uint64_t lists = 0, vertices = 0, other = 0;
++};
++std::map<std::uint32_t, MeshRow> g_mesh_rows;  // by entry address of the program; only the thread that runs VU1 writes them
++}  // namespace
++
++bool mesh(const std::uint8_t *data, std::uint32_t qwc, std::uint32_t entry) {
++    std::uint64_t tag, regs;
++    std::memcpy(&tag, data, 8);
++    std::memcpy(&regs, data + 8, 8);
++    const std::uint32_t n = static_cast<std::uint32_t>(tag) & 0x7FFFu;
++    // EOP, PRE, PACKED, three registers; PRIM: a strip (4) with texture by ST (not UV)
++    constexpr std::uint64_t kMask = (1ull << 15) | (1ull << 46) | (0x107ull << 47) | (0x3Full << 58);
++    constexpr std::uint64_t kWant = (1ull << 15) | (1ull << 46) | (0x004ull << 47) | (0x0Cull << 58);
++    const bool fits = (tag & kMask) == kWant && (regs & 0xFFFu) == 0x412u && n && n <= 341 && qwc == 1 + n * 3 && !g_scan[1].active;
++    if (g_timed) {
++        MeshRow &row = g_mesh_rows[entry];
++        if (fits) ++row.lists, row.vertices += n;
++        else ++row.other;
++    }
++    if (!fits) return false;
++    alignas(16) static thread_local std::uint8_t buffer[16 + 341 * (sizeof(gs::Vertex) + 1) + 16];
++    std::memcpy(buffer, data, 16);
++    gs::Vertex *v = reinterpret_cast<gs::Vertex *>(buffer + 16);
++    std::uint8_t *draws = buffer + 16 + n * sizeof(gs::Vertex);
++    const std::uint8_t *at = data + 16;
++    for (std::uint32_t i = 0; i < n; ++i, at += 48) {
++        std::uint32_t w[12];
++        std::memcpy(w, at, 48);
++        gs::Vertex &p = v[i];
++        p.x = w[8] & 0xFFFFu;
++        p.y = w[9] & 0xFFFFu;
++        p.z = (w[10] >> 4) & 0xFFFFFFu;
++        p.r = static_cast<std::uint8_t>(w[4]);
++        p.g = static_cast<std::uint8_t>(w[5]);
++        p.b = static_cast<std::uint8_t>(w[6]);
++        p.a = static_cast<std::uint8_t>(w[7]);
++        std::memcpy(&p.q, &w[2], 4);
++        std::memcpy(&p.s, &w[0], 4);
++        std::memcpy(&p.t, &w[1], 4);
++        p.u = p.v = 0;  // not read: texture by ST
++        p.f = static_cast<std::uint8_t>(w[11] >> 4);
++        draws[i] = static_cast<std::uint8_t>(((w[11] >> 15) & 1u) ^ 1u);
++    }
++    Held &h = g_held;
++    if (hold_here() && h.flowing && !h.masked) {  // as transfer(): what is still held goes ahead of anything new
++        h.flowing = false;
++        release(false);
++    }
++    const std::uint32_t bytes = 16 + n * static_cast<std::uint32_t>(sizeof(gs::Vertex) + 1);
++    if (!gs::queue::active()) {
++        gs::path1_drawing(true);
++        render(1 | kMeshFlag, buffer, n);
++        gs::path1_drawing(false);
++        return true;
++    }
++    gs::queue::post(gs::queue::kGif, static_cast<std::uint32_t>(1 | kMeshFlag), n, buffer, bytes);
++    return true;
++}
++
++void mesh_report() {
++    std::uint64_t lists = 0, vertices = 0, other = 0;
++    for (const auto &[entry, row] : g_mesh_rows) {
++        lists += row.lists, vertices += row.vertices, other += row.other;
++        std::fprintf(stderr, "[mallas] entry %04X: %llu strips, %llu vertices, %llu other packets\n", entry, static_cast<unsigned long long>(row.lists),
++                     static_cast<unsigned long long>(row.vertices), static_cast<unsigned long long>(row.other));
++    }
++    std::fprintf(stderr, "[mallas] %s: %llu strips, %llu vertices, %llu other packets; drawing thread %llu ticks in %llu PATH1 messages\n", mesh_on() ? "on" : "off",
++                 static_cast<unsigned long long>(lists), static_cast<unsigned long long>(vertices), static_cast<unsigned long long>(other),
++                 static_cast<unsigned long long>(g_path1_ticks), static_cast<unsigned long long>(g_path1_messages));
++}
++
+ void transfer_ticket(int path, const gs::TripTicket &ticket, std::uint32_t qwc) {
+     transfer(path | kTripFlag, reinterpret_cast<const std::uint8_t *>(&ticket), qwc);
+ }
+diff --git a/runtime/src/gs/gif.hpp b/runtime/src/gs/gif.hpp
+--- a/runtime/src/gs/gif.hpp
++++ b/runtime/src/gs/gif.hpp
+@@ -16,6 +16,11 @@
+ void reset();
+ void stats();
+ void transfer(int path, const std::uint8_t *data, std::uint32_t qwc);
++// PS2_NATIVE_MALLAS=1: sends the XGKICK packet at `data` as a native vertex list (gs::draw_strip) when it is one tag, with EOP and PRIM, of a
++// textured triangle strip with ST, RGBAQ and XYZF2 per vertex. False, and nothing sent, for any other packet: transfer() takes it.
++bool mesh(const std::uint8_t *data, std::uint32_t qwc, std::uint32_t entry);
++bool mesh_on();
++void mesh_report();  // the counts of mesh() and the drawing thread's time in PATH1 packets (PS2_VU_TIME)
+ // qwc quadwords of image data that are a depth download's bytes sent back unchanged, as a ticket instead of the bytes (gs.cpp):
+ // VIF1 DIRECT data whose DMA came straight from those bytes, on the thread that runs VIF1 for real (vif.cpp).
+ void transfer_ticket(int path, const gs::TripTicket &ticket, std::uint32_t qwc);
+diff --git a/runtime/src/gs/gs.cpp b/runtime/src/gs/gs.cpp
+--- a/runtime/src/gs/gs.cpp
++++ b/runtime/src/gs/gs.cpp
+@@ -1127,6 +1127,61 @@
+     }
+ }
+ 
++// The same registers, vertex queue and triangles that write(0, prim) and the PACKED ST, RGBAQ, XYZF2 of each vertex leave and draw, but the
++// triangles read the list where it lies: no copy through the queue, and a PRIM equal to the one in place does not count as a change of setup.
++void draw_strip(std::uint64_t prim, const Vertex *v, const std::uint8_t *draws, std::uint32_t n) {
++    State &s = g_state;
++    if (s.prim == prim) {
++        ++g_writes[0];
++        s.count = 0;
++    } else {
++        write(0x00, prim);
++    }
++    const std::uint32_t u = static_cast<std::uint32_t>(s.uv) & 0x3FFFu, w = static_cast<std::uint32_t>(s.uv >> 16) & 0x3FFFu;
++    const auto registers = [&s](const Vertex &p) {
++        std::uint32_t q, st[2];
++        std::memcpy(&q, &p.q, 4);
++        std::memcpy(st, &p.s, 4);
++        std::memcpy(st + 1, &p.t, 4);
++        s.rgbaq = p.r | (static_cast<std::uint32_t>(p.g) << 8) | (static_cast<std::uint32_t>(p.b) << 16) | (static_cast<std::uint64_t>(p.a) << 24) |
++                  (static_cast<std::uint64_t>(q) << 32);
++        s.st = st[0] | (static_cast<std::uint64_t>(st[1]) << 32);
++        s.q = p.q;
++    };
++    bool direct = false;
++#ifdef PS2_GPU
++    direct = gpu_on() && !cpu_raster() && !trace::any() && !motion::g_recording;
++#endif
++    if (!direct) {
++        for (std::uint32_t i = 0; i < n; ++i) {
++            registers(v[i]);
++            ++g_writes[draws[i] ? 0x04 : 0x0C];
++            vertex(v[i].x, v[i].y, v[i].z, v[i].f, draws[i] != 0);
++        }
++        return;
++    }
++#ifdef PS2_GPU
++    registers(v[n - 1]);  // a draw reads the registers of the setup, none of the vertex ones
++    std::uint32_t drawn = 0, primitives = 0;
++    for (std::uint32_t i = 0; i < n; ++i) {
++        drawn += draws[i];
++        if (i < 2 || !draws[i]) continue;
++        gpu::draw(s, v + (i - 2), 3);
++        ++primitives;
++    }
++    g_writes[0x04] += drawn;
++    g_writes[0x0C] += n - drawn;
++    g_primitives += primitives;
++    const std::uint32_t keep = std::min(n, 2u);
++    for (std::uint32_t i = 0; i < keep; ++i) {
++        s.queue[i] = v[n - keep + i];
++        s.queue[i].u = u;
++        s.queue[i].v = w;
++    }
++    s.count = static_cast<int>(keep);
++#endif
++}
++
+ static void write_packed_generic(std::uint32_t reg, const Reg128 &q) {
+     State &s = g_state;
+     static const char *const seq = std::getenv("PS2_TRACE_GSSEQ");
+diff --git a/runtime/src/gs/gs.hpp b/runtime/src/gs/gs.hpp
+--- a/runtime/src/gs/gs.hpp
++++ b/runtime/src/gs/gs.hpp
+@@ -65,6 +65,8 @@
+ int download_left();
+ void write_packed(std::uint32_t reg, const Reg128 &q);
+ void write_packed_run(const std::uint8_t *data, std::uint32_t count, std::uint64_t regs, std::uint32_t nreg, std::uint32_t reg);
++// A triangle strip already decoded (gif::mesh, PS2_NATIVE_MALLAS=1): the PRIM value, `n` vertices and, per vertex, 1 when it draws.
++void draw_strip(std::uint64_t prim, const Vertex *v, const std::uint8_t *draws, std::uint32_t n);
+ void write_image(const std::uint8_t *data, std::uint32_t qwords);
+ void read_image(std::uint8_t *data, std::uint32_t qwords);
+ // Deferred downloads (gs.cpp, namespace defer; Saint Seiya port, F-0045): the next read_image() into the game's memory at address is
+diff --git a/host/main.cpp b/host/main.cpp
+--- a/host/main.cpp
++++ b/host/main.cpp
+@@ -10,6 +10,7 @@
+ #include "ps2/system.hpp"
+ #include "ps2/ee_live.hpp"
+ #include "ps2/vu_live.hpp"
++namespace ps2::vu { void time_report_now(); }  // runtime/src/vu_micro.cpp: PS2_VU_TIME, as _Exit runs no atexit
+ #include "switch_file.hpp"
+ 
+ #include "big_stack_thread.hpp"
+@@ -827,6 +828,7 @@
+     if (const char *vu_profile = std::getenv("PS2_PROFILE_VU")) write_profile(vu_profile);
+     if (draw_profile) write_profile(draw_profile);
+ #endif
++    ps2::vu::time_report_now();
+     std::fflush(nullptr);
+ #ifdef PS2_PGO_GEN
+     __llvm_profile_write_file();

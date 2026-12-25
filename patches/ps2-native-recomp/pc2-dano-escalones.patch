@@ -1,0 +1,201 @@
+--- a/runtime/src/vu_wounds.inc
++++ b/runtime/src/vu_wounds.inc
+@@ -254,7 +254,11 @@
+     std::uint32_t on = 0, still = 0;
+     float off = 0.0f;  // how far from the floor the lowest corner of the ones at rest is
+     for (const Piece &p : g_pieces) if (p.on) { ++on; if (p.rest) ++still, off = std::max(off, std::fabs(p.p[1] - lowest(p))); }
+-    if (on) std::fprintf(stderr, "[pedazos] reloj %u vivos=%u quietos=%u separacion=%.4f\n", g_clock, on, still, off);
++    std::uint32_t drops = 0, stains = 0;
++    for (const Drop &d : g_drops) drops += d.life != 0;
++    for (const Stain &s : g_stains) stains += s.life != 0;
++    if (on || drops || stains)
++        std::fprintf(stderr, "[pedazos] reloj %u vivos=%u quietos=%u separacion=%.4f gotas=%u manchas=%u\n", g_clock, on, still, off, drops, stains);
+ }
+ 
+ // ------------------------------------------------------------------------------------------------------------ the fight
+@@ -289,10 +293,10 @@
+     if (breaks) f.loss += lost;
+     if (breaks && lands && !again) ++f.hits;
+     f.dirty = true;
+-    const auto crosses = [&](float limit) { return f.worst >= limit && f.hp < limit; };  // only once each
+-    const std::uint32_t crossed = crosses(25.0f) ? 26u : crosses(50.0f) ? 16u : crosses(75.0f) ? 9u : 0u;
++    static constexpr std::uint32_t kBroken[] = {0, 9, 16, 26};  // the pieces of each step, once in a fight
++    const std::uint32_t step = dmg::step_of(100.0f - f.hp), crossed = step > dmg::step_of(100.0f - f.worst) ? kBroken[step] : 0u;
+     if (gs::armor_damage()) f.shed += breaks ? std::max<std::uint32_t>(crossed, again ? 0u : blow.sheds + (lands ? 4u * f.grade : 0u)) : crossed == 26u ? 8u : 0u;
+-    f.grade = f.hp < 25.0f ? 3 : f.hp < 50.0f ? 2 : f.hp < 75.0f ? 1 : 0;
++    f.grade = static_cast<std::uint8_t>(step);
+     if (lands && breaks) f.grade = std::max<std::uint8_t>(f.grade, 2);  // a Big Bang Attack takes whole plates
+     const bool spills = gs::bba_blood() && !again && ((lands && blow.bleeds) || gs::bba_blood() >= 2);
+     if (again || (blow.marks == 0 && !spills)) return;
+@@ -582,7 +586,7 @@
+         }
+     }
+ 
+-    const std::uint32_t stage = std::min<std::uint32_t>(3u, (f.loss > 75.0f ? 3u : f.loss > 50.0f ? 2u : f.loss > 25.0f ? 1u : 0u) + f.hits);
++    const std::uint32_t stage = std::min<std::uint32_t>(3u, dmg::step_of(f.loss) + f.hits);
+     if (gs::armor_damage() && (stage || f.levels)) {
+         publish(f, stage);
+         struct { std::uint16_t bone; std::uint8_t group; } found[32];
+--- a/runtime/src/gs/armor_damage_types.hpp
++++ b/runtime/src/gs/armor_damage_types.hpp
+@@ -19,9 +19,18 @@
+     kBurn,    // wide scorched patches
+     kIce,     // pale patches without shine
+     kCut,     // a thin slash
+-    kMental,  // no mark: a little less shine
++    kMental,  // no mark: patches with less shine
+     kTypes
+ };
++
++// The armour breaks in three steps: hairlines, open cracks and plates that come off, by how much of its 100 of life the fighter has lost
++inline constexpr float kSteps[] = {25.0f, 60.0f, 90.0f};
++constexpr std::uint32_t step_of(float lost) {
++    std::uint32_t step = 0;
++    for (const float limit : kSteps) step += lost > limit;
++    return step;
++}
++static_assert(step_of(25.0f) == 0 && step_of(30.0f) == 1 && step_of(70.0f) == 2 && step_of(95.0f) == 3);
+ 
+ struct Blow {
+     Type type;
+--- a/runtime/src/gs/gpu/hwdraw.wgsl
++++ b/runtime/src/gs/gpu/hwdraw.wgsl
+@@ -490,9 +490,8 @@
+     let burn = min(f32((levels >> 16u) & 15u) / 9.0, 1.0);
+     let ice = min(f32((levels >> 20u) & 15u) / 9.0, 1.0);
+     let mental = min(f32((levels >> 28u) & 15u) / 9.0, 1.0);
+-    dull = 0.10 * stage + 0.15 * mental;
+     if ((in.dcode & 128u) != 0u) {  // the triangle spans two bones: there is no place to draw at, only the wear
+-        dull = min(dull + 0.35 * max(burn, max(ice, 0.6 * bolt)), 0.9);
++        dull = 0.35 * max(burn, max(ice, 0.6 * bolt));
+         coat(vec3<f32>(0.05, 0.045, 0.045), 0.22 * max(burn, bolt));
+         coat(vec3<f32>(0.62, 0.75, 0.86) * light, 0.25 * ice);
+         return;
+@@ -501,7 +500,12 @@
+     let near = facing * (1.0 - smoothstep(0.22, 0.45, px));  // and far away
+     let rough = vec3<f32>(noise(p * 1.7), noise(p * 1.7 + 19.0), noise(p * 1.7 + 37.0)) - 0.5;
+     let groove = metal * 0.09 * light + vec3<f32>(0.016, 0.012, 0.013);  // the dark of a crack keeps a little of the metal
+-    // What covers the armour in patches; together they never hide more than half of it
++    // What covers the armour in patches; together they never hide more than half of it. The shine is lost only where something is drawn: between the
++    // patches and the cracks the metal is the one of a whole armour, to the last bit
++    if (mental > 0.0) {
++        let from_ = 0.74 - 0.30 * mental;
++        dull = 0.55 * smoothstep(from_, from_ + 0.18, noise(p * 0.45 + 61.0));
++    }
+     if (burn > 0.0) {
+         let n = 0.65 * noise(p * 0.32 + 11.0) + 0.35 * noise(p * 0.95 + 3.0) + 0.12 * rough.x;
+         let from_ = 0.72 - 0.34 * burn;
+@@ -538,25 +542,28 @@
+         coat(vec3<f32>(0.055, 0.042, 0.040), 0.80 * near * line(ridge, w, px));
+     }
+     // The cracks of the life it has lost
+-    if (stage > 0.0) {
++    if (stage > 0.0 && facing > 0.0) {
+         let q = p + 0.35 * rough;
+-        let share = 0.16 + 0.17 * stage + 0.25 * heavy;
++        let open = min(stage - 1.0, 1.0);  // from the second step they join up and go on without a break
++        let ruin = max(stage - 2.0, 0.0);  // the last one: it is falling apart
++        let share = 0.16 + 0.17 * stage + 0.15 * open + 0.25 * heavy;
+         let long = cells(q * 0.17 + 9.0);
+-        let w = (0.022 + 0.014 * stage + 0.022 * heavy) * smoothstep(0.30, 0.62, noise(p * 0.6 + 57.0)) * thin_limb;
++        let w = (0.018 + 0.018 * stage + 0.008 * ruin + 0.022 * heavy) * smoothstep(0.30 - 0.16 * open, 0.62 - 0.12 * open, noise(p * 0.6 + 57.0)) * thin_limb;
+         let e = long.x / 0.17;
+         let on = near * select(0.0, 1.0, long.y < share);
+         coat(lip, 0.55 * on * line(abs(e - 1.8 * w), w, px) * smoothstep(0.02, 0.05, w));
+         coat(groove, 0.90 * on * line(e, w, px));
++        dull = max(dull, 0.6 * on * line(e, 3.0 * w, px));
+         if (stage > 1.0) {
+             let small = cells(q * 0.42 + 5.1);
+             // Where a plate came off: the same metal, raw and darker, and its broken border catching the light
+-            let gone = facing * select(0.0, 1.0, small.z < 0.05 * (stage - 1.0) + 0.05 * heavy);
++            let gone = facing * select(0.0, 1.0, small.z < 0.08 + 0.07 * ruin + 0.05 * heavy);
+             let from_ = small.x / 0.42;
+             coat(metal * 0.36 * light * (0.85 + 0.6 * rough.y), 0.62 * gone * smoothstep(0.03, 0.12, from_));
+             coat(lip, 0.70 * gone * near * line(abs(from_ - 0.07), 0.035, px));
+             dull = max(dull, 0.8 * gone * smoothstep(0.05, 0.15, from_));
+-            let v = 0.55 * w;
+-            coat(groove, 0.80 * near * select(0.0, 1.0, small.y < 0.45 * share) * line(small.x / 0.42, v, px));
++            let v = 0.75 * w;
++            coat(groove, 0.80 * near * select(0.0, 1.0, small.y < (0.70 + 0.15 * ruin) * share) * line(small.x / 0.42, v, px));
+         }
+     }
+     // The marks of each blow on this bone
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -360,6 +360,9 @@
+ # The normals of the armours against plain geometry: ninja ps2normal
+ add_executable(ps2normal EXCLUDE_FROM_ALL tests/normal.cpp)
+ 
++# The table of what each attack does to an armour: ninja ps2armordamage
++add_executable(ps2armordamage EXCLUDE_FROM_ALL tests/armor_damage.cpp)
++
+ # The live card path against the painter, for the states the shader blends by itself: ninja ps2hwlive
+ if(NOT EMSCRIPTEN AND EXISTS "${PS2_WGPU_DIR}/lib/libwgpu_native.a")
+     add_executable(ps2hwlive EXCLUDE_FROM_ALL tests/hwlive.cpp)
+diff --git a/tests/armor_damage.cpp b/tests/armor_damage.cpp
+new file mode 100644
+--- /dev/null
++++ b/tests/armor_damage.cpp
+@@ -0,0 +1,62 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++// ps2armordamage: the table of what each attack does to an armour (runtime/src/gs/armor_damage_types.hpp): a row for each of the 24 characters, every
++// number inside what the pools and the words of the shader hold, the three steps of the cracks, and the rows of PS2_CHARACTERS, also broken ones.
++#include "../runtime/src/gs/armor_damage_types.hpp"
++
++#include <cstdio>
++
++using namespace ps2::gs::damage;
++
++namespace {
++int bad = 0;
++void check(bool right, const char *what, unsigned id = 0) {
++    if (right) return;
++    ++bad;
++    std::fprintf(stderr, "wrong: %s (id %u)\n", what, id);
++}
++void fits(const Knight &k) {
++    for (const Blow *b : {&k.normal, &k.tech, &k.bba[0], &k.bba[1], &k.bba[2]}) {
++        check(b->type < kTypes, "the type", k.id);
++        check(b->grows <= 15, "what it adds has 4 bits", k.id);
++        check(b->marks <= 15 && b->bleeds <= 1 && b->sheds <= 96, "marks, blood and pieces inside their pools", k.id);
++        check(b->type != kMental || (b->marks == 0 && b->bleeds == 0 && b->sheds == 0), "an attack on the mind leaves nothing on the metal", k.id);
++    }
++    for (const float c : k.metal) check(c > 0.0f && c <= 1.0f, "the colour of the metal", k.id);
++}
++}  // namespace
++
++int main() {
++    unsigned seen = 0;
++    for (const Knight &k : kKnights) {
++        check(k.id < 24 && !(seen >> k.id & 1u), "one row for each character", k.id);
++        seen |= 1u << k.id;
++        fits(k);
++    }
++    check(seen == 0xFFFFFFu, "the 24 characters are there");
++    check(knight(200).id == kKnights[0].id, "who is not in the table is the first one");
++
++    const Knight &milo = knight(10);
++    check(milo.normal.type == kNeedle && milo.tech.type == kNeedle && milo.bba[1].type == kNeedle && milo.bba[2].type == kNeedle, "Milo leaves needles", 10);
++    check(milo.bba[1].marks == 6 && milo.bba[2].marks == 8, "6 and 8 needles in his Big Bang Attacks", 10);
++
++    std::uint32_t last = 0;
++    for (int lost = 0; lost <= 100; ++lost) {
++        const std::uint32_t step = step_of(static_cast<float>(lost));
++        check(step == (lost > 90 ? 3u : lost > 60 ? 2u : lost > 25 ? 1u : 0u) && step >= last, "the steps of the cracks", static_cast<unsigned>(lost));
++        last = step;
++    }
++    check(step_of(-5.0f) == 0 && step_of(1e9f) == 3 && step_of(0.0f / 0.0f * 0.0f) == 0, "a life out of its range");
++
++    const std::vector<Knight> rows = read_knights("30,10,0.5,-1,-1,2.1.1.0.0,-,3.99.99.9.200,-,77.1.1.1.1;this is not a row;999,0,1,1,1,-,-,-,-,-;31,5,-1,-1,-1,-,-,-,-,-");
++    check(rows.size() == 2, "a row that is not one is left out");
++    if (rows.size() == 2) {
++        check(rows[0].id == 30 && rows[0].metal[0] == 0.5f && rows[0].metal[1] == milo.metal[1], "a colour or the one of its base", 30);
++        check(rows[0].bba[0].type == kBolt && rows[0].bba[0].grows == 15 && rows[0].bba[0].sheds == 96, "numbers too big stop at the most there is", 30);
++        check(rows[0].bba[2].type == milo.bba[2].type, "a type that does not exist leaves the one of its base", 30);
++        check(rows[1].id == 31 && rows[1].bba[0].sheds == 28, "a row with only dashes is its base", 31);
++        for (const Knight &k : rows) fits(k);
++    }
++    check(read_knights(nullptr).empty() && read_knights("").empty(), "without the variable, none");
++    std::fprintf(stderr, bad ? "%d wrong\n" : "the table of the damage is right\n", bad);
++    return bad != 0;
++}

@@ -13,6 +13,8 @@ Dentro de un mod, cada archivo va con **la misma ruta** que tiene en `assets/`. 
 - **Imágenes**: `.png` con el nombre de la imagen que reemplazan, al tamaño original o a 2x, 4x u 8x.
 - Cualquier otro archivo del juego: con su nombre original.
 
+La carpeta `characters/` es distinta: lleva un `.ini` por personaje. Ver `docs/MODDING_PERSONAJES.md`.
+
 Para ver las rutas y los nombres, `saintseiya.exe --export-mod-base` escribe en `mod_templates/` todos los sonidos en `.wav` y todas las
 imágenes en `.png`, sacados de **tu** copia del juego (unos 4 GB). Es material del juego: usalo para trabajar y **no lo publiques**. En un mod
 van solo los archivos que hiciste vos.

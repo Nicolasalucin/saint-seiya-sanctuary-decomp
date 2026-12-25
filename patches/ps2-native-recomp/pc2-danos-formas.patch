@@ -1,0 +1,430 @@
+diff --git a/runtime/src/vu_wounds.inc b/runtime/src/vu_wounds.inc
+--- a/runtime/src/vu_wounds.inc
++++ b/runtime/src/vu_wounds.inc
+@@ -12,20 +12,21 @@
+ struct Mark {  // where a blow fell, in the space of the bone that carries it
+     float p[3], own[3];  // own: the vertex it was put next to, which finds the bone again after a while without drawing
+     float n[3], d[3];  // the normal of the metal and which way was down, both of length 1
+-    float seen[3];  // where it was from the root of the fighter when its bone last passed
++    float seen[3][3];  // where it was from the root of the fighter when its bone last passed, and 2 units along n and along d: they tell a bone from another
+     std::uint16_t bone, alias[3];  // the bone's matrix in VU1 memory, and others where the same one was found
+     std::uint8_t aliases, group, type, radius;  // group: 1 to 31, one for each bone; radius in hundredths; type 255: none
++    std::uint8_t shape, look;  // look: the 8 bits the shader draws the shape with: which one, how many of it (2 bits each) and a seed
+ };
+ 
+ struct Aim {  // a mark on its way: the packets of some frames are searched for the vertex nearest to where it should land
+     int left = 0;
+     float best = -1e30f, across = 0.0f, up = 0.0f, local[3]{}, near[3]{}, world[3]{}, n[3]{}, d[3]{};  // up: 0 at the belt, 1 under the head
+     std::uint16_t bone = 0;
+-    std::uint8_t type = 0;
++    std::uint8_t type = 0, shape = 0, many = 0;
+     bool marks = false, spills = false, helmet = false;
+ };
+ 
+-struct Pose {  // where some bones of a fighter were in the world: skull is the middle of the hit box of its head, and size, how big
++struct Pose {  // where some bones of a fighter were in the world: skull is the middle of the hit box of its head, on the bone, and size, how big
+     float waist[3]{}, chest[3]{}, head[3]{}, skull[3]{}, size = 0.0f;
+ };
+ constexpr std::uint32_t kPoses = 8;
+@@ -41,7 +42,7 @@
+     Mark marks[dmg::kMarks];  // the first 15 for the Scarlet Needle, the rest for others; in each part the oldest goes first
+     std::uint32_t needles = 0, others = 0, slot = 0, sent = 0;  // sent: the marks its blows sent, landed or not
+     // V-blanks + 1: a Big Bang Attack landed, the last mark, and the last one in which it did its technique
+-    std::uint32_t landed = 0, marked = 0, technique = 0;
++    std::uint32_t landed = 0, marked = 0, technique = 0, action = 0;  // action: which technique
+     std::uint8_t grade = 0;  // how much armour it has lost, 0 to 3
+     std::uint8_t attack = kNothing;  // what the cinematic does to it: 0 to 2, which Big Bang Attack; kNothing; or else a throw
+     bool staged = false;  // in a cinematic, or its body is not back from it yet
+@@ -295,7 +296,8 @@
+     for (const Mark &mark : f.marks) {
+         if (mark.type == 255) continue;
+         std::memcpy(m, mark.p, sizeof mark.p);
+-        m[3] = mark.group | static_cast<std::uint32_t>(mark.type) << 8 | static_cast<std::uint32_t>(mark.radius) << 16;
++        const std::uint32_t type = mark.shape == dmg::kThorn ? dmg::kNeedle : mark.type;
++        m[3] = mark.group | type << 8 | static_cast<std::uint32_t>(mark.radius) << 16 | static_cast<std::uint32_t>(mark.look) << 24;
+         m[4] = pack(mark.n), m[5] = pack(mark.d), m += dmg::kMarkWords, ++w[3];
+     }
+ }
+@@ -307,8 +309,9 @@
+     const float at = static_cast<float>(k % 64u);
+     float x = (needle ? 0.5f : unit_hash(h)) + at * 0.7548777f, y = (needle ? 0.5f : unit_hash(h ^ 1u)) + at * 0.5698403f;
+     x -= std::floor(x), y -= std::floor(y);
++    if (blow.shape != dmg::kAsType) x = 0.35f + 0.3f * x, y = 0.78f + 0.2f * y;  // one mark with everything in it: in the middle of the chest
+     a.helmet = blow.zone == dmg::kOnHead;
+-    if (a.helmet) x = 0.5f, y = 0.8f;  // and the chest, should there be no metal there
++    if (a.helmet) x = x < 0.5f ? 0.3f : 0.7f, y = 0.8f;  // and the chest, should there be no metal there
+     a.across = (x * 2.0f - 1.0f) * (needle ? 2.1f : blow.marks > 2 ? 2.2f : 1.4f) * (0.45f + 0.55f * y), a.up = y;  // the belly is narrow
+ }
+ 
+@@ -322,8 +325,8 @@
+     const std::uint32_t w = bones + 272 * waist + 64, h = bones + 272 * head + 64, c = bones + 272 * ram<std::uint16_t>(h + 100) + 64;
+     pose.size = std::clamp(ram<float>(base + 7136), 1.1f, 1.5f);
+     for (std::uint32_t i = 0; i < 3; ++i) {
+-        pose.waist[i] = ram<float>(w + 48 + 4 * i), pose.chest[i] = ram<float>(c + 48 + 4 * i), pose.skull[i] = pose.head[i] = ram<float>(h + 48 + 4 * i);
+-        for (std::uint32_t k = 0; k < 3; ++k) pose.skull[i] += ram<float>(base + 7600 + 4 * k) * ram<float>(h + 16 * k + 4 * i);
++        pose.waist[i] = ram<float>(w + 48 + 4 * i), pose.chest[i] = ram<float>(c + 48 + 4 * i), pose.head[i] = ram<float>(h + 48 + 4 * i);
++        pose.skull[i] = ram<float>(base + 7600 + 4 * i);
+     }
+ }
+ 
+@@ -342,7 +345,10 @@
+     if (lands && breaks) f.grade = std::max<std::uint8_t>(f.grade, 2);  // a Big Bang Attack takes whole plates
+     const bool spills = gs::bba_blood() && !again && ((lands && blow.bleeds) || gs::bba_blood() >= 2);
+     if (again || (blow.marks == 0 && !spills)) return;
+-    if (blow.type != dmg::kNeedle && !lands && f.marked && now + 1 - f.marked < 15u) return;  // the fists of a flurry leave one
++    if (blow.type != dmg::kNeedle && !lands && f.marked && now + 1 - f.marked < 15u) {  // the fists of a flurry leave one
++        if (blow.shape == dmg::kFistDents) f.marked = now + 1;  // and all of them, when the mark already draws several
++        return;
++    }
+     f.marked = now + 1;
+     ++g_blows;
+     const std::uint32_t count = std::max<std::uint32_t>(1u, blow.marks), first = f.sent;
+@@ -352,7 +358,8 @@
+         for (Aim &a : f.aims) if (a.left == 0) { aim = &a; break; }
+         if (!aim) break;
+         *aim = Aim{};
+-        aim->left = 48, aim->type = blow.type, aim->marks = blow.marks != 0 && gs::armor_damage(), aim->spills = spills && i == 0;
++        aim->left = 48, aim->type = blow.type, aim->shape = blow.shape, aim->many = blow.many;
++        aim->marks = blow.marks != 0 && gs::armor_damage(), aim->spills = spills && i == 0;
+         spread(*aim, blow, blow.type == dmg::kNeedle ? first + i : i, g_blows * 31u + f.needles + f.others);
+     }
+     f.pose = Pose{}, f.unseen = 0;
+@@ -429,7 +436,7 @@
+         for (int i = 0; i < 3; ++i) f.root[i] = ram<float>(f.base + 480 + 48 + 4 * i);
+         if (t == 0 && g_clock != now) stand(f.root[1]);
+         const std::uint32_t action = ram<std::uint16_t>(f.base + 16818);
+-        if (action >= 0x801u && action <= 0x805u) f.technique = now + 1;
++        if (action >= 0x801u && action <= 0x805u) f.technique = now + 1, f.action = action;
+     }
+     for (int t = 0; t < 2; ++t) {
+         Fighter &f = g_fighters[t], &rival = g_fighters[t ^ 1];
+@@ -444,7 +451,10 @@
+             if (lands) f.landed = now + 1;
+             const dmg::Knight &who = dmg::knight(rival.id);
+             const bool technique = rival.technique && now + 1 - rival.technique < 120u;
+-            if (!again) f.blow = lands ? who.bba[f.attack] : f.attack != kNothing ? dmg::kThrow : technique ? who.tech : who.normal;
++            if (!again) {
++                f.blow = lands ? who.bba[f.attack] : f.attack != kNothing ? dmg::kThrow : technique ? who.tech : who.normal;
++                if (!lands && rival.action != 0x802u) f.blow.shape = dmg::kAsType, f.blow.many = 0;  // the technique with a shape is the one on R1 and circle
++            }
+             bool big = lands;
+             if (as && !again) {
+                 if (!turn || !*turn) turn = as;
+@@ -526,42 +536,44 @@
+ // first strips of a frame have one; a body without those bones ends up with a pose of zeros, and its marks go by the mean height of its vertices.
+ bool posed(Fighter &f, const std::uint16_t *bone, std::uint32_t n) {
+     const std::uint32_t now = g_frames.load(std::memory_order_acquire), side = static_cast<std::uint32_t>(&f - g_fighters);
++    const bool back = now - g_closed.load() < 12;  // the last pose of a cinematic can still be on its way: on the floor, or far from where the fighter is
+     for (std::uint32_t k = 0; k < n; ++k) {
+         if (k && bone[k] == bone[k - 1]) continue;
+         for (std::uint32_t age = 0; age < kPoses - 2; ++age) {
+             const Pose &p = g_poses[(now - age) % kPoses][side];
+             const float *at = vu_at(bone[k] + 38);
+             if (p.size == 0.0f || !(std::min({apart(at, p.waist), apart(at, p.chest), apart(at, p.head)}) < 1e-4f)) continue;
++            if (back && (f.root[1] - p.head[1] < 5.0f || std::hypot(p.head[0] - f.root[0], p.head[2] - f.root[2]) > 20.0f)) return false;
+             f.pose = p;
+             return true;
+         }
+     }
+-    return f.pose.size != 0.0f || ++f.unseen > 160;
++    return f.pose.size != 0.0f || (!back && ++f.unseen > 160);
+ }
+ 
+ // Whether the bone that this packet has at b is the one of the mark: `v` is its first vertex.
+ bool carries(Mark &m, const Fighter &f, std::uint16_t b, std::uint32_t v, std::uint32_t n, const float (*local)[3],
+              const std::uint16_t *bone) {
+-    bool same = m.bone == b;
+-    for (int i = 0; i < m.aliases; ++i) same |= m.alias[i] == b;
+-    float from[3];
+-    carry(b, m.p, from);
+-    for (int i = 0; i < 3; ++i) from[i] -= f.root[i];
+-    if (same) {  // the same place in VU1 memory can hold another bone in another packet
+-        bool here = apart(from, m.seen) < 9.0f;
++    float from[3][3], off = 0.0f;  // off: the most that the three points moved since the bone last passed
++    for (int j = 0; j < 3; ++j) {
++        float p[3];
++        for (int i = 0; i < 3; ++i) p[i] = m.p[i] + (j == 0 ? 0.0f : 2.0f * (j == 1 ? m.n : m.d)[i]);
++        carry(b, p, from[j]);
++        for (int i = 0; i < 3; ++i) from[j][i] -= f.root[i];
++        off = std::max(off, apart(from[j], m.seen[j]));
++    }
++    bool here = false;
++    if (m.bone == b) {  // the same place in VU1 memory can hold another bone in another packet
++        here = apart(from[0], m.seen[0]) < 9.0f;
+         for (; v < n && !here; ++v) here = bone[v] == b && apart(local[v], m.own) < 1e-10f;
+-        if (here) std::memcpy(m.seen, from, sizeof from);
+-        return here;
++    } else {  // the bone can be at another place in another packet: found once where it was, then followed from frame to frame
++        const std::uint16_t *const end = m.alias + m.aliases;
++        const bool known = std::find(static_cast<const std::uint16_t *>(m.alias), end, b) != end;
++        here = off < (known ? 0.25f : 4e-4f);
++        if (here && !known && m.aliases < 3) m.alias[m.aliases++] = b;
+     }
+-    if (m.aliases == 3 || apart(from, m.seen) > 4e-4f) return false;
+-    for (const float *way : {m.n, m.d}) {  // another place with this bone: three points agree
+-        float p[3], here[3], there[3];
+-        for (int i = 0; i < 3; ++i) p[i] = m.p[i] + 2.0f * way[i];
+-        carry(b, p, here), carry(m.bone, p, there);
+-        if (apart(here, there) > 4e-4f) return false;
+-    }
+-    m.alias[m.aliases++] = b;
+-    return true;
++    if (here) std::memcpy(m.seen, from, sizeof from);
++    return here;
+ }
+ 
+ constexpr float kApart = 0.95f;  // between two needles on the same bone
+@@ -572,7 +584,7 @@
+     const std::uint32_t h = mix32(g_blows * 77u + f.needles * 5u + f.others);
+     const float slip = std::sqrt(apart(a.local, a.near)), along = slip > 1e-4f ? std::min(0.1f + 0.5f * unit_hash(h), 0.8f / slip) : 0.0f;
+     float d[3] = {a.d[0], a.d[1], a.d[2]};
+-    if (a.type == dmg::kCut) {  // down and to a side
++    if (a.type == dmg::kCut || a.shape == dmg::kStraightCut) {  // down and to a side
+         const float side[3] = {a.d[1] * a.n[2] - a.d[2] * a.n[1], a.d[2] * a.n[0] - a.d[0] * a.n[2], a.d[0] * a.n[1] - a.d[1] * a.n[0]};
+         const float lean = (0.6f + 0.7f * unit_hash(h ^ 5u)) * ((h & 1u) != 0 ? 1.0f : -1.0f);
+         for (int i = 0; i < 3; ++i) d[i] += lean * side[i];
+@@ -580,16 +592,17 @@
+     }
+     for (int i = 0; i < 3; ++i) {
+         m.p[i] = a.local[i] + along * (a.near[i] - a.local[i]), m.own[i] = a.local[i], m.n[i] = a.n[i], m.d[i] = d[i];
+-        m.seen[i] = a.world[i];
++        for (int j = 0; j < 3; ++j) m.seen[j][i] = a.world[i] + (j == 0 ? 0.0f : 1e3f);  // the other two, when it passes
+     }
+-    m.bone = a.bone, m.aliases = 0, m.radius = static_cast<std::uint8_t>(needle ? 10.0f : 60.0f + 60.0f * unit_hash(h ^ 9u));
++    m.bone = a.bone, m.aliases = 0, m.radius = static_cast<std::uint8_t>(needle || a.shape == dmg::kThorn ? 10.0f : 60.0f + 60.0f * unit_hash(h ^ 9u));
++    m.shape = a.shape, m.look = a.shape % dmg::kThorn == 0 ? 0u : static_cast<std::uint8_t>(a.shape | (a.many & 3u) << 2 | (h >> 9 & 15u) << 4);
+     std::uint32_t used = 0;
+     std::uint8_t group = 0;
+     for (const Mark &o : f.marks) {
+         if (o.type == 255) continue;
+         used |= 1u << o.group;
+         // The same bone, if both are as far apart in the world as they are on it
+-        if (!group && o.bone == m.bone && std::fabs(std::sqrt(apart(o.seen, m.seen)) - std::sqrt(apart(o.p, m.own))) < 0.35f) group = o.group;
++        if (!group && o.bone == m.bone && std::fabs(std::sqrt(apart(o.seen[0], m.seen[0])) - std::sqrt(apart(o.p, m.own))) < 0.35f) group = o.group;
+     }
+     for (std::uint8_t g = 1; !group && g < 32; ++g) if (!(used >> g & 1u)) group = g;
+     m.group = group, m.type = a.type, f.dirty = true;
+@@ -609,8 +622,9 @@
+         }
+     }
+     if (logging())
+-        std::fprintf(stderr, "[marca] cuadro %u id %u tipo %u grupo %u hueso %u alto=%.2f medio=%.2f puntaje=%.2f p=%.2f,%.2f,%.2f\n",
+-                     g_frames.load(), f.id, static_cast<unsigned>(m.type), static_cast<unsigned>(m.group), static_cast<unsigned>(m.bone),
++        std::fprintf(stderr, "[marca] cuadro %u id %u tipo %u forma %u.%u grupo %u hueso %u alto=%.2f medio=%.2f puntaje=%.2f p=%.2f,%.2f,%.2f\n",
++                     g_frames.load(), f.id, static_cast<unsigned>(m.type), static_cast<unsigned>(m.shape), static_cast<unsigned>(a.many),
++                     static_cast<unsigned>(m.group), static_cast<unsigned>(m.bone),
+                      a.world[1], f.height - f.root[1], a.best, m.p[0], m.p[1], m.p[2]);
+     if (logging() && f.pose.size != 0.0f)
+         std::fprintf(stderr, "[hueso] cuadro %u id %u cintura %.2f cabeza %.2f casco %s\n", g_frames.load(), f.id, f.pose.waist[1] - f.root[1],
+@@ -683,16 +697,17 @@
+             float score = std::min(front, 1.6f) - std::fabs(dx * f.toward[2] - dz * f.toward[0] - a.across) - 2.0f * std::fabs(world[k][1] - at[1]) -
+                           2.0f * std::max(0.0f, std::sqrt(dx * dx + dz * dz) - 3.2f) - 4.0f * std::max(0.0f, world[k][1] - belt);
+             // The helmet goes before the chest: what hangs from the bone of the head itself, not a collar beside it, and no more than 2 over it, where there
+-            // are only horns and crests
+-            if (a.helmet && world[k][1] > pose.head[1] - 2.0f && apart(vu_at(bone[k] + 38), pose.head) < 1e-4f)
+-                if (const float far = apart(world[k], pose.skull); far < pose.size * pose.size)
+-                    score = 100.0f - far + (world[k][0] - pose.skull[0]) * f.toward[0] + (world[k][2] - pose.skull[2]) * f.toward[2];
++            // are only horns and crests. On that bone -x is up and -y ahead, in the 24: the brow, to a side of the crest, however the head hangs by then
++            const float *p = local[k];
++            const bool brow = a.helmet && p[0] > -2.0f && apart(p, pose.skull) < pose.size * pose.size && apart(vu_at(bone[k] + 38), pose.head) < 1e-4f;
++            const float to[3] = {pose.skull[0] - 0.45f, pose.skull[1] - 0.85f, pose.skull[2] + (a.across < 0.0f ? -0.40f : 0.40f)};
++            if (brow) score = 100.0f - 4.0f * apart(p, to);
+             if (score + 1.2f <= a.best) continue;
+             const std::uint16_t b = bone[k];
+             const float *raw = vu_at(top + 1 + k * stride + (two ? 2 : 1) + second[k]);
+             float normal[3] = {raw[0], raw[1], raw[2]};
+             if (!unit3(normal)) continue;
+-            for (int i = 0; i < 3; ++i) score += 1.2f * normal[i] * dot3(vu_at(b + 35 + i), f.toward);
++            for (int i = 0; i < 3; ++i) score += brow ? 0.0f : 1.2f * normal[i] * dot3(vu_at(b + 35 + i), f.toward);
+             for (std::uint32_t j = k > 2 ? k - 2 : 0; j < std::min(k + 3, n); ++j) score -= bone[j] != b ? 0.4f : 0.0f;  // between two bones it would not show
+             if (score <= a.best) continue;
+             a.best = score, a.bone = b;
+diff --git a/runtime/src/gs/armor_damage_types.hpp b/runtime/src/gs/armor_damage_types.hpp
+--- a/runtime/src/gs/armor_damage_types.hpp
++++ b/runtime/src/gs/armor_damage_types.hpp
+@@ -35,6 +35,15 @@
+ // Where on the body the marks of a blow go; a rival without a helmet takes on the chest what goes to the head
+ enum Zone : std::uint8_t { kOnTrunk, kOnHead };
+ 
++// How its marks are drawn. The first three go in the 8 bits a mark had free, with `many` and a seed (publish() in vu_wounds.inc, wound() in hwdraw.wgsl)
++enum Shape : std::uint8_t {
++    kAsType,       // as its type says
++    kFistDents,    // 4 to 6 round dents close together (3 + many), without cracks
++    kHelmetCrack,  // one point where the plate shattered, with splinters round it
++    kStraightCut,  // 1 to 3 (many) thin cuts side by side; one alone is long
++    kThorn         // the prick of a needle, but it is none: it takes no place of the 15, nor counts as one
++};
++
+ struct Blow {
+     Type type;
+     std::uint8_t grows;   // how much of the type's effect over the whole armour it adds, up to 15
+@@ -42,6 +51,8 @@
+     std::uint8_t bleeds;  // 1: with PS2_BBA_BLOOD, a Big Bang Attack of this row bleeds
+     std::uint8_t sheds;   // pieces of armour it tears off
+     Zone zone = kOnTrunk;
++    Shape shape = kAsType;
++    std::uint8_t many = 0;  // up to 3
+ };
+ 
+ struct Knight {
+@@ -55,10 +66,12 @@
+     kFrost{kIce, 3, 1, 0, 2}, kFreeze{kIce, 9, 2, 1, 18}, kSlash{kCut, 1, 1, 0, 2}, kSever{kCut, 5, 4, 1, 20};
+ // A throw has a cinematic too, but it is no Big Bang Attack: whoever does it, the stone of the floor dents one plate and some chips fly. It never bleeds.
+ inline constexpr Blow kThrow{kHeavy, 2, 1, 0, 3};
+-inline constexpr Blow kCrush{kHeavy, 5, 1, 1, 22, kOnHead};  // the Pegasus Rolling Crush drives the head into the floor
++inline constexpr Blow kCrush{kHeavy, 5, 1, 1, 22, kOnHead, kHelmetCrack};  // the Pegasus Rolling Crush drives the head into the floor
++// A rain of fists is one mark. kVolley is the technique on R1 and circle (action 0x802): the others of the same knight leave what kSmash does.
++inline constexpr Blow kMeteor{kHeavy, 5, 1, 1, 22, kOnTrunk, kFistDents, 2}, kVolley{kHeavy, 2, 1, 0, 3, kOnTrunk, kFistDents, 1};
+ 
+ inline constexpr Knight kKnights[] = {
+-    {0, {.78f, .80f, .86f}, kPunch, kSmash, {kFinish, kCrush, kFinish}},                                              // Seiya: Meteor, Rolling Crush, Comet
++    {0, {.78f, .80f, .86f}, kPunch, kVolley, {kMeteor, kCrush, kFinish}},                                             // Seiya: Meteor, Rolling Crush, Comet
+     {1, {.30f, .55f, .45f}, kPunch, kSmash, {kFinish, kFinish, kFinish}},                                             // Shiryu
+     {2, {.70f, .80f, .90f}, kPunch, kFrost, {kFreeze, kFreeze, kFreeze}},                                             // Hyoga
+     {3, {.80f, .45f, .50f}, kPunch, kPunch, {kFinish, kStorm, kFinish}},                                              // Shun
+@@ -66,22 +79,23 @@
+     {5, {.86f, .62f, .22f}, {kHeavy, 1, 1, 0, 0}, kSmash, {{kHeavy, 7, 4, 1, 28}, kFinish, kFinish}},                 // Aldebaran
+     {6, {.86f, .62f, .22f}, kPunch, kMind, {kMind, kMind, kMind}},                                                    // "???": Another Dimension
+     {7, {.84f, .60f, .24f}, kPunch, kMind, {kMind, kMind, kMind}},                                                    // Deathmask: the Hades Waves
+-    {8, {.86f, .62f, .22f}, kPunch, kShock, {{kBolt, 11, 2, 1, 20}, kStorm, kStorm}},                                 // Aiolia
++    {8, {.86f, .62f, .22f}, kPunch, kShock, {{kBolt, 11, 1, 1, 20, kOnTrunk, kFistDents, 3}, kStorm, kStorm}},        // Aiolia: Lightning Plasma
+     {9, {.88f, .66f, .26f}, kPunch, kMind, {kMind, kMind, kMind}},                                                    // Shaka: only life
+     {10, {.86f, .60f, .20f}, kSting, kSting, {kMind, {kNeedle, 4, 6, 1, 8}, {kNeedle, 6, 8, 1, 14}}},                 // Milo: Restriction, Needle, Antares
+-    {11, {.84f, .64f, .26f}, kSlash, kSlash, {kFinish, kSever, kSever}},                                              // Shura: Jumping Stone, Excalibur
++    {11, {.84f, .64f, .26f}, kSlash, kSlash, {kFinish, {kCut, 5, 1, 1, 20, kOnTrunk, kStraightCut, 1}, kSever}},      // Shura: Jumping Stone, Excalibur
+     {12, {.84f, .66f, .32f}, kPunch, kFrost, {kFreeze, kFreeze, kFreeze}},                                            // Camus
+-    {13, {.88f, .66f, .30f}, kPunch, kPunch, {kMind, {kCut, 4, 4, 1, 12}, {kNeedle, 2, 1, 1, 4}}},                    // Aphrodite
++    {13, {.88f, .66f, .30f}, kPunch, kPunch,                                                                          // Aphrodite: Piranha and Bloody Rose
++     {kMind, {kCut, 4, 1, 1, 12, kOnTrunk, kStraightCut, 3}, {kImpact, 1, 1, 1, 4, kOnTrunk, kThorn}}},
+     {14, {.88f, .64f, .22f}, kPunch, kFlame, {kMind, {kBurn, 11, 3, 1, 28}, kBlaze}},                                 // Saga
+     {15, {.86f, .64f, .26f}, kPunch, kPunch, {kFinish, kBlaze, {kBurn, 11, 3, 1, 24}}},                               // Mu
+-    {16, {.66f, .68f, .74f}, kPunch, kSmash, {kFinish, kFinish, kFinish}},                                            // Marin
+-    {17, {.50f, .40f, .62f}, kSlash, kShock, {kStorm, kStorm, kStorm}},                                               // Shaina
+-    {18, {.86f, .64f, .24f}, kPunch, kSmash, {kFinish, kFinish, {kHeavy, 7, 4, 1, 28}}},                              // Dohko
+-    {19, {.88f, .66f, .24f}, kPunch, kSmash, {kFinish, kCrush, kFinish}},                                             // Seiya of Sagittarius: the same three
++    {16, {.66f, .68f, .74f}, kPunch, kSmash, {kMeteor, kFinish, kFinish}},                                            // Marin: her 0x802 is a kick
++    {17, {.50f, .40f, .62f}, kSlash, kShock, {{kBolt, 9, 1, 1, 20, kOnTrunk, kStraightCut, 3}, kStorm, kStorm}},      // Shaina: Thunder Claw
++    {18, {.86f, .64f, .24f}, kPunch, kSmash, {kFinish, kFinish, {kHeavy, 7, 1, 1, 28, kOnTrunk, kFistDents, 3}}},     // Dohko: the last, a hundred dragons
++    {19, {.88f, .66f, .24f}, kPunch, kVolley, {kMeteor, kCrush, kFinish}},                                            // Seiya of Sagittarius: the same three
+     {20, {.62f, .55f, .72f}, kPunch, kSmash, {kFinish, kFinish, kFinish}},                                            // Misty
+-    {21, {.58f, .60f, .66f}, kPunch, kSmash, {kFinish, kFinish, kFinish}},                                            // Sho
+-    {22, {.66f, .60f, .46f}, kPunch, kSmash, {kFinish, kFinish, kFinish}},                                            // Daichi
+-    {23, {.46f, .56f, .72f}, kPunch, kSmash, {kFinish, kFinish, kFinish}},                                            // Ushio
++    {21, {.58f, .60f, .66f}, kPunch, kSmash, {kMeteor, kFinish, kFinish}},                                            // Sho: Steel Hurricane
++    {22, {.66f, .60f, .46f}, kPunch, kSmash, {kMeteor, kFinish, kFinish}},                                            // Daichi
++    {23, {.46f, .56f, .72f}, kPunch, kSmash, {kMeteor, kFinish, kFinish}},                                            // Ushio
+ };
+ 
+ // The rows of PS2_CHARACTERS (saintseiya.exe writes it from mods/characters, docs/MODDING_PERSONAJES.md): "id,base,r,g,b,N,T,1,2,3;...", where each
+diff --git a/runtime/src/gs/gpu/hwdraw.wgsl b/runtime/src/gs/gpu/hwdraw.wgsl
+--- a/runtime/src/gs/gpu/hwdraw.wgsl
++++ b/runtime/src/gs/gpu/hwdraw.wgsl
+@@ -605,11 +605,12 @@
+         }
+         let v = p - vec3<f32>(bitcast<f32>(setups[m]), bitcast<f32>(setups[m + 1u]), bitcast<f32>(setups[m + 2u]));
+         let r = length(v);
+-        if (r > 3.2) {
++        let shape = (what >> 24u) & 3u;  // 0: as its type says (enum Shape in armor_damage_types.hpp)
++        if (r > select(3.2, 2.2, shape == 1u || shape == 2u)) {
+             continue;
+         }
+         let kind = (what >> 8u) & 255u;
+-        let size = f32(what >> 16u) / 100.0;
++        let size = f32((what >> 16u) & 255u) / 100.0;
+         let n = turned(setups[m + 4u]);
+         let d = turned(setups[m + 5u]);
+         let along = normalize(d - n * dot(d, n) + vec3<f32>(1e-5));
+@@ -617,8 +618,61 @@
+         let s = vec2<f32>(dot(v, along), dot(v, side));  // down from it, and to a side
+         let front = smoothstep(0.15, 0.55, abs(dot(ng, n))) * smoothstep(1.8, 0.9, abs(dot(v, n))) * facing;
+         let turned_away = smoothstep(0.35, 0.80, abs(dot(ng, n)));  // the long rays end where a thin limb curves away
+-        let seed = f32(what >> 16u) + 3.0;
+-        if (kind == 2u) {  // the Scarlet Needle: a small prick that glows like a ruby, a fine dark rim round it and a thread of blood
++        let seed = f32((what >> 16u) & 255u) + 3.0;
++        if (shape == 1u) {  // a rain of fists: round dents in a spiral. Each pixel belongs to the nearest one, and the walls of that bowl take the light
++            let turn = f32(what >> 28u) * 0.3927;
++            let many = 3u + ((what >> 26u) & 3u);
++            let at = s + 0.10 * rough.xy;
++            let deep = 0.6 * dot(v, n);  // round on the metal, wherever it bends: not a print seen from one side
++            var to = vec2<f32>(cos(turn), sin(turn));
++            var e = 9.0;
++            var q = vec2<f32>(0.0);
++            var wide = 1.0;
++            for (var j = 0u; j < many; j++) {
++                let big = 0.36 + 0.045 * f32((j * 3u) % 4u);
++                let o = (at - to * (0.24 + 0.19 * f32(j))) / big;
++                let far = length(vec3<f32>(o, deep / big));
++                if (far < e) {
++                    e = far;
++                    q = o;
++                    wide = big;
++                }
++                to = vec2<f32>(-0.7374 * to.x - 0.6755 * to.y, 0.6755 * to.x - 0.7374 * to.y);  // the golden angle
++            }
++            let on = smoothstep(1.8, 0.9, abs(dot(v, n))) * facing;
++            let within = 1.0 - smoothstep(1.0 - px / wide, 1.0 + px / wide, e);
++            let wall = smoothstep(0.20, 0.85, e);
++            let down = (q.x + 0.3 * q.y) / max(e, 0.05);  // -1: the upper wall, in the shade; 1: the lower one, that looks up
++            coat(metal * 0.16 * light, on * within * (0.50 + 0.44 * wall * clamp(-down, 0.0, 1.0) - 0.30 * wall * clamp(down, 0.0, 1.0)));
++            coat(lip, 0.75 * on * within * smoothstep(0.45, 0.90, e) * smoothstep(0.15, 0.85, down));
++            coat(groove, 0.85 * on * near * smoothstep(0.55, -0.35, down) * line(abs(e - 1.0) * wide, 0.030, px));  // the edge that went in
++            coat(lip, 0.40 * on * near * smoothstep(0.2, -0.7, down) * line(abs(e - 1.0) * wide - 0.055, 0.020, px));
++        } else if (shape == 2u) {  // where a helmet shattered: chips gone or sunk round the blow, and the splits that run from it
++            let shard = cells(3.7 * p + 0.61 * f32(what >> 28u));
++            let e = shard.x / 3.7;
++            let far = r + 0.35 * rough.x;
++            let here = front * (1.0 - smoothstep(0.40, 0.85, far));
++            let w = 0.017 * smoothstep(1.25, 0.35, r + 0.9 * abs(rough.z));  // they die out on the way
++            coat(metal * 0.10 * light, 0.55 * here * shard.z);  // each at its own slope
++            let gone = step(shard.y, 0.62) * (1.0 - smoothstep(0.38, 0.46, far)) * smoothstep(0.01, 0.03, e);
++            coat(metal * 0.20 * light * (0.80 + 0.8 * rough.y), 0.92 * front * gone);
++            let rays = star(s, 8.0, 2.0, 0.040, 0.85 * rough.y + 0.10 * shard.z, seed, px);
++            coat(lip, near * max(0.65 * here * line(abs(e - 1.7 * w), 0.8 * w, px), 0.65 * front * rays.y));
++            coat(groove, 0.92 * near * front * max(here * line(e, w, px), rays.x * turned_away));
++        } else if (shape == 3u) {  // straight cuts side by side, thin and clean: the nearest one is enough, without a loop
++            let many = f32((what >> 26u) & 3u);
++            let alone = many < 1.5;
++            let gap = 0.44 + select(0.0, 0.13, kind == 6u) * s.x;  // claws go together; thorns open out
++            let middle = 0.5 * (many - 1.0);
++            let j = clamp(round(s.y / max(gap, 0.1) + middle), 0.0, many - 1.0) - middle;
++            let long = select(1.25, 2.6, alone);
++            let x = (s.x - 0.25 * j) / long;
++            let t = clamp(1.0 - x * x, 0.0, 1.0);
++            let e = abs(s.y - j * gap);
++            let w = select(0.050, 0.070, alone) * t;
++            coat(lip, 0.90 * front * near * line(e, 2.3 * w, px));
++            coat(vec3<f32>(0.018, 0.014, 0.016), 0.96 * front * line(e, w, px));
++        } else if (kind == 2u) {  // the Scarlet Needle: a small prick that glows like a ruby, a fine dark rim round it and a thread of blood
+             let hole = clamp(1.2 * px, size, 1.2 * size);
+             let r = length(vec3<f32>(s, 0.7 * dot(v, n)));  // the armour curves away under it
+             let run = (s.x - hole) / 0.34;
+diff --git a/tests/armor_damage.cpp b/tests/armor_damage.cpp
+--- a/tests/armor_damage.cpp
++++ b/tests/armor_damage.cpp
+@@ -21,6 +21,9 @@
+         check(b->grows <= 15, "what it adds has 4 bits", k.id);
+         check(b->marks <= 15 && b->bleeds <= 1 && b->sheds <= 96, "marks, blood and pieces inside their pools", k.id);
+         check(b->zone == kOnTrunk || (b->zone == kOnHead && b->marks != 0), "a blow to the head leaves a mark there", k.id);
++        const bool counts = b->shape == kFistDents || b->shape == kStraightCut;
++        check(b->shape <= kThorn && b->many <= 3 && counts == (b->many != 0), "how many, in 2 bits, only for the shapes with several", k.id);
++        check(b->shape == kAsType || (b->marks == 1 && b->type != kNeedle), "a mark with a shape is one, and never a needle of the 15", k.id);
+         check(b->type != kMental || (b->marks == 0 && b->bleeds == 0 && b->sheds == 0), "an attack on the mind leaves nothing on the metal", k.id);
+     }
+     for (const float c : k.metal) check(c > 0.0f && c <= 1.0f, "the colour of the metal", k.id);
+@@ -44,8 +47,16 @@
+     for (const std::uint8_t seiya : {0, 19}) {
+         const Knight &k = knight(seiya);
+         check(k.bba[1].zone == kOnHead && k.bba[0].zone == kOnTrunk && k.bba[2].zone == kOnTrunk, "only the Rolling Crush goes to the head", seiya);
++        check(k.bba[0].shape == kFistDents && k.tech.shape == kFistDents && k.bba[1].shape == kHelmetCrack, "the shapes of Pegasus", seiya);
++        check(k.bba[2].shape == kAsType, "the Comet stays as it was", seiya);
+     }
+ 
++    for (const std::uint8_t id : {16, 8, 21, 22, 23}) check(knight(id).bba[0].shape == kFistDents, "a first Big Bang Attack of fists", id);
++    check(knight(18).bba[2].shape == kFistDents, "the hundred dragons", 18);
++    check(knight(11).bba[1].shape == kStraightCut && knight(11).bba[1].many == 1, "Excalibur is one long cut", 11);
++    check(knight(17).bba[0].shape == kStraightCut && knight(17).bba[0].many == 3, "the Thunder Claw is three", 17);
++    check(knight(13).bba[1].shape == kStraightCut && knight(13).bba[2].shape == kThorn, "the roses", 13);
++
+     std::uint32_t last = 0;
+     for (int lost = 0; lost <= 100; ++lost) {
+         const std::uint32_t step = step_of(static_cast<float>(lost));

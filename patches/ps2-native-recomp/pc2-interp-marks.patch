@@ -1,0 +1,64 @@
+diff --git a/runtime/src/gs/gs.cpp b/runtime/src/gs/gs.cpp
+--- a/runtime/src/gs/gs.cpp
++++ b/runtime/src/gs/gs.cpp
+@@ -1150,7 +1150,7 @@
+     };
+     bool direct = false;
+ #ifdef PS2_GPU
+-    direct = gpu_on() && !cpu_raster() && !trace::any() && !motion::g_recording;
++    direct = gpu_on() && !cpu_raster() && !trace::any();
+ #endif
+     if (!direct) {
+         for (std::uint32_t i = 0; i < n; ++i) {
+@@ -1166,6 +1166,10 @@
+     for (std::uint32_t i = 0; i < n; ++i) {
+         drawn += draws[i];
+         if (i < 2 || !draws[i]) continue;
++        if (motion::g_recording) [[unlikely]] {  // the recorder reads the queue; whole vertices, with the normal and the wounds they carry in u, v and wear
++            std::memcpy(static_cast<void *>(s.queue), v + (i - 2), 3 * sizeof(Vertex));
++            motion::note_draw(s, 3);
++        }
+         gpu::draw(s, v + (i - 2), 3);
+         ++primitives;
+     }
+diff --git a/runtime/src/gs/gpu/motion_match.hpp b/runtime/src/gs/gpu/motion_match.hpp
+--- a/runtime/src/gs/gpu/motion_match.hpp
++++ b/runtime/src/gs/gpu/motion_match.hpp
+@@ -88,7 +88,13 @@
+     return h;
+ }
+ 
++// A vertex of vu_native.cpp / vu_wounds.inc: u and v are no texture coordinates but its normal, its place on the bone and its wounds.
++inline bool carries(const Vertex &v) { return (v.v >> 31) != 0; }
++// A drop of blood, a stain or a loose plate of armour (the 2 bits over the 13 of z): `wear` says which one, the same in both pictures.
++inline bool debris(const Vertex &v) { return (v.u & v.v) >> 31 && (v.v >> 29 & 3u) != 0; }
++
+ inline std::uint64_t texel_key(const Vertex &v, bool fst) {
++    if (!fst && debris(v)) return 0xDEB0000000000000ull | (v.v >> 29 & 3u) << 24 | static_cast<std::uint32_t>(v.wear[0] << 16 | v.wear[1] << 8 | v.wear[2]);
+     if (fst) return (static_cast<std::uint64_t>(v.u) << 32) | v.v;
+     const float q = v.q != 0.0f ? v.q : 1.0f;
+     const auto quant = [](float x) {
+@@ -148,7 +154,7 @@
+     // have as many left of it (moving texture coordinates: water, scrolling light)
+     static std::uint64_t key(const Geometry &g, const Prim &p, std::uint64_t setup, int kind) {
+         std::uint64_t h = mix(setup, p.count);
+-        if (kind == 2) return h;
++        if (kind == 2) return debris(g.vertices[p.first]) ? mix(h, texel_key(g.vertices[p.first], false)) : h;
+         const std::uint64_t attr = attributes(g.setups[p.setup].state());
+         if (attr & 16u)
+             for (int k = 0; k < p.count; ++k) h = mix(h, texel_key(g.vertices[p.first + k], attr & 256u));
+@@ -509,8 +515,12 @@
+     v.q = mixf(b.q, a->q);
+     v.s = mixf(b.s, a->s);
+     v.t = mixf(b.t, a->t);
+-    v.u = static_cast<std::uint32_t>(std::lround(mixf(static_cast<float>(b.u), static_cast<float>(a->u))));
+-    v.v = static_cast<std::uint32_t>(std::lround(mixf(static_cast<float>(b.v), static_cast<float>(a->v))));
++    if (carries(b)) {  // the wounds stay as they are; the normal turns with the body
++        if (carries(*a)) v.v = (b.v & 0xFFFF0000u) | mixb(b.v & 255u, a->v & 255u) | static_cast<std::uint32_t>(mixb(b.v >> 8 & 255u, a->v >> 8 & 255u)) << 8;
++    } else if (!carries(*a)) {
++        v.u = static_cast<std::uint32_t>(std::lround(mixf(static_cast<float>(b.u), static_cast<float>(a->u))));
++        v.v = static_cast<std::uint32_t>(std::lround(mixf(static_cast<float>(b.v), static_cast<float>(a->v))));
++    }
+     v.r = mixb(b.r, a->r);
+     v.g = mixb(b.g, a->g);
+     v.b = mixb(b.b, a->b);

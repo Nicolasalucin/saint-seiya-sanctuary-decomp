@@ -1,0 +1,77 @@
+diff --git a/runtime/src/gs/gpu/hwdraw.cpp b/runtime/src/gs/gpu/hwdraw.cpp
+--- a/runtime/src/gs/gpu/hwdraw.cpp
++++ b/runtime/src/gs/gpu/hwdraw.cpp
+@@ -575,7 +575,7 @@
+ // two shapes touch the same pixel, and the picture's shadow copy (where the shader reads the factor) is made again between one segment and the next.
+ bool g_dsta_write = false;
+ bool g_copy_part = false;  // PS2_NATIVE_RENDER: a local copy out of a picture the card holds writes back only the rectangle it reads (PS2_NATIVE_RENDER_COPY=0: the whole picture, as without the flag)
+-std::uint64_t g_copy_parts = 0, g_copy_whole = 0, g_copy_part_px = 0;
++std::uint64_t g_copy_parts = 0, g_copy_whole = 0, g_copy_part_px = 0, g_clut_exact = 0;
+ bool g_copy_card = false;  // PS2_NATIVE_RENDER: a local copy between two pictures on the card is made by the card (PS2_NATIVE_RENDER_CARDCOPY=0: through memory)
+ std::uint64_t g_card_copies = 0, g_card_copy_px = 0, g_card_copy_new = 0;
+ std::uint64_t g_live_frame = 0;  // the frame of the last batch on the live path
+@@ -4231,6 +4231,25 @@
+     return true;
+ }
+ 
++// A palette load (CSM1, 16x16 or less) reads the 1 KB (32 bit) or 512 bytes (16 bit) from block cbp, not the whole pages its range is rounded to: a picture that only
++// shares that page (the shadow at 0x3AD8 next to the palette at 0x3AD4) does not have to go back to memory. Anything else, or a real overlap: as live_page_source.
++bool live_clut_source(std::uint64_t lo, std::uint64_t hi, std::uint32_t cbp, std::uint32_t cpsm, std::uint32_t csm) {
++    using namespace live;
++    const bool wide = cpsm == 0, half = cpsm == 2 || cpsm == 10;  // PSMCT32, PSMCT16, PSMCT16S
++    if (!LV.on || !g_copy_part || csm || !(wide || half) || cbp % (wide ? 4u : 2u)) return live_page_source(lo, hi);
++    const std::uint64_t xlo = std::uint64_t{cbp} * 256, xhi = xlo + (wide ? 1024u : 512u);
++    if (xlo / 8192 != (xhi - 1) / 8192) return live_page_source(lo, hi);
++    const Pg p = pages_bytes(xlo, xhi);
++    for (auto &t : LV.targets) {
++        const bool c = !t->drawn.empty() && (t->dpages & p).any(), z = !t->zdrawn.empty() && (t->zdpages & p).any();
++        if (!c && !z) continue;
++        if (std::uint64_t al, ah; !z && span_of(*t, al, ah) && (ah <= xlo || xhi <= al)) continue;  // shares the page but no byte of the palette
++        return live_page_source(lo, hi);
++    }
++    ++g_clut_exact;
++    return true;  // memory is the newest in those bytes
++}
++
+ void live_writer(std::uint64_t lo, std::uint64_t hi) {
+     using namespace live;
+     if (!LV.on || hi <= lo) return;
+@@ -4962,6 +4981,7 @@
+                  static_cast<unsigned long long>(s.fed_other), static_cast<unsigned long long>(s.fed_self), static_cast<unsigned long long>(s.copy_px), static_cast<unsigned long long>(s.fed_refused),
+                  static_cast<unsigned long long>(s.top_byte_kept));
+     if (g_copy_card) std::fprintf(stderr, "[hw-live] local copies made by the card from one picture to another: %llu (%llu px), %llu into a new picture\n", static_cast<unsigned long long>(g_card_copies), static_cast<unsigned long long>(g_card_copy_px));
++    if (g_copy_part) std::fprintf(stderr, "[hw-live] palette loads next to a picture on the card that read none of its bytes: %llu\n", static_cast<unsigned long long>(g_clut_exact));
+     if (g_copy_part) std::fprintf(stderr, "[hw-live] local copies out of a picture on the card: %llu rectangles written back (%llu px), %llu copies took the whole picture\n", static_cast<unsigned long long>(g_copy_parts), static_cast<unsigned long long>(g_copy_part_px), static_cast<unsigned long long>(g_copy_whole));
+     if (g_dsta_write) std::fprintf(stderr, "[hw-live] batches with a shape blended by an alpha over 0x80 that went to the painter: %llu\n", static_cast<unsigned long long>(g_over_alpha));
+     if (g_dsta_write) std::fprintf(stderr, "[hw-live] destination alpha written by the card: %llu copies of the picture made between two segments\n", static_cast<unsigned long long>(s.dsta_copies));
+@@ -5207,6 +5227,7 @@
+ void live_reader(std::uint64_t, std::uint64_t) {}
+ bool live_copy_source(std::uint32_t, std::uint32_t, std::uint32_t, int, int, int, int) { return false; }
+ bool live_page_source(std::uint64_t, std::uint64_t) { return false; }
++bool live_clut_source(std::uint64_t, std::uint64_t, std::uint32_t, std::uint32_t, std::uint32_t) { return false; }
+ void live_writer(std::uint64_t, std::uint64_t) {}
+ bool live_display(const LiveDisplay &, const std::uint32_t *, std::uint32_t) { return false; }
+ void live_memory_replaced() {}
+diff --git a/runtime/src/gs/gpu/hwdraw.hpp b/runtime/src/gs/gpu/hwdraw.hpp
+--- a/runtime/src/gs/gpu/hwdraw.hpp
++++ b/runtime/src/gs/gpu/hwdraw.hpp
+@@ -98,6 +98,7 @@
+ void live_reader(std::uint64_t lo, std::uint64_t hi);  // someone reads graphics memory [lo, hi) at this point of the command stream
+ bool live_copy_source(std::uint32_t bp, std::uint32_t bw, std::uint32_t psm, int x, int y, int w, int h);  // a local copy reads this rectangle here: true when the card wrote just it to memory, false: call live_reader
+ bool live_page_source(std::uint64_t lo, std::uint64_t hi);
++bool live_clut_source(std::uint64_t lo, std::uint64_t hi, std::uint32_t cbp, std::uint32_t cpsm, std::uint32_t csm);  // a palette load: as above, by its exact bytes
+ bool live_copy_card(std::uint32_t sbp, std::uint32_t sbw, std::uint32_t spsm, int sx, int sy, std::uint32_t dbp, std::uint32_t dbw, std::uint32_t dpsm, int dx, int dy, int w, int h);  // true: the card made the copy
+ void live_writer(std::uint64_t lo, std::uint64_t hi);  // someone overwrites graphics memory [lo, hi) here
+ bool live_display(const LiveDisplay &d, const std::uint32_t *params, std::uint32_t count);  // the picture comes from a target (the display op is queued); false: the old way
+diff --git a/runtime/src/gs/gpu/gpu.cpp b/runtime/src/gs/gpu/gpu.cpp
+--- a/runtime/src/gs/gpu/gpu.cpp
++++ b/runtime/src/gs/gpu/gpu.cpp
+@@ -3963,7 +3963,7 @@
+             for (std::size_t k = i; k < j; ++k) {
+                 const auto lo = g_pre[k].range.lo, hi = g_pre[k].range.hi;
+                 if (!clut) hw::live_writer(lo, hi);
+-                else if (!hw::live_page_source(lo, hi)) hw::live_reader(lo, hi);
++                else if (!hw::live_clut_source(lo, hi, g_pre[k].rec[2], g_pre[k].rec[3], g_pre[k].rec[4])) hw::live_reader(lo, hi);
+             }
+         }
+         const std::size_t before = g_commands.size();

@@ -1,0 +1,16 @@
+diff --git a/runtime/src/gs/gs.cpp b/runtime/src/gs/gs.cpp
+--- a/runtime/src/gs/gs.cpp
++++ b/runtime/src/gs/gs.cpp
+@@ -2534,6 +2534,12 @@
+ std::uint32_t presents_waiting() { return g_posted_count.load(std::memory_order_relaxed) - g_presented.load(std::memory_order_relaxed); }
+ 
+ void flush_and_wait() {
++    // PS2_TIME calls this from the emulation thread, and the card's command lists belong to the drawing thread: two submits at once end in
++    // "Buffer is still mapped" or a crash. There it waits until every picture it posted is drawn (the card may be one picture behind).
++    if (queue::active() && queue::role() == queue::Role::Emulation) {
++        for (std::uint32_t done = g_presented.load(); g_posted_presents != done; done = g_presented.load()) queue::wait(g_presented, done, queue::Wait::Present);
++        return;
++    }
+ #ifdef PS2_GPU
+     if (gpu_on()) gpu::wait_idle();
+ #endif

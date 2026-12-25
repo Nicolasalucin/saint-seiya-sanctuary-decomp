@@ -1,0 +1,34 @@
+--- a/runtime/include/ps2/generated.hpp
++++ b/runtime/include/ps2/generated.hpp
+@@ -90,4 +90,31 @@
+         if (vu::lane(dest, i)) __builtin_memcpy(p + i * 4, &c.vu0.vf[fs].w[i], 4);
+ }
+ 
++// What a hooked point asks before paying for a call: whether every point has to be visited now (alert points to a half word that
++// holds 1 then: one of the two below, or a word of the game's own memory), whether the replacements want this address (one bit per
++// word of code) and whether the frame on top of the stack belongs to a suspended replacement (mark). The
++// program that defines the replacements owns the gate and gen::override_slow, which decides again with all the rules, so a
++// needless visit is only slower. A program with no hooked code references neither.
++struct HookGate {
++    static constexpr std::uint32_t kEnd = kRamSize;
++    static constexpr std::uint32_t kMark = 0x4E4C4343u;
++    static constexpr std::uint16_t kAlways = 1, kNever = 0;
++    const void *alert = &kAlways;
++    std::uint64_t points[kEnd / 256u] = {};
++
++    bool at(std::uint32_t pc) const { return pc >= kEnd || (pc & 3u) || ((points[pc >> 8] >> ((pc >> 2) & 63u)) & 1u); }
++    void add(std::uint32_t pc) { if (pc < kEnd) points[pc >> 8] |= std::uint64_t{1} << ((pc >> 2) & 63u); }
++};
++extern HookGate g_hook_gate;
++
++}
++
++namespace gen {
++[[gnu::cold]] bool override_slow(ps2::Cpu &c, std::uint32_t pc, std::uint32_t depth);
++
++inline bool override_run(ps2::Cpu &c, std::uint32_t pc, std::uint32_t depth) {
++    if (ps2::load<std::uint16_t>(ps2::g_hook_gate.alert) != 1u && !ps2::g_hook_gate.at(pc) &&
++        ps2::ld32(c.r[29].w[0]) != ps2::HookGate::kMark) [[likely]] return false;
++    return override_slow(c, pc, depth);
++}
+ }

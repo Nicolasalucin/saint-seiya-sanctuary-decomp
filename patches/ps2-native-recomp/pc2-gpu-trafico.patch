@@ -1,0 +1,112 @@
+--- a/runtime/src/gs/gpu/gpu.cpp
++++ b/runtime/src/gs/gpu/gpu.cpp
+@@ -522,6 +522,20 @@
+ bool enabled() { return mode() != 0; }
+ }  // namespace post
+ 
++// What went between the processor and the card's memory since the start, printed by stats().
++struct Traffic {
++    std::uint64_t waited = 0, waited_bytes = 0;  // copies to the processor that it waits for (read_back)
++    std::uint64_t later = 0, later_bytes = 0;    // copies collected some frames later (download_async)
++    std::uint64_t inside = 0, inside_bytes = 0;  // whole ranges copied between two buffers of the card (copy_buffer, trip_save, scene_copy)
++    std::uint64_t whole = 0;                     // any of the above that took all of graphics memory
++    std::uint64_t sent_bytes = 0;                // the painter's arena, shapes and parameters, sent by submit()
++    void add(std::uint64_t &count, std::uint64_t &total, std::uint64_t bytes) {
++        ++count;
++        total += bytes;
++        whole += bytes >= kMemorySize;
++    }
++} g_traffic;
++
+ struct Batch {
+     Shapes &prims = g_shapes;
+     std::vector<std::uint32_t> setups;
+@@ -4596,6 +4610,7 @@
+         && (!present_view || post::g_present_texture);
+     post::g_presented_async = false;
+     const bool post_writes = async && post::mode() == 1;
++    g_traffic.sent_bytes += (g_arena.size() + g_shapes.begin) * 4 + g_param_records.size() * kParamStride;
+     const bool post_blit = post::g_blit_pending && post_writes && present_view;
+     if (!post_blit) write_blit();  // first, as present() did before
+     if (!post_writes) {
+@@ -4809,6 +4824,7 @@
+ 
+ void read_back(WGPUBuffer source, std::uint64_t bytes, void *out, std::uint64_t offset = 0, int caller_line = __builtin_LINE()) {
+     post::drain();
++    g_traffic.add(g_traffic.waited, g_traffic.waited_bytes, bytes);
+     const bool diagnose = readback_log_enabled();
+     const auto started = diagnose ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
+     WGPUCommandEncoder enc = wgpuDeviceCreateCommandEncoder(g_device, nullptr);
+@@ -6728,6 +6744,7 @@
+     submit();
+     post::drain();
+     wt::Scope s(wt::kCopy);
++    g_traffic.add(g_traffic.later, g_traffic.later_bytes, bytes);
+     WGPUCommandEncoder enc = wgpuDeviceCreateCommandEncoder(g_device, nullptr);
+     wgpuCommandEncoderCopyBufferToBuffer(enc, from, at, slot.buffer, 0, bytes);
+     WGPUCommandBuffer cmd = wgpuCommandEncoderFinish(enc, nullptr);
+@@ -6866,6 +6883,7 @@
+     flush_all();
+     submit();
+     post::drain();
++    g_traffic.add(g_traffic.inside, g_traffic.inside_bytes, bytes);
+     WGPUCommandEncoder enc = wgpuDeviceCreateCommandEncoder(g_device, nullptr);
+     wgpuCommandEncoderCopyBufferToBuffer(enc, from, from_offset, to, to_offset, bytes);
+     WGPUCommandBuffer cmd = wgpuCommandEncoderFinish(enc, nullptr);
+@@ -6904,6 +6922,7 @@
+     if (g_live && !save) hw::live_memory_replaced();
+     post::drain();
+     const std::uint64_t memory = static_cast<std::uint64_t>(kMemorySize) * g_samples, palette = kClutEntries * 4ull, at = g_clut_slot * palette;
++    g_traffic.add(g_traffic.inside, g_traffic.inside_bytes, memory);
+     WGPUCommandEncoder enc = wgpuDeviceCreateCommandEncoder(g_device, nullptr);
+     if (save) {
+         wgpuCommandEncoderCopyBufferToBuffer(enc, g_vram, 0, s.buffer, 0, memory);
+@@ -7045,6 +7064,7 @@
+     flush_all();
+     submit();
+     post::drain();
++    g_traffic.add(g_traffic.inside, g_traffic.inside_bytes, size);
+     WGPUCommandEncoder enc = wgpuDeviceCreateCommandEncoder(g_device, nullptr);
+     wgpuCommandEncoderCopyBufferToBuffer(enc, g_vram, static_cast<std::uint64_t>(offset) * g_samples, t.buffer, 0, size);
+     wgpuCommandEncoderCopyBufferToBuffer(enc, t.buffer, 0, t.staging, 0, size);
+@@ -7200,6 +7220,9 @@
+     std::fprintf(stderr, "[gpu] %llu submits, dispatches:", static_cast<unsigned long long>(g_submits));
+     for (int i = 0; i < kPipelines; ++i) std::fprintf(stderr, " %s %llu", kEntryPoints[i], static_cast<unsigned long long>(g_dispatches[i]));
+     std::fprintf(stderr, "\n");
++    const auto n = [](std::uint64_t v) { return static_cast<unsigned long long>(v); };
++    std::fprintf(stderr, "[gpu] traffic: %llu copies to the processor waited for (%llu bytes), %llu collected later (%llu bytes), %llu between buffers (%llu bytes), %llu of all graphics memory; %llu bytes sent for the painter\n",
++                 n(g_traffic.waited), n(g_traffic.waited_bytes), n(g_traffic.later), n(g_traffic.later_bytes), n(g_traffic.inside), n(g_traffic.inside_bytes), n(g_traffic.whole), n(g_traffic.sent_bytes));
+     std::fprintf(stderr, "[gpu] mipmaps: %llu setups (%llu shapes) read levels above 0, %llu setups (%llu shapes) only pick the filter per pixel\n",
+                  static_cast<unsigned long long>(g_mip_setups), static_cast<unsigned long long>(g_mip_shapes), static_cast<unsigned long long>(g_filter_setups),
+                  static_cast<unsigned long long>(g_filter_shapes));
+--- a/runtime/src/gs/gpu/hwdraw.cpp
++++ b/runtime/src/gs/gpu/hwdraw.cpp
+@@ -3004,7 +3004,7 @@
+     std::uint64_t card_batches = 0, card_shapes = 0, painter_batches = 0, painter_shapes = 0, runs = 0, draws = 0;
+     std::uint64_t loads = 0, load_px = 0, stores = 0, store_px = 0, store_zs = 0, load_zs = 0, clear_loads = 0, clear_stores = 0, growths = 0, evictions = 0, display_card = 0, display_memory = 0, state_drops = 0;
+     std::uint64_t by_reader = 0, by_writer = 0, by_overlap = 0, by_read = 0, by_load = 0, by_grow = 0, by_painter = 0, by_eager = 0, by_other = 0;
+-    std::uint64_t fallbacks = 0;
++    std::uint64_t fallbacks = 0, sent_bytes = 0;  // sent_bytes: vertices, setups and parameters (live_prepare)
+     std::uint64_t fed_other = 0, fed_self = 0, copy_px = 0, fed_refused = 0, top_byte_kept = 0, dsta_copies = 0;  // batches that sampled another picture, or a copy of their own, instead of a write-back; refused: a picture was there but a rule said no
+     std::map<std::string, std::uint64_t> refused;
+     std::map<std::string, std::pair<std::uint64_t, std::uint64_t>> kinds;  // PS2_GPU_HW_LOG=1: what the card draws (target, depth use, texture, blend), batches and shapes
+@@ -4837,6 +4837,7 @@
+                      static_cast<unsigned long long>(hash(LV.vertices.data(), vb)), static_cast<unsigned long long>(sb), static_cast<unsigned long long>(hash(LV.setups.data(), sb)),
+                      static_cast<unsigned long long>(pb), static_cast<unsigned long long>(hash(LV.params.data(), pb)));
+     }
++    LV.st.sent_bytes += vb + sb + pb;
+     if (g_memlog) memlog::S.upload_bytes += vb + sb + pb, memlog::S.sub_upload += vb + sb + pb;
+     if (!stage_write(vb, sb, pb)) {  // the old way (PS2_GPU_HW_STAGE=0, or a staging buffer could not be had): one queue write per kind
+         if (vb) wgpuQueueWriteBuffer(c.queue, LV.vbuf, 0, LV.vertices.data(), vb);
+@@ -5242,9 +5243,9 @@
+         std::fprintf(stderr, " (load, store, depth store, depth load, -, display, draw same picture, same picture later, other picture, other picture later, copy)\n");
+     }
+     const Stats &s = LV.st;
+-    std::fprintf(stderr, "[hw-live] batches: card %llu (%llu shapes, %llu runs, %llu draws), painter %llu (%llu shapes), fallbacks %llu\n", static_cast<unsigned long long>(s.card_batches),
++    std::fprintf(stderr, "[hw-live] batches: card %llu (%llu shapes, %llu runs, %llu draws), painter %llu (%llu shapes), fallbacks %llu; %llu bytes sent for the card\n", static_cast<unsigned long long>(s.card_batches),
+                  static_cast<unsigned long long>(s.card_shapes), static_cast<unsigned long long>(s.runs), static_cast<unsigned long long>(s.draws), static_cast<unsigned long long>(s.painter_batches),
+-                 static_cast<unsigned long long>(s.painter_shapes), static_cast<unsigned long long>(s.fallbacks));
++                 static_cast<unsigned long long>(s.painter_shapes), static_cast<unsigned long long>(s.fallbacks), static_cast<unsigned long long>(s.sent_bytes));
+     std::fprintf(stderr, "[hw-live] textures that are pictures on the card (PS2_GPU_HW_FEEDBACK=%d): %llu batches sampled another picture, %llu a copy of their own (%llu px copied), %llu refused (written back); %llu 24-bit pictures left on the card for textures of the top byte\n", g_feedback,
+                  static_cast<unsigned long long>(s.fed_other), static_cast<unsigned long long>(s.fed_self), static_cast<unsigned long long>(s.copy_px), static_cast<unsigned long long>(s.fed_refused),
+                  static_cast<unsigned long long>(s.top_byte_kept));

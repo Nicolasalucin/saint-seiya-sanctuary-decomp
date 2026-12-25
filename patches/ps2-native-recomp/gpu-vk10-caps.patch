@@ -1,0 +1,28 @@
+diff --git a/runtime/src/gs/gpu/gpu.cpp b/runtime/src/gs/gpu/gpu.cpp
+--- a/runtime/src/gs/gpu/gpu.cpp
++++ b/runtime/src/gs/gpu/gpu.cpp
+@@ -5238,14 +5238,20 @@
+     WGPULimits supported = WGPU_LIMITS_INIT;
+     wgpuAdapterGetLimits(adapter, &supported);
+     WGPULimits limits = WGPU_LIMITS_INIT;
+-    limits.maxStorageBufferBindingSize = supported.maxStorageBufferBindingSize;
+-    limits.maxBufferSize = supported.maxBufferSize;
++    // PS2_GPU_VK10_CAPS=1: what a chip at the floor of Vulkan 1.0 offers (128 MB storage ranges, no timestamps, no second blend
++    // source), to try that path on any card
++    const bool vk10 = os::env("PS2_GPU_VK10_CAPS") == "1";
++    if (vk10) std::fprintf(stderr, "[gpu] PS2_GPU_VK10_CAPS: default limits, no timestamps, no dual source blending\n");
++    if (!vk10) {
++        limits.maxStorageBufferBindingSize = supported.maxStorageBufferBindingSize;
++        limits.maxBufferSize = supported.maxBufferSize;
++    }
+     WGPUDeviceDescriptor dd = WGPU_DEVICE_DESCRIPTOR_INIT;
+     dd.requiredLimits = &limits;
+     WGPUFeatureName features[2];
+-    g_timestamps = wgpuAdapterHasFeature(adapter, WGPUFeatureName_TimestampQuery);
++    g_timestamps = !vk10 && wgpuAdapterHasFeature(adapter, WGPUFeatureName_TimestampQuery);
+     if (g_timestamps) features[dd.requiredFeatureCount++] = WGPUFeatureName_TimestampQuery;
+-    if (hw::enabled() && wgpuAdapterHasFeature(adapter, WGPUFeatureName_DualSourceBlending)) features[dd.requiredFeatureCount++] = WGPUFeatureName_DualSourceBlending;  // stored alpha in one draw; asked for only when the card path is on and the adapter offers it
++    if (!vk10 && hw::enabled() && wgpuAdapterHasFeature(adapter, WGPUFeatureName_DualSourceBlending)) features[dd.requiredFeatureCount++] = WGPUFeatureName_DualSourceBlending;  // stored alpha in one draw; asked for only when the card path is on and the adapter offers it
+     dd.requiredFeatures = features;
+     dd.uncapturedErrorCallbackInfo.callback = on_error;
+     bool device_done = false;

@@ -1,0 +1,292 @@
+diff --git a/runtime/src/gs/gpu/gpu.cpp b/runtime/src/gs/gpu/gpu.cpp
+--- a/runtime/src/gs/gpu/gpu.cpp
++++ b/runtime/src/gs/gpu/gpu.cpp
+@@ -6300,7 +6300,9 @@
+ // graphics memory and the current palette, between the GS and a scene
+ void scene_copy(Scene &s, bool save) {
+     flush_all();
++    if (g_live && save) hw::live_position(static_cast<std::uint32_t>(g_commands.size())), hw::live_reader(0, kMemorySize);  // what the card holds goes back first
+     submit();
++    if (g_live && !save) hw::live_memory_replaced();
+     post::drain();
+     const std::uint64_t memory = static_cast<std::uint64_t>(kMemorySize) * g_samples, palette = kClutEntries * 4ull, at = g_clut_slot * palette;
+     WGPUCommandEncoder enc = wgpuDeviceCreateCommandEncoder(g_device, nullptr);
+@@ -6318,7 +6320,7 @@
+ }
+ }
+ 
+-bool scene_supported() { return g_mode == Mode::primary && g_device && g_surface && !g_live && !hwcache::g_on && !g_tex_overrides_enabled && !g_tex_dump_enabled && !g_bench.configured; }
++bool scene_supported() { return g_mode == Mode::primary && g_device && g_surface && !hwcache::g_on && !g_tex_overrides_enabled && !g_tex_dump_enabled && !g_bench.configured; }
+ bool scene_ready() { return !g_image.active && g_image.pending.empty() && !open_batch_snapshot_risk(); }
+ 
+ void scene_save(int slot) {
+@@ -6333,6 +6335,7 @@
+     scene_copy(s, true);
+     s.scale = g_scale;
+     s.valid = true;
++    if (g_live) hw::pal_save(slot);
+     std::memcpy(s.rendered, g_rendered, sizeof s.rendered);
+     std::memcpy(s.block, g_id.block, sizeof s.block);
+     std::memcpy(s.block_seq, g_id.block_seq, sizeof s.block_seq);
+@@ -6362,6 +6365,8 @@
+     if (!g_id.slot.empty()) g_id.slot[g_clut_slot % kClutSlots] = s.palette;
+     if (g_tex_mods) g_state_vram_1x = s.mirror, g_dump_clut[g_clut_slot % kClutSlots] = s.mirror_palette;
+     g_tex_memo.clear();
++    if (g_live) hw::pal_load(slot);
++    ++g_picture_epoch;
+     ++g_setup_generation;
+     return true;
+ }
+diff --git a/runtime/src/gs/gpu/hwdraw.cpp b/runtime/src/gs/gpu/hwdraw.cpp
+--- a/runtime/src/gs/gpu/hwdraw.cpp
++++ b/runtime/src/gs/gpu/hwdraw.cpp
+@@ -1214,7 +1214,7 @@
+ std::vector<std::uint32_t> wseq;
+ std::vector<std::uint8_t> walpha;
+ std::vector<Rec> rec;
+-std::uint32_t pgseq[512] = {};
++std::uint32_t pgseq[512] = {}, pgstamp[512] = {};  // pgstamp: the event that last wrote a word of the page in wseq and walpha
+ std::uint32_t ev = 1, uid_next = 1;
+ std::uint64_t n_loads = 0, n_loads_known = 0, n_shapes_tried = 0, n_shapes_pass = 0, n_setups = 0, n_setups_known = 0;
+ void ensure() {
+@@ -1223,6 +1223,14 @@
+     walpha.assign(kWords, 0);
+     rec.assign(kSlots, Rec());
+ }
++struct Kept {
++    std::vector<std::uint32_t> wseq;
++    std::vector<std::uint8_t> walpha;
++    std::vector<Rec> rec;
++    std::uint32_t pgseq[512] = {}, stamp[512] = {};
++    bool valid = false;
++};
++Kept g_kept[3];
+ inline bool word_known(std::uint32_t w) { return wseq[w] > pgseq[(w >> 11) & 511u]; }
+ }  // namespace pal
+ 
+@@ -4097,6 +4105,19 @@
+     return true;
+ }
+ 
++void live_memory_replaced() {
++    using namespace live;
++    if (!LV.on) return;
++    ++g_live_work;
++    for (auto &t : LV.targets) {
++        t->drawn = t->zdrawn = Rect();
++        t->dpages.reset();
++        t->zdpages.reset();
++        t->stale = t->valid;
++        t->zstale = t->zvalid;
++    }
++}
++
+ void live_state_loaded() {
+     using namespace live;
+     if (!LV.on) return;
+@@ -4125,7 +4146,7 @@
+         for (std::uint32_t i = 0; i < pixels; ++i) {
+             const std::uint32_t p = done + i;
+             const std::uint32_t w = (ps2::gs::address32(dbp, dbw, dsax + p % rrw, dsay + p / rrw) >> 2) & (kWords - 1);
+-            wseq[w] = e, walpha[w] = b[4 * i + 3];
++            wseq[w] = e, walpha[w] = b[4 * i + 3], pgstamp[w >> 11] = e;
+         }
+         return;
+     }
+@@ -4190,7 +4211,8 @@
+     using namespace pal;
+     if (!on) return;
+     ensure();
+-    ev = 1;
++    ++ev;  // never back: the kept records compare by it
++    std::fill(std::begin(pgstamp), std::end(pgstamp), ev);
+     std::fill(std::begin(pgseq), std::end(pgseq), 0u);
+     rec.assign(kSlots, Rec());
+     if (words && count == kWords) {
+@@ -4200,6 +4222,37 @@
+     }
+ }
+ 
++// The record of a scene. Pages carry a number that changes with every write, so only the pages that differ are copied; the counters (ev, uid_next, stamp) never go back.
++void pal_save(int slot) {
++    using namespace pal;
++    if (!on) return;
++    ensure();
++    Kept &k = g_kept[slot];
++    if (k.wseq.empty()) k.wseq.assign(kWords, 0), k.walpha.assign(kWords, 0);
++    for (std::uint32_t p = 0; p < 512; ++p) {
++        if (k.valid && k.stamp[p] == pgstamp[p]) continue;
++        std::memcpy(&k.wseq[p * 2048], &wseq[p * 2048], 2048 * 4);
++        std::memcpy(&k.walpha[p * 2048], &walpha[p * 2048], 2048);
++        k.stamp[p] = pgstamp[p];
++    }
++    std::memcpy(k.pgseq, pgseq, sizeof pgseq);
++    k.rec = rec;
++    k.valid = true;
++}
++void pal_load(int slot) {
++    using namespace pal;
++    if (!on || !g_kept[slot].valid) return;
++    const Kept &k = g_kept[slot];
++    for (std::uint32_t p = 0; p < 512; ++p) {
++        if (k.stamp[p] == pgstamp[p]) continue;
++        std::memcpy(&wseq[p * 2048], &k.wseq[p * 2048], 2048 * 4);
++        std::memcpy(&walpha[p * 2048], &k.walpha[p * 2048], 2048);
++        pgstamp[p] = k.stamp[p];
++    }
++    std::memcpy(pgseq, k.pgseq, sizeof pgseq);
++    rec = k.rec;
++}
++
+ bool live_pending() { return live::LV.on && live::LV.cursor < live::LV.ops.size(); }
+ bool live_before(std::uint32_t command) { return live::LV.cursor < live::LV.ops.size() && live::LV.ops[live::LV.cursor].after <= command; }
+ 
+@@ -4902,6 +4955,9 @@
+ void live_reader(std::uint64_t, std::uint64_t) {}
+ void live_writer(std::uint64_t, std::uint64_t) {}
+ bool live_display(const LiveDisplay &, const std::uint32_t *, std::uint32_t) { return false; }
++void live_memory_replaced() {}
++void pal_save(int) {}
++void pal_load(int) {}
+ void live_state_loaded() {}
+ void pal_upload(std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t, const void *, std::size_t, std::uint64_t, std::uint64_t) {}
+ void pal_write(std::uint32_t, std::uint32_t, std::uint32_t, int, int, int, int) {}
+diff --git a/runtime/src/gs/gpu/hwdraw.hpp b/runtime/src/gs/gpu/hwdraw.hpp
+--- a/runtime/src/gs/gpu/hwdraw.hpp
++++ b/runtime/src/gs/gpu/hwdraw.hpp
+@@ -95,6 +95,9 @@
+ void live_reader(std::uint64_t lo, std::uint64_t hi);  // someone reads graphics memory [lo, hi) at this point of the command stream
+ void live_writer(std::uint64_t lo, std::uint64_t hi);  // someone overwrites graphics memory [lo, hi) here
+ bool live_display(const LiveDisplay &d, const std::uint32_t *params, std::uint32_t count);  // the picture comes from a target (the display op is queued); false: the old way
++void live_memory_replaced();                   // a scene of motion.cpp went into memory: the pictures are kept, what they hold is read again, nothing is written back
++void pal_save(int slot);                       // the palette record of a scene
++void pal_load(int slot);
+ void live_state_loaded();                      // memory was replaced by a saved state: every target is dropped, nothing is written back
+ // the processor-side record of palette alpha, fed in the order of the game's writes.
+ void pal_upload(std::uint32_t dbp, std::uint32_t dbw, std::uint32_t dpsm, std::uint32_t dsax, std::uint32_t dsay, std::uint32_t rrw, std::uint32_t done, std::uint32_t pixels, std::uint32_t lead_bits,
+diff --git a/runtime/src/gs/gpu/motion.cpp b/runtime/src/gs/gpu/motion.cpp
+--- a/runtime/src/gs/gpu/motion.cpp
++++ b/runtime/src/gs/gpu/motion.cpp
+@@ -13,11 +13,15 @@
+ #include "ps2/video.hpp"
+ 
+ #include <algorithm>
++#include <atomic>
+ #include <chrono>
+ #include <cmath>
++#include <condition_variable>
+ #include <cstdio>
+ #include <cstdlib>
+ #include <cstring>
++#include <mutex>
++#include <thread>
+ 
+ namespace ps2::gs::motion {
+ 
+@@ -64,7 +68,63 @@
+     int slot = -1;  // the last of the places in time already shown, when the rate is a multiple of the game's
+ } g_pair;
+ Match g_match;
+-Matcher g_matcher;
++
++// The pairing runs on its own thread from the moment the pair is known, so the thread that draws the game never waits for it (5 to 7 ms in a fight).
++// While it runs nobody may touch the two pictures it reads: drop_pair() waits for it, and everything that changes one of them drops the pair first.
++class Pairing {
++public:
++    ~Pairing() {
++        if (!thread_.joinable()) return;
++        {
++            const std::lock_guard<std::mutex> hold(mutex_);
++            quit_ = true;
++        }
++        wake_.notify_one();
++        thread_.join();
++    }
++    void start(const Geometry &a, const Geometry &b, const Displays &displays) {
++        wait();
++        if (!thread_.joinable()) thread_ = std::thread([this] { run(); });
++        {
++            const std::lock_guard<std::mutex> hold(mutex_);
++            a_ = &a, b_ = &b, displays_ = displays;
++            busy_ = true;
++        }
++        wake_.notify_one();
++    }
++    bool busy() const { return busy_.load(std::memory_order_acquire); }
++    void wait() {
++        if (!busy()) return;
++        std::unique_lock<std::mutex> hold(mutex_);
++        done_.wait(hold, [this] { return !busy_.load(); });
++    }
++    double ms() const { return ms_; }
++
++private:
++    void run() {
++        std::unique_lock<std::mutex> hold(mutex_);
++        for (;;) {
++            wake_.wait(hold, [this] { return quit_ || busy_.load(); });
++            if (quit_) return;
++            hold.unlock();
++            const double from = seconds();
++            matcher_.run(*a_, *b_, displays_, g_match);
++            ms_ = (seconds() - from) * 1000.0;
++            hold.lock();
++            busy_.store(false, std::memory_order_release);
++            done_.notify_all();
++        }
++    }
++    std::mutex mutex_;
++    std::condition_variable wake_, done_;
++    std::atomic<bool> busy_{false};
++    bool quit_ = false;
++    const Geometry *a_ = nullptr, *b_ = nullptr;
++    Displays displays_;
++    Matcher matcher_;
++    double ms_ = 0;
++    std::thread thread_;
++} g_pairing;
+ 
+ std::uint32_t g_shown = ~0u, g_change = 0, g_fields = 2;
+ int g_rest = 0;  // pictures to leave alone after one that was still being drawn when it was paired
+@@ -108,7 +168,10 @@
+     return number && p.number == number ? &p : nullptr;
+ }
+ 
+-void drop_pair() { g_pair.on = false; }
++void drop_pair() {
++    g_pairing.wait();
++    g_pair.on = false;
++}
+ 
+ std::uint32_t setup_of(Picture &p, const State &s) {
+     auto &setups = p.shapes.setups;
+@@ -402,6 +465,7 @@
+     g_pair.frame = frame;
+     g_pair.fields = g_fields;
+     ++g_stats.pairs;
++    g_pairing.start(a->shapes, b->shapes, g_displays);
+     return true;
+ }
+ 
+@@ -416,6 +480,10 @@
+         g_pair.first_shown = true;
+         return kIdle;
+     }
++    if (g_pairing.busy()) {  // the game's own picture does not wait for the pairing
++        if (!g_pair.first_shown && g_number == g_pair.b) present(g_pair.show_a), g_pair.first_shown = true;
++        return 0.0005;
++    }
+     // A rate that is a multiple of the game's (50 with a fight's 25) gets fixed places in time; any other runs on its own clock.
+     const int slots = static_cast<int>(std::lround(room));
+     const bool fixed = std::abs(room - slots) < 0.06 * slots && slots <= 8;
+@@ -449,9 +517,7 @@
+         return kIdle;
+     }
+     if (!g_pair.matched) {
+-        const double from = seconds();
+-        g_matcher.run(a->shapes, b->shapes, g_displays, g_match);
+-        g_stats.match_ms = (seconds() - from) * 1000.0;
++        g_stats.match_ms = g_pairing.ms();
+         g_pair.matched = true;
+         g_pair.still = !g_match.moved;
+         g_pair.cut = g_match.share() < 0.5;

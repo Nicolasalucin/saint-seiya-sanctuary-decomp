@@ -46,6 +46,18 @@ struct Match {
 
 bool g_inside = false;
 
+// Para probar el 3V3 en un solo proceso, sin la sala online: PS2_TEAM=3 (o 1), y PS2_TEAM_REVIVES=0..3. Sin la variable no
+// cambia nada.
+const bool g_test = [] {
+    const char *team = std::getenv("PS2_TEAM");
+    if (!team) return false;
+    const char *revives = std::getenv("PS2_TEAM_REVIVES");
+    ps2online::g_team = std::atoi(team) == 3 ? 3 : 1;
+    ps2online::g_revives = revives ? std::atoi(revives) : 0;
+    ps2online::g_plain = true;
+    return true;
+}();
+
 // Llama a una funcion del juego y deja los registros como estaban; devuelve v0.
 std::uint32_t guest(Cpu &c, std::uint32_t target, std::initializer_list<std::uint32_t> args) {
     static Cpu saved;
@@ -186,6 +198,10 @@ void attach(Cpu &c, std::uint32_t match, std::uint32_t i) {
     if (ld32(fighter + 1164u)) guest(c, k32E730, {ld32(fighter + 1164u), world});
     guest(c, k1F62D0, {fighter + 192u, world});
     guest(c, k2A7CD0, {fighter});
+    // Mostrarlo (metodo +40 de su tabla en +12: FUN_002928B0 -> FUN_001FA0C0 sobre el modelo en +192). Lo hace la presentacion
+    // (estado 3), que el relevo se saltea: sin esto el modelo nunca entra en los hijos de la escena 0x527570 y no se dibuja.
+    // El mundo es el de la pelea (combate+120): el de siempre, con 0, es el de los menus y su lista de dibujo no alcanza.
+    guest(c, method(fighter, 12u, 40u), {fighter, ld32(combat + 120u), 0u});
 }
 
 // Empieza la carga del relevo del lado i (su luchador ya no esta).
@@ -272,6 +288,9 @@ void entry(Cpu &c, std::uint32_t pc) {
                 }
             }
         }
+        if (ps2online::g_expect_fighter)
+            for (const auto &side : m.members)
+                for (const std::uint16_t id : side) ps2online::g_expect_fighter(id);
         std::fprintf(stderr, "[team] equipos %u-%u-%u / %u-%u-%u (paso %u)\n", m.members[0][0], m.members[0][1], m.members[0][2], m.members[1][0],
                      m.members[1][1], m.members[1][2], sub);
         return;

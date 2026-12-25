@@ -1,0 +1,38 @@
+diff --git a/runtime/src/gs/gpu/gpu.cpp b/runtime/src/gs/gpu/gpu.cpp
+--- a/runtime/src/gs/gpu/gpu.cpp
++++ b/runtime/src/gs/gpu/gpu.cpp
+@@ -6418,6 +6418,8 @@
+ }
+ double replay_ms() { return g_replay_ms.load(); }
+ 
++const char *present_mode_name(WGPUPresentMode mode);
++
+ void set_pace(Pace pace) {
+     if (!g_surface) return;
+     const auto offered = [](WGPUPresentMode m) { return std::find(g_offered_modes.begin(), g_offered_modes.end(), m) != g_offered_modes.end(); };
+@@ -6425,6 +6427,7 @@
+     const WGPUPresentMode wanted = pace == Pace::immediate && offered(WGPUPresentMode_Immediate) ? WGPUPresentMode_Immediate : calm;
+     if (wanted == g_present_mode) return;
+     g_present_mode = wanted;
++    std::fprintf(stderr, "[gpu] presenting with %s from now on\n", present_mode_name(wanted));
+     post::drain();
+     configure_surface();
+ }
+@@ -6694,14 +6697,14 @@
+     for (const WGPUPresentMode wanted : {WGPUPresentMode_Immediate, WGPUPresentMode_Mailbox})
+         for (std::size_t i = 0; i < caps.presentModeCount; ++i)
+             if (caps.presentModes[i] == wanted) g_present_mode = wanted;
+-    // With the speed limit off (PS2_NO_LIMIT, a measuring run) on Direct3D 12, Mailbox makes the window thread wait for the screen's refresh
++    // With the speed limit off (PS2_NO_LIMIT, a measuring run), on any API, Mailbox can make the window thread wait for the screen's refresh
+     // when our window is in front; Immediate does not. Normal play keeps Mailbox. PS2_PRESENT_MODE below still wins.
+-    if (g_dx12_compiler) {
++    {
+         const std::string no_limit = os::env("PS2_NO_LIMIT");
+         const double fps_cap = std::strtod(os::env("PS2_FPS_CAP").c_str(), nullptr);   // PS2_FPS_CAP above 60 (--fps 120, 180, 240): Mailbox would wait for the refresh too
+         const std::string smooth = os::env("PS2_SMOOTH_FPS");
+         const bool clean = !smooth.empty() && smooth != "0";  // --smooth-fps: the game keeps its clock, shown as natively
+-        if (!clean && ((!no_limit.empty() && no_limit != "0") || fps_cap > 60.0))
++        if (!clean && ((!no_limit.empty() && no_limit != "0") || (g_dx12_compiler && fps_cap > 60.0)))
+             for (std::size_t i = 0; i < caps.presentModeCount; ++i)
+                 if (caps.presentModes[i] == WGPUPresentMode_Immediate) g_present_mode = WGPUPresentMode_Immediate;
+     }

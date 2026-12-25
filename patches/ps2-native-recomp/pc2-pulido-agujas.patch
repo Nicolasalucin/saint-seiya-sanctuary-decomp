@@ -1,0 +1,82 @@
+--- a/runtime/src/gs/gpu/hwdraw.wgsl
++++ b/runtime/src/gs/gpu/hwdraw.wgsl
+@@ -607,15 +607,17 @@
+         let front = smoothstep(0.15, 0.55, abs(dot(ng, n))) * smoothstep(1.8, 0.9, abs(dot(v, n))) * facing;
+         let turned_away = smoothstep(0.35, 0.80, abs(dot(ng, n)));  // the long rays end where a thin limb curves away
+         let seed = f32(what >> 16u) + 3.0;
+-        if (kind == 2u) {  // the Scarlet Needle: a small round hole, its burnt rim and a little blood
+-            let hole = max(size, 1.3 * px);
+-            let r = length(vec3<f32>(s, 0.4 * dot(v, n)));  // the armour curves away under it
+-            coat(vec3<f32>(0.26, 0.135, 0.075) * light, 0.75 * front * (1.0 - smoothstep(1.25 * hole, 1.9 * hole, r)));
+-            coat(lip, 0.55 * front * line(abs(r - 1.2 * hole), 0.05, px));
+-            let run = (s.x - hole) / 0.55;
+-            let drip = line(abs(s.y + 0.08 * rough.x), 0.065 * (1.0 - 0.6 * clamp(run, 0.0, 1.0)), px);
+-            coat(vec3<f32>(0.36, 0.030, 0.050) * light, 0.9 * front * drip * step(0.0, run) * (1.0 - smoothstep(0.85, 1.0, run)));
+-            coat(vec3<f32>(0.012, 0.006, 0.008), smoothstep(0.10, 0.35, abs(dot(ng, n))) * (1.0 - smoothstep(hole - 0.7 * px, hole + 0.7 * px, r)));
++        if (kind == 2u) {  // the Scarlet Needle: a small prick that glows like a ruby, a fine dark rim round it and a thread of blood
++            let hole = clamp(1.5 * px, size, 2.0 * size);
++            let r = length(vec3<f32>(s, 0.7 * dot(v, n)));  // the armour curves away under it
++            let run = (s.x - hole) / 0.34;
++            let drip = line(abs(s.y + 0.05 * rough.x), 0.034 * (1.0 - 0.6 * clamp(run, 0.0, 1.0)), px);
++            coat(vec3<f32>(0.62, 0.020, 0.055) * light, 0.9 * front * drip * step(0.0, run) * (1.0 - smoothstep(0.8, 1.0, run)));
++            let seen = smoothstep(0.10, 0.35, abs(dot(ng, n))) * smoothstep(0.08, 0.28, abs(normalize(in.normal).z));  // nothing on the outline
++            coat(vec3<f32>(0.115, 0.030, 0.026), 0.88 * seen * (1.0 - smoothstep(1.42 * hole - 0.5 * px, 1.42 * hole + 0.5 * px, r)));
++            let depth = r / hole;  // it lights itself in part: a needle left it, and the shade of the armour does not put it out
++            let ruby = mix(vec3<f32>(1.0, 0.50, 0.30), mix(vec3<f32>(0.96, 0.055, 0.125), vec3<f32>(0.60, 0.012, 0.060), smoothstep(0.55, 1.0, depth)), smoothstep(0.10, 0.55, depth));
++            coat(ruby * (0.55 + 0.45 * light), seen * (1.0 - smoothstep(hole - 0.5 * px, hole + 0.5 * px, r)));
+         } else if (kind == 6u) {  // a slash: a groove with both lips bright
+             let t = clamp(1.0 - s.x * s.x / 4.8, 0.0, 1.0);
+             let e = abs(s.y + 0.05 * rough.y);
+--- a/runtime/src/vu_wounds.inc
++++ b/runtime/src/vu_wounds.inc
+@@ -30,7 +30,7 @@
+     std::uint32_t levels = 0;  // 4 bits for each damage::Type: they only grow
+     float root[3]{}, toward[3]{}, height = 0.0f;  // toward: the rival, flat; height: the mean of its vertices (y down)
+     Mark marks[dmg::kMarks];  // the first 15 for the Scarlet Needle, the rest for others; in each part the oldest goes first
+-    std::uint32_t needles = 0, others = 0, slot = 0;
++    std::uint32_t needles = 0, others = 0, slot = 0, sent = 0;  // sent: the marks its blows sent, landed or not
+     // V-blanks + 1: a Big Bang Attack began, one landed, the last mark, and the last one in which it did its technique
+     std::uint32_t armed = 0, landed = 0, marked = 0, technique = 0;
+     std::uint8_t grade = 0;  // how much armour it has lost, 0 to 3
+@@ -285,6 +285,14 @@
+     }
+ }
+ 
++// Each needle goes to the widest gap the ones before left on the trunk (steps of the plastic number). A function of its own, without a branch at its
++// call: normals() takes strike() in, and with another way through it would lose its profile (config/pgo).
++[[gnu::noinline]] void spread(Aim &a, std::uint32_t k) noexcept {
++    if (a.type != dmg::kNeedle) return;
++    const float at = static_cast<float>(k % 64u), x = 0.5f + at * 0.7548777f, y = 0.5f + at * 0.5698403f;
++    a.across = ((x - std::floor(x)) * 2.0f - 1.0f) * 2.1f, a.lift = 0.66f + 0.60f * (y - std::floor(y));
++}
++
+ // A blow took `lost` of its life. `again`: another hit of the attack that has just left its marks.
+ void strike(Fighter &f, const dmg::Blow &blow, float lost, bool lands, bool again) {
+     const std::uint32_t now = g_frames.load(), shift = 4u * blow.type, level = f.levels >> shift & 15u;
+@@ -303,7 +311,8 @@
+     if (blow.type != dmg::kNeedle && !lands && f.marked && now + 1 - f.marked < 15u) return;  // the fists of a flurry leave one
+     f.marked = now + 1;
+     ++g_blows;
+-    const std::uint32_t count = std::max<std::uint32_t>(1u, blow.marks);
++    const std::uint32_t count = std::max<std::uint32_t>(1u, blow.marks), first = f.sent;
++    f.sent += count;  // by blow and not by free aim, so that both PCs of an online fight agree
+     for (std::uint32_t i = 0; i < count; ++i) {
+         Aim *aim = nullptr;
+         for (Aim &a : f.aims) if (a.left == 0) { aim = &a; break; }
+@@ -313,6 +322,7 @@
+         aim->left = 48, aim->type = blow.type, aim->marks = blow.marks != 0 && gs::armor_damage(), aim->spills = spills && i == 0;
+         aim->across = (static_cast<float>(h & 255u) / 127.5f - 1.0f) * (count > 2 ? 2.2f : 1.4f);
+         aim->lift = (count > 2 ? 0.62f : 0.85f) + static_cast<float>(h >> 8 & 255u) / (count > 2 ? 360.0f : 640.0f);
++        spread(*aim, first + i);
+     }
+ }
+ 
+@@ -484,7 +494,7 @@
+         m.p[i] = a.local[i] + along * (a.near[i] - a.local[i]), m.own[i] = a.local[i], m.n[i] = a.n[i], m.d[i] = d[i];
+         m.seen[i] = a.world[i];
+     }
+-    m.bone = a.bone, m.aliases = 0, m.radius = static_cast<std::uint8_t>(needle ? 24.0f : 60.0f + 60.0f * unit_hash(h ^ 9u));
++    m.bone = a.bone, m.aliases = 0, m.radius = static_cast<std::uint8_t>(needle ? 10.0f : 60.0f + 60.0f * unit_hash(h ^ 9u));
+     std::uint32_t used = 0;
+     std::uint8_t group = 0;
+     for (const Mark &o : f.marks) {

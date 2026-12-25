@@ -27,14 +27,14 @@ bool clear_word(Cpu &c, std::uint32_t offset) {
 // ---- lote pc2-2 (2026-12-14) ----
 
 // FUN_00330D60: 1 si el valor de 16 bits de a0+402 no es 0, si no 0. Confianza: alta en lo que hace.
-bool u16_402_nonzero(Cpu &c) {
+bool u16_402_nonzero_00330D60(Cpu &c) {
     const std::uint32_t value = ld16(argument(c, 0) + 402u);
     cost(c, 3);
     return return_unsigned(c, value != 0u ? 1u : 0u);
 }
 
 // FUN_001F22D0: pone en 0 las palabras a0+0 y a0+4 y devuelve a0 (inicializador). Confianza: alta en lo que hace.
-bool clear_two_words(Cpu &c) {
+bool clear_two_words_001F22D0(Cpu &c) {
     const std::uint32_t object = argument(c, 0);
     st32(object, 0u);
     cost(c, 4);
@@ -43,7 +43,7 @@ bool clear_two_words(Cpu &c) {
 }
 
 // FUN_001677B0: a0+0 = 0 y a0+2 = 0xFFFF (16 bits); devuelve a0. v1 queda en 0xFFFF. Confianza: alta en lo que hace.
-bool pair_zero_ffff(Cpu &c) {
+bool pair_zero_ffff_001677B0(Cpu &c) {
     const std::uint32_t object = argument(c, 0);
     st16(object, 0u);
     c.r[v1].d[0] = 0xFFFFu;
@@ -63,7 +63,7 @@ bool construct_with_table(Cpu &c, std::uint32_t table, std::uint32_t offset) {
 }
 
 // FUN_00334FD0: guarda los bytes bajos de a1, a2, a3 y t0 en a0+0..+3 y devuelve a0. Confianza: alta en lo que hace.
-bool set_four_bytes(Cpu &c) {
+bool set_four_bytes_00334FD0(Cpu &c) {
     const std::uint32_t object = argument(c, 0);
     st8(object, static_cast<std::uint8_t>(argument(c, 1)));
     st8(object + 1u, static_cast<std::uint8_t>(argument(c, 2)));
@@ -77,7 +77,7 @@ bool set_four_bytes(Cpu &c) {
 
 // FUN_001F32B0: inicializador; borra las palabras a0+0, +4 y +8, pone 1 en los 16 bits de a0+12 y devuelve a0. v1 queda en 1.
 // Confianza: alta en lo que hace.
-bool clear_three_words_flag(Cpu &c) {
+bool clear_three_words_flag_001F32B0(Cpu &c) {
     const std::uint32_t object = argument(c, 0);
     st32(object, 0u);
     li(c, v1, 1u);
@@ -166,7 +166,7 @@ bool set_entry_field(Cpu &c, std::uint32_t field, bool byte) {
 
 // FUN_001B9E50: agrega a1 al final de la lista de palabras apuntada por a0+420; la cuenta son los 16 bits de a0+418 (se vuelve a
 // leer despues de escribir, como el original). v1 queda en la cuenta nueva. Confianza: alta en lo que hace.
-bool push_word_418(Cpu &c) {
+bool push_word_418_001B9E50(Cpu &c) {
     const std::uint32_t object = argument(c, 0);
     const std::uint32_t count = ld16(object + 418u);
     const std::uint32_t list = ld32(object + 420u);
@@ -180,7 +180,7 @@ bool push_word_418(Cpu &c) {
 
 // FUN_002AEE60: direccion del elemento (a1 & 0xFFFF) de la tabla de elementos de 208 bytes apuntada por a0+480. v1 queda en el
 // desplazamiento (indice * 208). Confianza: alta en lo que hace.
-bool element_208_at_480(Cpu &c) {
+bool element_208_at_480_002AEE60(Cpu &c) {
     const std::uint32_t object = argument(c, 0);
     const std::uint32_t index = argument(c, 1) & 0xFFFFu;
     const std::uint32_t offset = index * 208u;
@@ -191,7 +191,7 @@ bool element_208_at_480(Cpu &c) {
 
 // FUN_001670D0: constructor; a0+0 = a1, borra las palabras +4..+16, los bytes +20 y +21 y los 16 bits de +22; devuelve a0.
 // Confianza: alta en lo que hace.
-bool construct_with_word(Cpu &c) {
+bool construct_with_word_001670D0(Cpu &c) {
     const std::uint32_t object = argument(c, 0);
     st32(object, argument(c, 1));
     for (std::uint32_t offset = 4u; offset <= 16u; offset += 4u) {
@@ -207,7 +207,7 @@ bool construct_with_word(Cpu &c) {
 // ---- lotes pc2-4 y pc2-5 (2026-12-14) ----
 
 // FUN_001DE760: 1 si la palabra a0+232 no es 0 y la palabra a0+480 no es 1000; si no, 0. Confianza: alta en lo que hace.
-bool active_and_not_1000(Cpu &c) {
+bool active_and_not_1000_001DE760(Cpu &c) {
     const std::uint32_t object = argument(c, 0);
     const std::uint32_t enabled = ld32(object + 232u);
     cost(c, 3);
@@ -224,7 +224,7 @@ bool active_and_not_1000(Cpu &c) {
 
 // FUN_00330980: guarda a2 en la palabra a0+412+(a1 & 0xFFFF)*4 si es distinta de la que hay (se comparan los 64 bits de a2 con
 // la palabra cargada con signo, como el original). v1 queda en la palabra vieja. Confianza: alta en lo que hace.
-bool set_slot_412_if_changed(Cpu &c) {
+bool set_slot_412_if_changed_00330980(Cpu &c) {
     const std::uint32_t slot = argument(c, 0) + ((argument(c, 1) & 0xFFFFu) << 2) + 412u;
     const std::uint64_t value = c.r[a2].d[0];
     li(c, v1, ld32(slot));
@@ -350,7 +350,7 @@ bool construct_derived_4bf4d0(Cpu &c, std::uint32_t table, std::uint32_t extra_w
 
 // FUN_001B7980: pone (a1 != 0) o borra (a1 == 0) el bit 2 de los 16 bits apuntados por la palabra a0+3392, si ese puntero no
 // es 0. v1 queda con el valor escrito solo si se escribio. Confianza: alta en lo que hace.
-bool pointed_flag4_by_a1(Cpu &c) {
+bool pointed_flag4_by_a1_001B7980(Cpu &c) {
     const std::uint32_t target = ld32(argument(c, 0) + 3392u);
     const bool on = c.r[a1].d[0] != 0u;
     cost(c, 3);
@@ -380,7 +380,7 @@ bool store_vec4_constants(Cpu &c, std::uint32_t address) {
 
 // FUN_001B5680: borra los diez valores de 16 bits a0+148..+130 (de atras para adelante) y las palabras +180, +112, +116 y
 // +120. Confianza: alta en lo que hace.
-bool clear_block_130(Cpu &c) {
+bool clear_block_130_001B5680(Cpu &c) {
     const std::uint32_t object = argument(c, 0);
     for (std::uint32_t offset = 148u; offset >= 130u; offset -= 2u) {
         st16(object + offset, 0u);
@@ -419,7 +419,7 @@ bool clear_record_32(Cpu &c) {
 // FUN_0015EC00: pasa a gris el color decimal (r, g, b) de a0+0, +4, +8: 0.299 r + 0.587 g + 0.114 b (pesos BT.601, con la
 // suma de decimales del EE en el mismo orden) y lo guarda en los tres. f0 y ACC quedan con el resultado y v1 en 0x3F1645A2.
 // Confianza: alta en lo que hace (los tres pesos son los de luminancia).
-bool to_gray_bt601(Cpu &c) {
+bool to_gray_bt601_0015EC00(Cpu &c) {
     const std::uint32_t color = argument(c, 0);
     const std::uint32_t red = ld32(color);
     const std::uint32_t green = ld32(color + 4u);
@@ -438,7 +438,7 @@ bool to_gray_bt601(Cpu &c) {
 // FUN_001677D0: inicializador; a0+0..+8 = 0, +12 = 1.0f y cuatro colores (palabras 0x80808080, 0xDDD0DDD0, 0xCC0CCC0C,
 // 0xB0BBB0BB) en +16..+28; devuelve a0. v1 queda en 0xB0BBB0BB. Que sean colores RGBA es una suposicion por la forma.
 // Confianza: alta en lo que hace.
-bool init_with_four_colors(Cpu &c) {
+bool init_with_four_colors_001677D0(Cpu &c) {
     const std::uint32_t object = argument(c, 0);
     st32(object, 0u);
     st32(object + 4u, 0u);
@@ -501,7 +501,7 @@ bool store_static_479be0(Cpu &c) {
 // FUN_0015EB90: invierte el color decimal (r, g, b) de a0+0, +4, +8 (cada componente pasa a 1 - x) salvo que los tres sean
 // menores que 1/128 (casi negro), en cuyo caso no lo toca. Compara con la bandera del FPU como el original y deja f0 con lo
 // ultimo leido o escrito y v1 en la constante usada. Confianza: alta en lo que hace.
-bool invert_color_unless_black(Cpu &c) {
+bool invert_color_unless_black_0015EB90(Cpu &c) {
     constexpr std::uint32_t kBlack = 0x3C000000u;  // 1/128
     constexpr std::uint32_t kOne = 0x3F800000u;
     const std::uint32_t color = argument(c, 0);
@@ -541,7 +541,7 @@ bool invert_color_unless_black(Cpu &c) {
 // divididos por 255 y el alfa dividido por 128 (escala de alfa del PS2, 0x80 = opaco). Respeta el orden del original (lee el
 // siguiente byte antes de guardar el anterior) por si a0 y a1 se pisan. Deja f0 en el ultimo cociente y v1 en 255.0.
 // Confianza: alta en lo que hace.
-bool unpack_color_to_floats(Cpu &c) {
+bool unpack_color_to_floats_0015ED20(Cpu &c) {
     const std::uint32_t out = argument(c, 0);
     const std::uint32_t packed = argument(c, 1);
     const auto to_float = [](std::uint32_t byte) { return fp::cvt_s_w(byte); };
@@ -606,7 +606,7 @@ bool lookup_code_at_12(Cpu &c) {
 // a0+260, origen z en a0+264 y lado en a0+256, truncado a entero; si la diferencia es negativa resta 1 antes de truncar (piso
 // aproximado). Guarda el indice x en *a2 y el z en *a3. v1 y f0 quedan en el ultimo indice. Confianza: alta en lo que hace; que
 // sea la grilla del escenario es suposicion.
-bool point_to_grid_cell(Cpu &c) {
+bool point_to_grid_cell_00165490(Cpu &c) {
     const std::uint32_t grid = argument(c, 0);
     const std::uint32_t point = argument(c, 1);
     const std::uint32_t x = ld32(point);
@@ -676,7 +676,7 @@ bool find_in_table_45c1a0(Cpu &c) {
 
 // FUN_001694A0: guarda a3 en la mitad a0+276 y, si no es 0, a1 en a0+280 y a2 en la mitad a0+284 (con un punto de corte). v1
 // queda en la mitad guardada. Confianza: alta en lo que hace.
-bool set_276_and_payload(Cpu &c) {
+bool set_276_and_payload_001694A0(Cpu &c) {
     const std::uint32_t object = argument(c, 0);
     st16(object + 276u, static_cast<std::uint16_t>(argument(c, 3)));
     c.r[v1].d[0] = ld16(object + 276u);
@@ -748,7 +748,7 @@ bool clear_block_4_to_64(Cpu &c) {
 // FUN_001B8170: recorre 12 punteros desde a0+4 y devuelve el indice del n-esimo (n = byte alto de a1, desde 0) cuyo objeto tiene
 // la mitad +886 igual al byte bajo de a1; -1 si no hay. a0, a1, a2 y v1 quedan como en el original. Confianza: alta en lo que
 // hace.
-bool find_nth_with_886(Cpu &c) {
+bool find_nth_with_886_001B8170(Cpu &c) {
     c.r[v0].d[0] = c.r[a1].d[0] & 0xFFFFu;
     li(c, v0, static_cast<std::uint32_t>(static_cast<std::int32_t>(c.r[v0].w[0]) >> 8));
     c.r[a1].d[0] &= 0xFFu;
@@ -813,7 +813,7 @@ bool init_identity_and_bytes(Cpu &c, std::uint32_t resume) {
 // FUN_001B917C: copia el byte a1 a los tres registros de a0 que lo usan: +1618 si la mitad +1458 no es 0, +2210 si la mitad
 // +2050 no es 0 (cada uno con un punto de corte) y siempre al objeto de a0+256 (+8). v1 queda en ese puntero. La entrada
 // 001B9170 (que antes mira +866 y +1026) sigue en la traduccion porque salta a esta. Confianza: alta en lo que hace.
-bool copy_byte_to_records(Cpu &c) {
+bool copy_byte_to_records_001B917C(Cpu &c) {
     const std::uint32_t object = argument(c, 0);
     const std::uint8_t value = static_cast<std::uint8_t>(argument(c, 1));
     c.r[v1].d[0] = ld16(object + 1458u);

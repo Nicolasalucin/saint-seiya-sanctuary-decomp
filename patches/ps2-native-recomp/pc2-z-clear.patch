@@ -1,0 +1,126 @@
+diff --git a/runtime/src/gs/gpu/hwdraw.cpp b/runtime/src/gs/gpu/hwdraw.cpp
+--- a/runtime/src/gs/gpu/hwdraw.cpp
++++ b/runtime/src/gs/gpu/hwdraw.cpp
+@@ -72,6 +72,7 @@
+ 
+ #include <algorithm>
+ #include <array>
++#include <bit>
+ #include <bitset>
+ #include <cmath>
+ #include <cstdio>
+@@ -2942,7 +2943,7 @@
+ 
+ struct Stats {
+     std::uint64_t card_batches = 0, card_shapes = 0, painter_batches = 0, painter_shapes = 0, runs = 0, draws = 0;
+-    std::uint64_t loads = 0, load_px = 0, stores = 0, store_px = 0, store_zs = 0, load_zs = 0, growths = 0, evictions = 0, display_card = 0, display_memory = 0, state_drops = 0;
++    std::uint64_t loads = 0, load_px = 0, stores = 0, store_px = 0, store_zs = 0, load_zs = 0, clear_loads = 0, clear_stores = 0, growths = 0, evictions = 0, display_card = 0, display_memory = 0, state_drops = 0;
+     std::uint64_t by_reader = 0, by_writer = 0, by_overlap = 0, by_read = 0, by_load = 0, by_grow = 0, by_painter = 0, by_eager = 0, by_other = 0;
+     std::uint64_t fallbacks = 0;
+     std::uint64_t fed_other = 0, fed_self = 0, copy_px = 0, fed_refused = 0, top_byte_kept = 0;  // batches that sampled another picture, or a copy of their own, instead of a write-back; refused: a picture was there but a rule said no
+@@ -3320,7 +3321,35 @@
+     t.valid = u;
+ }
+ 
+-void make_current_z(Tgt &t, const Rect &need) {
++bool g_z_clear = true;  // PS2_GPU_HW_ZCLEAR=0: depth that the batch clears is stored and loaded as before
++
++// The box whose depth the first shapes of the batch overwrite whole, whatever was there: opaque sprites that always pass and write depth, one after the other without a gap.
++Rect cleared_z(const LiveBatch &b, const std::vector<Look> &looks, const Rect &B) {
++    Rect u;
++    for (std::uint32_t i = 0; i < b.prim_count; ++i) {
++        const std::uint32_t *r = b.prims + static_cast<std::size_t>(i) * kPrimWords, *s = b.setups + static_cast<std::size_t>(r[0]) * kSetupWords;
++        const Look &l = looks[r[0]];
++        if (l.skip) continue;
++        if ((r[1] & 3u) != 1 || !l.zwrite || l.ztest != 0 || l.two_pass || l.alpha_two || (s[0] & 128u) || ((s[0] & 64u) && (s[7] & 7u) != 1)) break;
++        const auto f = [](std::uint32_t v) { return std::bit_cast<float>(v); };
++        const float x0 = f(r[4]), y0 = f(r[5]), x1 = x0 + f(r[6]), y1 = y0 + f(r[7]);
++        if (!(x0 > -8192.0f && y0 > -8192.0f && x1 < 8192.0f && y1 < 8192.0f)) break;
++        Rect c;  // the pixels inside the sprite and the scissor
++        const int cx0 = std::max({static_cast<int>(std::ceil(x0)), static_cast<int>(s[10] & 0xFFFFu), B.x0}), cy0 = std::max({static_cast<int>(std::ceil(y0)), static_cast<int>(s[11] & 0xFFFFu), B.y0});
++        const int cx1 = std::min({static_cast<int>(std::floor(x1)) - 1, static_cast<int>(s[10] >> 16), B.x1}), cy1 = std::min({static_cast<int>(std::floor(y1)) - 1, static_cast<int>(s[11] >> 16), B.y1});
++        if (cx1 < cx0 || cy1 < cy0) break;
++        c.add(cx0, cy0, cx1, cy1);
++        if (u.empty() || covers(c, u)) u = c;
++        else if (covers(u, c)) continue;
++        else if (c.y0 == u.y0 && c.y1 == u.y1 && c.x0 <= u.x1 + 1 && c.x1 >= u.x0 - 1) u = unite(u, c);
++        else if (c.x0 == u.x0 && c.x1 == u.x1 && c.y0 <= u.y1 + 1 && c.y1 >= u.y0 - 1) u = unite(u, c);
++        else break;
++    }
++    return u;
++}
++
++// `clr`: the box the batch clears before anything reads it, which need not be loaded.
++void make_current_z(Tgt &t, const Rect &need, const Rect &clr = Rect()) {
+     Rect from;
+     bool grow = false;
+     if (!covers(t.zvalid, need)) from = unite(t.zvalid, need), grow = true;
+@@ -3330,8 +3359,11 @@
+         Pg pn;
+         pages_of(t.zbp, t.fbw, t.zpsm, from.x0, from.y0, from.x1, from.y1, pn);
+         write_back(pn, LV.st.by_load);
+-        sync_op(LOp::LoadZ, t, from);
+-        ++LV.st.load_zs;
++        if (covers(clr, from)) ++LV.st.clear_loads;
++        else {
++            sync_op(LOp::LoadZ, t, from);
++            ++LV.st.load_zs;
++        }
+         t.zpages |= pn;
+     }
+     if (grow) t.zvalid = from;
+@@ -3712,9 +3744,24 @@
+     Pg Pc, Pz;
+     pages_of(b.fbp, b.fbw, b.fpsm, B.x0, B.y0, B.x1, B.y1, Pc);
+     if (need_z) pages_of(b.zbp, b.fbw, b.zpsm, B.x0, B.y0, B.x1, B.y1, Pz);
++    Rect clr;  // depth the batch starts by clearing: what another picture or memory holds there is never read again
++    Pg Pclr;
++    if (zw && g_z_clear) {
++        clr = cleared_z(b, looks, B);
++        const std::uint32_t ph = (b.zpsm & 0x0Fu) == 0x02 || (b.zpsm & 0x0Fu) == 0x0A ? 64 : 32;  // pages of 64x64 for 16 bits, 64x32 for the rest
++        const int x0 = (clr.x0 + 63) / 64 * 64, x1 = (clr.x1 + 1) / 64 * 64 - 1, y0 = (clr.y0 + static_cast<int>(ph) - 1) / static_cast<int>(ph) * static_cast<int>(ph), y1 = (clr.y1 + 1) / static_cast<int>(ph) * static_cast<int>(ph) - 1;
++        if (!clr.empty() && x1 >= x0 && y1 >= y0) pages_of(b.zbp, b.fbw, b.zpsm, x0, y0, x1, y1, Pclr);  // only the pages cleared whole
++        if (g_log && !clr.empty()) std::fprintf(stderr, "[hw-live] clear %d,%d-%d,%d of box %d,%d-%d,%d\n", clr.x0, clr.y0, clr.x1, clr.y1, B.x0, B.y0, B.x1, B.y1);
++        if ((Pc & Pz).any()) clr = Rect(), Pclr.reset();  // colour over the same memory would read it
++    }
+     for (auto &up : LV.targets) {
+         Tgt &U = *up;
+         if (&U == &T) continue;
++        if (Pclr.any() && U.zdpages.any() && U.zpsm == b.zpsm && (U.zdpages & ~Pclr).none()) {  // all of it is overwritten: dropped
++            U.zdrawn = Rect();
++            U.zdpages.reset();
++            ++LV.st.clear_stores;
++        }
+         if ((U.dpages & Pc).any()) store_color(U, LV.st.by_overlap);
+         if ((U.zdpages & Pc).any()) store_depth(U, LV.st.by_overlap);
+         if (need_z) {
+@@ -3735,7 +3782,7 @@
+             std::memcpy(T.fmt, b.setups, sizeof T.fmt);
+             T.sync_serial = ~0ull;
+         }
+-        make_current_z(T, B);
++        make_current_z(T, B, clr);
+     }
+     // 5. setups, vertices and runs (the rules for the draws that split a shape in two)
+     tm_wb.stop();
+@@ -4720,9 +4767,10 @@
+     std::fprintf(stderr, "[hw-live] textures that are pictures on the card (PS2_GPU_HW_FEEDBACK=%d): %llu batches sampled another picture, %llu a copy of their own (%llu px copied), %llu refused (written back); %llu 24-bit pictures left on the card for textures of the top byte\n", g_feedback,
+                  static_cast<unsigned long long>(s.fed_other), static_cast<unsigned long long>(s.fed_self), static_cast<unsigned long long>(s.copy_px), static_cast<unsigned long long>(s.fed_refused),
+                  static_cast<unsigned long long>(s.top_byte_kept));
+-    std::fprintf(stderr, "[hw-live] pipelines: %llu made in the background, %llu failed, %llu setups waited for one\n[hw-live] loads %llu colour (%llu px) %llu depth; write-backs %llu colour (%llu px) %llu depth; growths %llu evictions %llu state drops %llu\n", static_cast<unsigned long long>(g_async_done), static_cast<unsigned long long>(g_async_failed), static_cast<unsigned long long>(g_waited_routes), static_cast<unsigned long long>(s.loads),
++    std::fprintf(stderr, "[hw-live] pipelines: %llu made in the background, %llu failed, %llu setups waited for one\n[hw-live] loads %llu colour (%llu px) %llu depth; write-backs %llu colour (%llu px) %llu depth; growths %llu evictions %llu state drops %llu; cleared depth: %llu loads and %llu write-backs saved\n", static_cast<unsigned long long>(g_async_done), static_cast<unsigned long long>(g_async_failed), static_cast<unsigned long long>(g_waited_routes), static_cast<unsigned long long>(s.loads),
+                  static_cast<unsigned long long>(s.load_px), static_cast<unsigned long long>(s.load_zs), static_cast<unsigned long long>(s.stores), static_cast<unsigned long long>(s.store_px),
+-                 static_cast<unsigned long long>(s.store_zs), static_cast<unsigned long long>(s.growths), static_cast<unsigned long long>(s.evictions), static_cast<unsigned long long>(s.state_drops));
++                 static_cast<unsigned long long>(s.store_zs), static_cast<unsigned long long>(s.growths), static_cast<unsigned long long>(s.evictions), static_cast<unsigned long long>(s.state_drops),
++                 static_cast<unsigned long long>(s.clear_loads), static_cast<unsigned long long>(s.clear_stores));
+     std::fprintf(stderr, "[hw-live] write-backs by cause: reader %llu writer %llu overlap %llu texture %llu load %llu growth %llu painter %llu eager %llu other %llu; display from a target %llu, from memory %llu\n",
+                  static_cast<unsigned long long>(s.by_reader), static_cast<unsigned long long>(s.by_writer), static_cast<unsigned long long>(s.by_overlap), static_cast<unsigned long long>(s.by_read),
+                  static_cast<unsigned long long>(s.by_load), static_cast<unsigned long long>(s.by_grow), static_cast<unsigned long long>(s.by_painter), static_cast<unsigned long long>(s.by_eager),
+@@ -4830,6 +4878,7 @@
+     g_linear = true;
+     g_check = true;
+     g_eager = os::env("PS2_GPU_HW_EAGER") == "1";
++    g_z_clear = os::env("PS2_GPU_HW_ZCLEAR") != "0";
+     if (const std::string fb = os::env("PS2_GPU_HW_FEEDBACK"); !fb.empty()) g_feedback = fb == "other" ? 1 : fb == "self" ? 2 : fb == "0" ? 0 : 3;
+     g_indep = os::env("PS2_GPU_HW_INDEP") != "0";
+     g_indep_depth = os::env("PS2_GPU_HW_INDEP") != "3";

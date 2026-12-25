@@ -53,5 +53,6 @@ public:
 std::unique_ptr<GpuDevice> open_sdl_gpu(Window &window);
 std::unique_ptr<GpuDevice> open_opengl(Window &window);
 std::unique_ptr<PictureScreen> open_opengl_picture(Window &window);  // std::runtime_error si no hay OpenGL 3.3
+std::unique_ptr<PictureScreen> open_gdi_picture(Window &window);     // Windows: StretchDIBits; la ventana se abre SIN opengl. std::runtime_error si no se puede
 
 }

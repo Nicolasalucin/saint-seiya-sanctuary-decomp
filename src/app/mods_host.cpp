@@ -2,7 +2,9 @@
 
 #include "assets/cmps.hpp"
 #include "mods/adx.hpp"
+#include "mods/flac.hpp"
 #include "mods/image.hpp"
+#include "mods/swdm.hpp"
 
 #include "ps2/custom_audio.hpp"
 #include "ps2/texture_mods.hpp"
@@ -50,14 +52,33 @@ std::uint64_t source_sum(const fs::path &source, const fs::path &made) {
 // La mitad de los núcleos: preparar los mods no tiene que frenar la PC.
 unsigned workers() { return std::clamp(std::thread::hardware_concurrency() / 2, 1u, 8u); }
 
+// FLAC, por el gancho de formatos del runtime: vale para los sonidos de los mods y para --custom-audio.
+void add_flac() {
+    namespace ca = ps2::custom_audio;
+    ca::add_decoder({".flac", "fLaC", [](const Bytes &file, ca::Pcm &out, std::string &why) {
+                         mods::Sound s;
+                         if (!mods::flac_decode(file, s, why, ca::kMostSeconds)) return false;
+                         out.channels = static_cast<int>(s.channels), out.rate = static_cast<int>(s.rate), out.samples = std::move(s.samples);
+                         return true;
+                     }});
+}
+
+// El sonido de un mod, en la forma pedida: WAV, OGG Vorbis o FLAC. Lanza con el motivo si no se puede.
+// Con `rate` 0 queda a la frecuencia del archivo.
+ps2::custom_audio::Pcm decode(const fs::path &from, std::uint32_t channels, std::uint32_t rate) {
+    namespace ca = ps2::custom_audio;
+    const Bytes file = mods::read_file(from);
+    const ca::Decoder *const decoder = ca::decoder_for(file);
+    if (!decoder) throw std::runtime_error("no es un WAV, un OGG Vorbis ni un FLAC");
+    ca::Pcm pcm;
+    std::string why;
+    if (!decoder->decode(file, pcm, why)) throw std::runtime_error(why);
+    return ca::convert(pcm, static_cast<int>(channels), rate ? static_cast<int>(rate) : pcm.rate);
+}
+
 // El sonido del mod, con la forma del original. Lanza con el motivo si no se puede.
 Bytes convert(const mods::Plan::Sound &sound, const mods::Sound &original, std::uint32_t count) {
-    const Bytes file = mods::read_file(sound.file);
-    ps2::custom_audio::Pcm pcm;
-    std::string why;
-    const bool ogg = file.size() >= 4 && std::equal(file.begin(), file.begin() + 4, "OggS");
-    if (!(ogg ? ps2::custom_audio::decode_ogg(file, pcm, why) : ps2::custom_audio::parse_wav(file, pcm, why))) throw std::runtime_error(why);
-    pcm = ps2::custom_audio::convert(pcm, static_cast<int>(original.channels), static_cast<int>(original.rate));
+    const ps2::custom_audio::Pcm pcm = decode(sound.file, original.channels, original.rate);
     const auto frames = static_cast<std::uint32_t>(pcm.samples.size() / original.channels);
     if (!frames) throw std::runtime_error("no tiene sonido");
     if (original.loop) {
@@ -68,6 +89,29 @@ Bytes convert(const mods::Plan::Sound &sound, const mods::Sound &original, std::
         }
     }
     return ps2::custom_audio::encode_adx(pcm, original.loop);
+}
+
+// El banco de gritos con las muestras del mod. Las que no se pueden usar se avisan y quedan como estaban; vacio si no entro ninguna.
+Bytes convert(const mods::Plan::Bank &bank) {
+    const auto reject = [](const fs::path &file, const std::string &why) { std::fprintf(stderr, "[mods] %s no se usa: %s\n", assets::utf8(file).c_str(), why.c_str()); };
+    const Bytes original = mods::read_file(bank.source);
+    const std::vector<mods::BankSample> shape = mods::bank_samples(original);
+    std::vector<mods::BankChange> changes;
+    for (const auto &[index, file] : bank.samples) {
+        try {
+            // Cada muestra suena a la frecuencia de su registro: un reemplazo a otra cambiaria de velocidad y de tono.
+            const ps2::custom_audio::Pcm pcm = decode(file, 1, 0);
+            const std::uint32_t rate = index < shape.size() ? shape[index].rate : 48000;
+            changes.push_back({index, mods::resample(pcm.samples, static_cast<std::uint32_t>(pcm.rate), rate), {}});
+        } catch (const std::exception &e) {
+            reject(file, e.what());
+        }
+    }
+    if (changes.empty()) return {};
+    Bytes made = mods::bank_replace(original, changes, bank.limit);
+    for (const mods::BankChange &c : changes)
+        if (!c.why.empty() || made.empty()) reject(bank.samples.at(c.index), c.why.empty() ? "el archivo no es un banco de gritos" : c.why);
+    return made;
 }
 
 void write(const fs::path &file, const Bytes &bytes) {
@@ -82,6 +126,7 @@ void write(const fs::path &file, const Bytes &bytes) {
 }
 
 bool prepare_mods(const SetupOptions &options, const fs::path &folder, const std::vector<std::string> &names, const fs::path &cache, bool purge, ActiveMods &out) {
+    add_flac();
     out = {};
     std::error_code error;
     if (!names.empty()) {
@@ -119,6 +164,27 @@ bool prepare_mods(const SetupOptions &options, const fs::path &folder, const std
         used.insert(job.made), used.insert(fs::path(job.made).replace_extension(".sum"));
         jobs.push_back(std::move(job));
     }
+    struct Made {
+        const mods::Plan::Bank *bank;
+        fs::path file;
+    };
+    std::vector<Made> banks;
+    for (const mods::Plan::Bank &bank : out.plan.banks) {
+        const std::uint64_t shape[] = {2, bank.limit};  // 2: a la frecuencia de cada muestra; lo guardado antes sonaba lento
+        std::uint64_t h = mix(kSeed, shape, sizeof shape);
+        const auto add = [&](std::uint64_t index, const fs::path &file) {
+            const std::uint64_t size = fs::file_size(file, error);
+            const auto when = fs::last_write_time(file, error).time_since_epoch().count();
+            h = mix(mix(h, &index, sizeof index), assets::utf8(fs::absolute(file, error)));
+            h = mix(mix(h, &size, sizeof size), &when, sizeof when);
+        };
+        add(~0ull, bank.source);
+        for (const auto &[index, file] : bank.samples) add(index, file);
+        char name[24];
+        std::snprintf(name, sizeof name, "%016llx.bin", static_cast<unsigned long long>(h));
+        banks.push_back({&bank, cache / name});
+        used.insert(banks.back().file);
+    }
     if (purge)
         for (const fs::directory_entry &e : fs::directory_iterator(cache, error))
             if (!used.contains(e.path())) fs::remove(e.path(), error);
@@ -150,7 +216,21 @@ bool prepare_mods(const SetupOptions &options, const fs::path &folder, const std
         if (!with_progress(quiet, "preparando los mods", work)) return false;
     }
 
-    std::size_t sounds = 0;
+    std::size_t sounds = 0, shouts = 0, loaded = 0;
+    for (const Made &m : banks) {
+        try {
+            if (!fs::is_regular_file(m.file, error)) {
+                const Bytes made = convert(*m.bank);
+                if (made.empty()) continue;
+                fs::create_directories(cache);
+                write(m.file, made);
+            }
+        } catch (const std::exception &e) {
+            std::fprintf(stderr, "[mods] %s: %s\n", m.bank->key.c_str(), e.what());
+            continue;
+        }
+        out.files[assets::lower(m.bank->key)] = m.file, shouts += m.bank->samples.size(), ++loaded;
+    }
     std::map<std::string, fs::path> source;  // el archivo del autor del mod: el convertido podría variar de una PC a otra en el último bit
     for (const Job &job : jobs)
         if (const std::string key = assets::lower(job.sound->key); job.ready) out.files[key] = job.made, source[key] = job.sound->file, ++sounds;
@@ -171,6 +251,7 @@ bool prepare_mods(const SetupOptions &options, const fs::path &folder, const std
             out.id = mix(out.id, &sum, sizeof sum);
         }
     }
+    if (shouts) std::fprintf(stderr, "[mods] %zu gritos de combate en %zu bancos\n", shouts, loaded);
     if (!names.empty())
         std::fprintf(stderr, "[mods] en uso: %zu archivos, %zu sonidos, %zu imágenes\n", out.plan.files.size(), sounds, out.plan.pictures.size());
     return true;

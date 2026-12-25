@@ -1,0 +1,416 @@
+diff --git a/runtime/src/iop/cpu.cpp b/runtime/src/iop/cpu.cpp
+--- a/runtime/src/iop/cpu.cpp
++++ b/runtime/src/iop/cpu.cpp
+@@ -13,6 +13,8 @@
+ 
+ alignas(64) std::uint8_t g_ram[kRamSize + 16];
+ Cpu g_cpu;
++std::uint64_t g_epoch = 1;
++std::uint64_t g_code_lines[kRamSize / 64 / 64];
+ 
+ namespace {
+ 
+@@ -183,12 +185,9 @@
+ std::uint32_t g_block_at[kRamSize / 4];  // arena index of the block that starts at that word, 0 = none yet
+ std::vector<BlockOp> g_arena(1);         // index 0 is never a block
+ std::uint32_t g_generation = 0;          // goes up when the arena is dropped
+-// A block's words are compared with RAM only when RAM may have changed since the last time: g_epoch goes up when the interpreter is
+-// entered, after every call out of it (whatever that call wrote), and when one of its own stores writes into a 64-byte line that
+-// holds a block (g_code_lines, set when a block is built). While g_epoch stays the same, nothing has written a block's words.
+-std::uint64_t g_epoch = 1;
+-std::uint64_t g_code_lines[kRamSize / 64 / 64];
+-inline bool code_line(std::uint32_t q) { return (g_code_lines[q >> 12] >> ((q >> 6) & 63u)) & 1u; }
++// A block's words are compared with RAM only when RAM may have changed since the last time: g_epoch goes up when something outside
++// the interpreter takes a pointer to write RAM (ram_ptr), and when a store, its own or not, writes into a 64-byte line that holds a
++// block (g_code_lines, set when a block is built). While g_epoch stays the same, nothing has written a block's words.
+ 
+ inline BlockHead &head(std::uint32_t at) { return *reinterpret_cast<BlockHead *>(g_arena.data() + at); }
+ 
+@@ -289,7 +288,6 @@
+         return off;
+     }();
+     const char *const block_code = static_cast<const char *>(kBlockCode[0]);
+-    ++g_epoch;  // anything may have written RAM since the last call
+     PS2_DIAG_E(exec_calls);
+     std::int64_t budget = budget_out;
+     std::uint32_t next = c.pc, after = c.npc;  // c.pc and c.npc
+@@ -303,7 +301,7 @@
+     std::uint32_t cur_at = 0, from_at = 0, from_slot = 0, from_generation = 0, at = 0;
+ 
+ #define SAVE() (c.pc = next, c.npc = after)
+-#define LOAD() (next = c.pc, after = c.npc, ++g_epoch, PS2_DIAG_E(calls_out))  // after every call out of the interpreter
++#define LOAD() (next = c.pc, after = c.npc, PS2_DIAG_E(calls_out))  // after every call out of the interpreter
+ #define LEAVE()                                                                                                                  \
+     do {                                                                                                                         \
+         SAVE();                                                                                                                  \
+diff --git a/runtime/src/iop/hw.cpp b/runtime/src/iop/hw.cpp
+--- a/runtime/src/iop/hw.cpp
++++ b/runtime/src/iop/hw.cpp
+@@ -72,7 +72,7 @@
+ void write8(std::uint32_t a, std::uint8_t v) {
+     const std::uint32_t p = phys(a);
+     if (g_watch_hi) watch_store(p, 1, v);
+-    if (is_ram(p)) { g_ram[p & (kRamSize - 1)] = v; return; }
++    if (is_ram(p)) { g_ram[p & (kRamSize - 1)] = v; stored(p & (kRamSize - 1), 1); return; }
+     if (is_scratchpad(p)) { g_scratchpad[p & 0x3FFu] = v; return; }
+     hw::write(p, v, 1);
+ }
+@@ -80,7 +80,7 @@
+ void write16(std::uint32_t a, std::uint16_t v) {
+     const std::uint32_t p = phys(a);
+     if (g_watch_hi) watch_store(p, 2, v);
+-    if (is_ram(p)) { std::memcpy(g_ram + (p & (kRamSize - 1)), &v, 2); return; }
++    if (is_ram(p)) { std::memcpy(g_ram + (p & (kRamSize - 1)), &v, 2); stored(p & (kRamSize - 1), 2); return; }
+     if (is_scratchpad(p)) { std::memcpy(g_scratchpad + (p & 0x3FEu), &v, 2); return; }
+     hw::write(p, v, 2);
+ }
+@@ -88,7 +88,7 @@
+ void write32(std::uint32_t a, std::uint32_t v) {
+     const std::uint32_t p = phys(a);
+     if (g_watch_hi) watch_store(p, 4, v);
+-    if (is_ram(p)) { std::memcpy(g_ram + (p & (kRamSize - 1)), &v, 4); return; }
++    if (is_ram(p)) { std::memcpy(g_ram + (p & (kRamSize - 1)), &v, 4); stored(p & (kRamSize - 1), 4); return; }
+     if (is_scratchpad(p)) { std::memcpy(g_scratchpad + (p & 0x3FCu), &v, 4); return; }
+     hw::write(p, v, 4);
+ }
+diff --git a/runtime/src/iop/iop.hpp b/runtime/src/iop/iop.hpp
+--- a/runtime/src/iop/iop.hpp
++++ b/runtime/src/iop/iop.hpp
+@@ -31,20 +31,48 @@
+ 
+ inline std::uint32_t phys(std::uint32_t a) { return a & 0x1FFFFFFFu; }
+ 
+-inline std::uint8_t *ram_ptr(std::uint32_t a) { return g_ram + (phys(a) & (kRamSize - 1)); }
++// The interpreter keeps blocks of decoded code and compares their words with RAM again whenever g_epoch has gone up (see cpu.cpp).
++// Everything outside it that can write RAM makes it go up: ram_ptr always, because the caller may write anywhere through the pointer
++// (do not keep the pointer while the interpreter runs), and ram_out and the single stores when a 64-byte line they write holds a
++// block (g_code_lines). Who only reads uses ram_cptr.
++extern std::uint64_t g_epoch;
++extern std::uint64_t g_code_lines[kRamSize / 64 / 64];
++inline bool code_line(std::uint32_t q) { return (g_code_lines[q >> 12] >> ((q >> 6) & 63u)) & 1u; }
++inline void stored(std::uint32_t q, std::uint32_t size) {
++    if (code_line(q) || code_line((q + size - 1) & (kRamSize - 1))) ++g_epoch;
++}
++
++inline std::uint8_t *ram_ptr(std::uint32_t a) {
++    ++g_epoch;
++    return g_ram + (phys(a) & (kRamSize - 1));
++}
++inline const std::uint8_t *ram_cptr(std::uint32_t a) { return g_ram + (phys(a) & (kRamSize - 1)); }  // only to read
++// to write the n bytes at a, no more
++inline std::uint8_t *ram_out(std::uint32_t a, std::uint64_t n) {
++    const std::uint32_t q = phys(a) & (kRamSize - 1);
++    if (n > kRamSize - q) return ram_ptr(a);
++    for (std::uint64_t i = q >> 6; i << 6 < q + n; ++i) {
++        if ((g_code_lines[i >> 6] >> (i & 63u)) & 1u) return ram_ptr(a);
++    }
++    return g_ram + q;
++}
+ 
+ inline std::uint32_t ram32(std::uint32_t a) {
+     std::uint32_t v;
+-    std::memcpy(&v, ram_ptr(a), 4);
++    std::memcpy(&v, ram_cptr(a), 4);
+     return v;
+ }
+ 
+-inline void set_ram32(std::uint32_t a, std::uint32_t v) { std::memcpy(ram_ptr(a), &v, 4); }
++inline void set_ram32(std::uint32_t a, std::uint32_t v) {
++    const std::uint32_t q = phys(a) & (kRamSize - 1);
++    std::memcpy(g_ram + q, &v, 4);
++    stored(q, 4);
++}
+ 
+ inline std::string ram_string(std::uint32_t a, std::size_t limit = 256) {
+     std::string s;
+     for (std::size_t i = 0; i < limit; ++i) {
+-        const char ch = static_cast<char>(*ram_ptr(a + static_cast<std::uint32_t>(i)));
++        const char ch = static_cast<char>(*ram_cptr(a + static_cast<std::uint32_t>(i)));
+         if (!ch) break;
+         s += ch;
+     }
+diff --git a/runtime/src/iop/kernel.cpp b/runtime/src/iop/kernel.cpp
+--- a/runtime/src/iop/kernel.cpp
++++ b/runtime/src/iop/kernel.cpp
+@@ -136,7 +136,7 @@
+     for (std::uint32_t a = base; a + 20 <= base + size; a += 4) {
+         if (ram32(a) != 0x41E00000u) continue;
+         char raw[9] = {};
+-        std::memcpy(raw, ram_ptr(a + 12), 8);
++        std::memcpy(raw, ram_cptr(a + 12), 8);
+         const std::string library(raw);
+         const auto guest = g_libraries.find(library);
+         for (std::uint32_t stub = a + 20; stub + 8 <= base + size; stub += 8) {
+@@ -161,7 +161,7 @@
+         for (std::uint32_t a = m.base; a + 20 <= m.base + m.size; a += 4) {
+             if (ram32(a) != 0x41E00000u) continue;
+             char raw[9] = {};
+-            std::memcpy(raw, ram_ptr(a + 12), 8);
++            std::memcpy(raw, ram_cptr(a + 12), 8);
+             const std::string library(raw);
+             for (std::uint32_t stub = a + 20; stub + 8 <= m.base + m.size; stub += 8) {
+                 const std::uint32_t w0 = ram32(stub), w1 = ram32(stub + 4);
+@@ -496,7 +496,7 @@
+     const std::uint32_t at = g_kernel_top;
+     g_kernel_top += (size + 15u) & ~15u;
+     if (g_kernel_top > kInterruptStack - 0x4000u) std::fprintf(stderr, "[iop] kernel area exhausted\n");
+-    std::memset(ram_ptr(at), 0, size);
++    std::memset(ram_out(at, size), 0, size);
+     return at;
+ }
+ 
+@@ -984,6 +984,7 @@
+     s.tag("iop");
+     s.pod(g_cpu);
+     s.bytes(g_ram, kRamSize);
++    ++g_epoch;  // a loaded state brings other code
+     kernel::state(s);
+     kernel::libs_state(s);
+     kernel::cdvd_state(s);
+diff --git a/runtime/src/iop/libs.cpp b/runtime/src/iop/libs.cpp
+--- a/runtime/src/iop/libs.cpp
++++ b/runtime/src/iop/libs.cpp
+@@ -36,7 +36,7 @@
+ // Writes n bytes into IOP memory at the masked address: one memcpy as before when they fit, else byte by byte round the 2 MiB
+ // (the RAM is mirrored), so a string or a block near the end never lands past g_ram.
+ void put_ram(const char *what, std::uint32_t dst, const void *data, std::size_t n) {
+-    if (ram_fits(dst, n)) { std::memcpy(ram_ptr(dst), data, n); return; }
++    if (ram_fits(dst, n)) { std::memcpy(ram_out(dst, n), data, n); return; }
+     bad_span(what, dst, n, "written round to the start");
+     const auto *bytes = static_cast<const std::uint8_t *>(data);
+     for (std::size_t i = 0; i < n; ++i) *ram_ptr(dst + static_cast<std::uint32_t>(i)) = bytes[i];
+@@ -44,7 +44,7 @@
+ 
+ // The same for a fill. More than the whole memory is cut to 2 MiB (after one round every byte has the value anyway).
+ void fill_ram(const char *what, std::uint32_t dst, std::uint8_t value, std::uint64_t n) {
+-    if (ram_fits(dst, n)) { std::memset(ram_ptr(dst), value, static_cast<std::size_t>(n)); return; }
++    if (ram_fits(dst, n)) { std::memset(ram_out(dst, n), value, static_cast<std::size_t>(n)); return; }
+     bad_span(what, dst, n, "written round to the start");
+     n = std::min<std::uint64_t>(n, kRamSize);
+     for (std::uint32_t i = 0; i < n; ++i) *ram_ptr(dst + i) = value;
+@@ -364,7 +364,7 @@
+     def("loadcore", 6, "RegisterLibraryEntries", [](Cpu &c) {
+         const std::uint32_t table = arg(c, 0);
+         char raw[9] = {};
+-        std::memcpy(raw, ram_ptr(table + 12), 8);
++        std::memcpy(raw, ram_cptr(table + 12), 8);
+         register_library(raw, table);
+         c.r[2] = 0;
+     });
+@@ -1094,7 +1094,7 @@
+     // The fast path's bounds are worked out in 64 bits (a size near 4 GiB wrapped the 32-bit sum and passed). The byte loop goes
+     // through write8, which stays inside the memory; more than the whole memory is cut to 2 MiB so it cannot run for minutes.
+     auto copy = [](std::uint32_t dst, std::uint32_t src, std::uint32_t n) {
+-        if (std::uint64_t{phys(dst)} + n <= kRamSize && std::uint64_t{phys(src)} + n <= kRamSize) { std::memmove(ram_ptr(dst), ram_ptr(src), n); return; }
++        if (std::uint64_t{phys(dst)} + n <= kRamSize && std::uint64_t{phys(src)} + n <= kRamSize) { std::memmove(ram_out(dst, n), ram_cptr(src), n); return; }
+         if (n > kRamSize) { bad_span("sysclib memcpy", dst, n, "cut to 2 MiB"); n = kRamSize; }
+         if (dst < src) for (std::uint32_t i = 0; i < n; ++i) write8(dst + i, read8(src + i));
+         else for (std::uint32_t i = n; i-- > 0;) write8(dst + i, read8(src + i));
+@@ -1103,7 +1103,7 @@
+     def("sysclib", 13, "memmove", [copy](Cpu &c) { watch_copy("memmove", arg(c, 0), arg(c, 1), arg(c, 2), c.r[31]); copy(arg(c, 0), arg(c, 1), arg(c, 2)); c.r[2] = arg(c, 0); });
+     def("sysclib", 14, "memset", [](Cpu &c) {
+         watch_copy("memset", arg(c, 0), arg(c, 1), arg(c, 2), c.r[31]);
+-        if (std::uint64_t{phys(arg(c, 0))} + arg(c, 2) <= kRamSize) std::memset(ram_ptr(arg(c, 0)), static_cast<int>(arg(c, 1) & 0xFF), arg(c, 2));
++        if (std::uint64_t{phys(arg(c, 0))} + arg(c, 2) <= kRamSize) std::memset(ram_out(arg(c, 0), arg(c, 2)), static_cast<int>(arg(c, 1) & 0xFF), arg(c, 2));
+         else {
+             std::uint32_t n = arg(c, 2);
+             if (n > kRamSize) { bad_span("sysclib memset", arg(c, 0), n, "cut to 2 MiB"); n = kRamSize; }
+@@ -1113,11 +1113,11 @@
+     });
+     def("sysclib", 15, "bcmp", [](Cpu &c) {
+         const std::uint32_t a = arg(c, 0), b = arg(c, 1), n = arg(c, 2);
+-        if (ram_fits(a, n) && ram_fits(b, n)) { c.r[2] = std::memcmp(ram_ptr(a), ram_ptr(b), n) ? 1u : 0u; return; }
++        if (ram_fits(a, n) && ram_fits(b, n)) { c.r[2] = std::memcmp(ram_cptr(a), ram_cptr(b), n) ? 1u : 0u; return; }
+         bad_span("sysclib bcmp", a, n, "compared round to the start");
+         c.r[2] = 0;
+         for (std::uint32_t i = 0; i < std::min(n, kRamSize); ++i)
+-            if (*ram_ptr(a + i) != *ram_ptr(b + i)) { c.r[2] = 1; return; }
++            if (*ram_cptr(a + i) != *ram_cptr(b + i)) { c.r[2] = 1; return; }
+     });
+     def("sysclib", 16, "bcopy", [copy](Cpu &c) { copy(arg(c, 1), arg(c, 0), arg(c, 2)); });
+     def("sysclib", 17, "bzero", [](Cpu &c) { fill_ram("sysclib bzero", arg(c, 0), 0, arg(c, 1)); });
+@@ -1260,7 +1260,7 @@
+ // The start arguments a game hands over as (length, pointer); empty when they do not lie inside IOP memory.
+ std::string module_args(std::uint32_t length, std::uint32_t at) {
+     if (!at || !length || std::uint64_t{phys(at)} + length > kRamSize) return {};
+-    return std::string(reinterpret_cast<const char *>(ram_ptr(at)), length);
++    return std::string(reinterpret_cast<const char *>(ram_cptr(at)), length);
+ }
+ 
+ void install_modload() {
+@@ -1308,7 +1308,7 @@
+     const auto load_buffer = [](Cpu &c, std::uint32_t buffer) {
+         const std::uint32_t at = phys(buffer);
+         if (at >= kRamSize) { c.r[2] = static_cast<std::uint32_t>(kErrorIllegalObject); return; }
+-        const std::uint8_t *p = ram_ptr(at);
++        const std::uint8_t *p = ram_cptr(at);
+         const std::int32_t id = link_module(std::vector<std::uint8_t>(p, p + (kRamSize - at)), "buffer");
+         c.r[2] = static_cast<std::uint32_t>(id < 0 ? kErrorIllegalObject : id);
+     };
+diff --git a/runtime/src/iop/sif.cpp b/runtime/src/iop/sif.cpp
+--- a/runtime/src/iop/sif.cpp
++++ b/runtime/src/iop/sif.cpp
+@@ -204,7 +204,7 @@
+         g_iop_rpc_packet_reply[slot] = reply;
+         g_iop_rpc_next_packet = (slot + 1) % kIopRpcPacketCount;
+         const std::uint32_t address = g_iop_rpc_packets + slot * kIopRpcPacketSize;
+-        std::memset(iop::ram_ptr(address), 0, kIopRpcPacketSize);
++        std::memset(iop::ram_out(address, kIopRpcPacketSize), 0, kIopRpcPacketSize);
+         return address;
+     }
+     std::fprintf(stderr, "[sif:iop-rpc] no free IOP request packet\n");
+@@ -557,7 +557,7 @@
+                          c.rpc_number, s.sd, s.buf, size);
+             return;
+         }
+-        const std::uint8_t *source = iop::ram_ptr(s.buf);
++        const std::uint8_t *source = iop::ram_cptr(s.buf);
+         request.data.assign(source, source + size);
+     }
+     g_requests[s.queue].push_back(std::move(request));
+@@ -574,7 +574,7 @@
+     std::memcpy(&dst, packet + 36, 4);
+     std::memcpy(&size, packet + 40, 4);
+     size = fit_copy("SIF other data", dst, src, size);
+-    std::memcpy(g_ram + (dst & (kRamSize - 1)), iop::ram_ptr(src), size);
++    std::memcpy(g_ram + (dst & (kRamSize - 1)), iop::ram_cptr(src), size);
+     watch_span(dst, size, "sif:other_data");
+     Rend r = make_rend(*reinterpret_cast<const Header *>(packet), record, paddr, rpc, receive, 0x8000000Cu);
+     send(&r, sizeof r);
+@@ -700,7 +700,8 @@
+             }
+             break;
+         }
+-        std::memcpy(iop::ram_ptr(kCmdBuffer), packet, std::min<std::uint32_t>(size, 0x400u));
++        const std::uint32_t n = std::min<std::uint32_t>(size, 0x400u);
++        std::memcpy(iop::ram_out(kCmdBuffer, n), packet, n);
+         iop::kernel::call_guest(it->second.handler, kCmdBuffer, it->second.data);
+         break;
+     }
+@@ -824,7 +825,7 @@
+     const Server &s = *found;
+     if (s.buf && !request.data.empty()) {
+         iop::watch_copy("RPC data", s.buf, 0, static_cast<std::uint32_t>(request.data.size()), 0);
+-        std::memcpy(iop::ram_ptr(s.buf), request.data.data(), request.data.size());
++        std::memcpy(iop::ram_out(s.buf, request.data.size()), request.data.data(), request.data.size());
+     }
+     t.rpc_server = server;
+     g_held_calls[server] = request.call;
+@@ -857,7 +858,7 @@
+     }
+     if (call.recv && result && call.recv_size) {
+         const std::uint32_t n = fit_copy("SIF RPC reply", call.recv, result, (std::uint64_t{call.recv_size} + 3u) & ~std::uint64_t{3});
+-        std::memcpy(g_ram + (call.recv & (kRamSize - 1)), iop::ram_ptr(result), n);
++        std::memcpy(g_ram + (call.recv & (kRamSize - 1)), iop::ram_cptr(result), n);
+         watch_span(call.recv, n, "sif:rpc_finish");
+     }
+     reply_call(call);
+@@ -940,12 +941,12 @@
+             const std::uint32_t attr = iop::read32(list + i * 16 + 12);
+             if (g_options.trace_iop_hle) {
+                 std::uint32_t nonzero = 0;
+-                for (std::uint32_t k = 0; k < std::min(size, iop::kRamSize); ++k) nonzero += *iop::ram_ptr(src + k) != 0;
++                for (std::uint32_t k = 0; k < std::min(size, iop::kRamSize); ++k) nonzero += *iop::ram_cptr(src + k) != 0;
+                 std::fprintf(stderr, "[sif] iop dma 0x%08X -> ee 0x%08X size 0x%X attr 0x%X nonzero %u words %08X %08X %08X %08X\n", src, dst, size, attr,
+                              nonzero, iop::read32(src), iop::read32(src + 4), iop::read32(src + 8), iop::read32(src + 12));
+             }
+             const std::uint32_t n = fit_copy("sceSifSetDma", dst, src, size);
+-            std::memcpy(g_ram + (dst & (kRamSize - 1)), iop::ram_ptr(src), n);
++            std::memcpy(g_ram + (dst & (kRamSize - 1)), iop::ram_cptr(src), n);
+             watch_span(dst, n, "sif:iop_dma");
+             if (attr & kSifDmaIntO) {
+                 // The data is in EE memory now (as before); the EE's channel 5 interrupt follows in order behind the command packets
+@@ -989,11 +990,11 @@
+         const std::uint32_t size = fit_copy("sceSifSendCmd packet", 0, packet, arg(c, 2));
+         if (extra) {
+             const std::uint32_t n = fit_copy("sceSifSendCmd data", dst, src, extra);
+-            std::memcpy(g_ram + (dst & (kRamSize - 1)), iop::ram_ptr(src), n);
++            std::memcpy(g_ram + (dst & (kRamSize - 1)), iop::ram_cptr(src), n);
+             watch_span(dst, n, "sif:send_cmd");
+         }
+         std::vector<std::uint8_t> bytes(size);
+-        std::memcpy(bytes.data(), iop::ram_ptr(packet), size);
++        std::memcpy(bytes.data(), iop::ram_cptr(packet), size);
+         const std::uint32_t words[2] = {(size & 0xFFu) | (extra << 8), dst};
+         std::memcpy(bytes.data(), words, 8);
+         std::memcpy(bytes.data() + 8, &cid, 4);
+@@ -1041,7 +1042,7 @@
+                              fn, c.r[31], client, iop::read32(client + 36), send_ptr, destination, send_size,
+                              words[0], words[1], words[2], words[3]);
+             }
+-            std::memcpy(g_ram + ee_destination, iop::ram_ptr(send_ptr), send_size);
++            std::memcpy(g_ram + ee_destination, iop::ram_cptr(send_ptr), send_size);
+             watch_span(destination, send_size, "sif:iop_rpc_send");
+         }
+         std::uint32_t record_id = 0;
+@@ -1152,7 +1153,8 @@
+     def("sifcmd", 23, "sceSifGetOtherData", [](iop::Cpu &c) {
+         const std::uint32_t src = arg(c, 1), dst = arg(c, 2), size = arg(c, 3);
+         iop::watch_copy("sceSifGetOtherData", dst, src, size, c.r[31]);
+-        std::memcpy(iop::ram_ptr(dst), g_ram + (src & (kRamSize - 1)), fit_copy("sceSifGetOtherData", src, dst, size));
++        const std::uint32_t n = fit_copy("sceSifGetOtherData", src, dst, size);
++        std::memcpy(iop::ram_out(dst, n), g_ram + (src & (kRamSize - 1)), n);
+         c.r[2] = 0;
+     });
+     def("sifcmd", 24, "sceSifRemoveRpc", [](iop::Cpu &c) {
+@@ -1425,7 +1427,7 @@
+             const std::uint32_t ptr = ee_read<std::uint32_t>(args) & (iop::kRamSize - 1);
+             const std::uint32_t arg_len = ee_read<std::uint32_t>(args + 4);
+             const std::string margs = ee_bytes(args + 8 + 252, std::min<std::uint32_t>(arg_len, 252));
+-            const std::uint8_t *elf = iop::ram_ptr(ptr);
++            const std::uint8_t *elf = iop::ram_cptr(ptr);
+             // The module's length is worked out from its own headers (the end of the section headers, of each program segment and of
+             // each section that has file contents). They come from the game's memory, so every read is checked against the end of
+             // the IOP's memory, in 64 bits: a header that lies past it gives 0 and the module is refused, as the disc loader does.
+@@ -1658,7 +1660,7 @@
+             }
+             // A source in the scratchpad ends with its 16 KiB, not with main RAM
+             if (src_in_spr) moved = std::min<std::uint32_t>(moved, kScratchpadSize - (src_address & (kScratchpadSize - 1)));
+-            std::memcpy(iop::ram_ptr(dst), ee_ptr(src_address), moved);
++            std::memcpy(iop::ram_out(dst, moved), ee_ptr(src_address), moved);
+             release_iop_rpc_packet(dst);
+         }
+     }
+diff --git a/runtime/src/iop/spu2.cpp b/runtime/src/iop/spu2.cpp
+--- a/runtime/src/iop/spu2.cpp
++++ b/runtime/src/iop/spu2.cpp
+@@ -548,13 +548,13 @@
+         Transfer &t = k.transfers.front();
+         const std::uint32_t chunk = std::min<std::uint32_t>(t.bytes, 1024);
+         const std::uint32_t frames = std::max<std::uint32_t>(chunk / 4, 1);
+-        const std::uint8_t *src = ram_ptr(t.madr);
++        const std::uint8_t *src = ram_cptr(t.madr);
+         // A block that runs over the end of the IOP's memory (only a bad address does that): read round to the start, as the
+         // mirrored memory would, instead of up to 1 KiB past the array (its padding is 16 bytes).
+         std::uint8_t wrapped[1024];
+         if ((phys(t.madr) & (iop::kRamSize - 1)) + chunk > iop::kRamSize) {
+             bad_span("ADMA sound input", t.madr, chunk, "read round to the start");
+-            for (std::uint32_t i = 0; i < chunk; ++i) wrapped[i] = *ram_ptr(t.madr + i);
++            for (std::uint32_t i = 0; i < chunk; ++i) wrapped[i] = *ram_cptr(t.madr + i);
+             src = wrapped;
+         }
+         static const char *const trace_pieces = std::getenv("PS2_TRACE_ADMA");  // "2": every piece the chip takes in, with the time (see dma())
+@@ -1190,9 +1190,8 @@
+     if (to_spu) check_irq(k.tsa, halfwords);
+     for (std::uint32_t i = 0; i < halfwords; ++i) {
+         std::uint16_t *spu = &g_ram[(k.tsa + i) & kRamMask];
+-        std::uint8_t *iop = ram_ptr(madr + i * 2);
+-        if (to_spu) std::memcpy(spu, iop, 2);
+-        else std::memcpy(iop, spu, 2);
++        if (to_spu) std::memcpy(spu, ram_cptr(madr + i * 2), 2);
++        else std::memcpy(ram_out(madr + i * 2, 2), spu, 2);
+     }
+     k.tsa = (k.tsa + halfwords) & kRamMask;
+     if (to_spu) {
+diff --git a/runtime/src/system.cpp b/runtime/src/system.cpp
+--- a/runtime/src/system.cpp
++++ b/runtime/src/system.cpp
+@@ -1077,7 +1077,7 @@
+     if (const std::string path = os::env("PS2_DUMP"); !path.empty()) {
+         if (std::FILE *f = os::open(path, "wb")) {
+             std::fwrite(g_ram, 1, kRamSize, f);
+-            std::fwrite(iop::ram_ptr(0), 1, iop::kRamSize, f);
++            std::fwrite(iop::ram_cptr(0), 1, iop::kRamSize, f);
+             std::fwrite(iop::spu2::ram(), 2, 1u << 20, f);
+             std::fclose(f);
+         }

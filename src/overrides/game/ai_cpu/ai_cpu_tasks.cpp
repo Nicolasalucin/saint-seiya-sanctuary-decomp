@@ -39,7 +39,7 @@ constexpr auto call_method_16_00339430 = call_virtual_method<0u, 16u, 0x00339448
 // FUN_0033A490: metodo +84 de la tabla en +56.
 constexpr auto call_method_84_0033A490 = call_virtual_method<56u, 84u, 0x0033A4A8u>;
 
-// FUN_00339A60: toma el luchador del control (control_get_fighter), pone su byte +16960 en 1 y devuelve 1 (v1 queda en 1).
+// FUN_00339A60: toma el luchador del control (control_get_fighter_002B15F0), pone su byte +16960 en 1 y devuelve 1 (v1 queda en 1).
 // Que significa ese byte no se sabe. Confianza: alta en lo que hace.
 Task set_fighter_byte_16960(Guest &g) {
     g.cycles(4);
@@ -96,7 +96,7 @@ constexpr auto notify_revive_step_0033A020 = notify_then_try_revive<0x0033A020u>
 
 // FUN_0033A0A0: intenta en orden FUN_0033BAB0, ai_control_try_special y ai_control_try_revive; para en el primero que dio
 // distinto de 0 y devuelve su byte. Confianza: alta en lo que hace.
-Task try_bab0_special_revive(Guest &g) {
+Task try_bab0_special_revive_0033A0A0(Guest &g) {
     Cpu &c = *g.c;
     const std::uint64_t control = g.arg(0);
     g.cycles(5);
@@ -125,7 +125,7 @@ Task try_bab0_special_revive(Guest &g) {
 
 // FUN_0033C2B0: un decimal al azar en [0, 1]: random_next_mt19937 sin signo convertido a decimal y dividido por 2^32 (queda en
 // f0; v0 queda con 0x4F800000). Confianza: alta.
-Task random_unit_float(Guest &g) {
+Task random_unit_float_0033C2B0(Guest &g) {
     Cpu &c = *g.c;
     g.cycles(4);
     co_await g.invoke(0x001AF5B0u, 0x0033C2C0u);
@@ -170,7 +170,7 @@ template <std::uint32_t Start, std::uint32_t Shift> Task choose_counter_180(Gues
     }
     g.cycles(2);
     const std::uint64_t fighter = co_await g.invoke(0x002B15F0u, Start + 0x30u + Shift);
-    c.r[v1].d[0] = g.read16(static_cast<std::uint32_t>(fighter) + 1078u);
+    c.r[v1].d[0] = g.read16(static_cast<std::uint32_t>(fighter) + luchador::id_personaje);
     c.r[v0].d[0] = c.r[v1].sd[0] < 29 ? 1u : 0u;
     g.cycles(4);
     if (c.r[v0].d[0] != 0u) {
@@ -248,7 +248,7 @@ Task construct_control_tables(Guest &g) {
 // FUN_00339950: decide (1 o 0) si conviene actuar. Con f12 <= 0 no. Con el contador +180 entre 70 y 74 mira el decimal +16316
 // del luchador: si es menor que 30, si; si no, segun FUN_002B4550 (luchador+16224): sorteo de 2 en 16 si da mas de 150, de 1 en 16 si no. En los otros
 // casos, un sorteo de 1 en 16. Confianza: alta en lo que hace; que mide cada valor, no.
-Task decide_by_counter_and_chance(Guest &g) {
+Task decide_by_counter_and_chance_00339950(Guest &g) {
     Cpu &c = *g.c;
     const std::uint64_t control = g.arg(0);
     c.f[0] = 0u;
@@ -270,7 +270,7 @@ Task decide_by_counter_and_chance(Guest &g) {
     if (in_window) {
         g.cycles(2);
         const std::uint64_t fighter = co_await g.invoke(0x002B15F0u, 0x00339990u);
-        const std::uint32_t timer = g.read32(static_cast<std::uint32_t>(fighter) + 16316u);
+        const std::uint32_t timer = g.read32(static_cast<std::uint32_t>(fighter) + luchador::estado_vida);
         c.r[v0].sd[0] = static_cast<std::int32_t>(0x41F00000u);
         c.f[0] = c.r[v0].w[0];
         fpu_compare(c, fp::key(timer) < fp::key(c.f[0]));
@@ -345,7 +345,7 @@ namespace {
     }
 
 // FUN_0033A120: caminar, revivir, atacar, esquivar de costado. Confianza: alta en lo que hace.
-Task decide_walk_revive_attack_sidestep(Guest &g) {
+Task decide_walk_revive_attack_sidestep_0033A120(Guest &g) {
     Cpu &c = *g.c;
     const std::uint64_t control = g.arg(0);
     g.cycles(5);
@@ -381,7 +381,7 @@ Task decide_walk_revive_attack_sidestep(Guest &g) {
 }
 
 // FUN_0033A2F0: cargar cosmos, revivir, atacar, cubrirse, esquivar de costado. Confianza: alta en lo que hace.
-Task decide_charge_revive_attack_guard(Guest &g) {
+Task decide_charge_revive_attack_guard_0033A2F0(Guest &g) {
     Cpu &c = *g.c;
     const std::uint64_t control = g.arg(0);
     g.cycles(5);
@@ -427,7 +427,7 @@ Task decide_charge_revive_attack_guard(Guest &g) {
 
 // FUN_0033A3C0: revivir; segun FUN_0029C120 del luchador, atacar y cubrirse; si nada, carrera (dash). Confianza: alta en lo que
 // hace; que comprueba FUN_0029C120, no se sabe.
-Task decide_revive_attack_guard_dash(Guest &g) {
+Task decide_revive_attack_guard_dash_0033A3C0(Guest &g) {
     Cpu &c = *g.c;
     const std::uint64_t control = g.arg(0);
     g.cycles(6);
@@ -472,7 +472,7 @@ Task decide_revive_attack_guard_dash(Guest &g) {
 
 // FUN_0033A1F0: si el decimal +16868 del luchador no es menor que el global de 0x00470080, FUN_0033CD20; despues cargar cosmos,
 // revivir, atacar y usar cosmos. Confianza: alta en lo que hace; que mide el decimal, no.
-Task decide_charge_revive_attack_cosmo(Guest &g) {
+Task decide_charge_revive_attack_cosmo_0033A1F0(Guest &g) {
     Cpu &c = *g.c;
     const std::uint64_t control = g.arg(0);
     g.cycles(7);
@@ -743,7 +743,7 @@ bool random_below(Guest &g, std::uint32_t limit_address) {
 
 // FUN_003395D0: con 1 de 2 sorteos devuelve 0. Si no: 1 si un decimal al azar es menor que +144 del control; si no, 2 si otro
 // es menor que +140; si no, 0. Confianza: alta en lo que hace.
-Task choose_zero_one_two(Guest &g) {
+Task choose_zero_one_two_003395D0(Guest &g) {
     Cpu &c = *g.c;
     const std::uint32_t object = static_cast<std::uint32_t>(g.arg(0));
     g.cycles(7);
@@ -865,7 +865,7 @@ bool roll_per_step(Guest &g, std::uint32_t step, std::uint32_t chance_address) {
 // FUN_00339AA0: si el objetivo (el +96 del luchador o, si es 0, el objetivo del control) esta mas cerca que el parametro +120,
 // con una probabilidad que sale del parametro +136 y del paso de tiempo del combate pone al luchador a revivir
 // (fighter_enter_revive_0901) y devuelve 1; si no, 0. Confianza: alta en lo que hace.
-Task decide_revive_near_target(Guest &g) {
+Task decide_revive_near_target_00339AA0(Guest &g) {
     Cpu &c = *g.c;
     const std::uint32_t object = static_cast<std::uint32_t>(g.arg(0));
     const std::uint64_t control = g.arg(0);
@@ -926,7 +926,7 @@ Task decide_revive_near_target(Guest &g) {
 // y los parametros), en los escenarios sin entrada escala dos valores del luchador por +124 y +128 del control, guarda en +176
 // lo que devuelve FUN_0028B1F0 y, si no es 2, lo pone en 2 cuando el objetivo tiene +16816 igual al global y +16820 igual a 5.
 // Confianza: alta en lo que hace; que significa el estado +176, no.
-Task refresh_control_state(Guest &g) {
+Task refresh_control_state_0033EE00(Guest &g) {
     Cpu &c = *g.c;
     const std::uint64_t control = g.arg(0);
     const std::uint32_t object = static_cast<std::uint32_t>(control);
@@ -1024,7 +1024,7 @@ Task refresh_control_state(Guest &g) {
 // FUN_003397E0: decide (1 o 0). Con el contador +180 entre 70 y 74: siempre 1 si el decimal +16316 del luchador es menor que
 // 50, si no 14 de 16. En los otros casos: x = +136 del control (mas 0,08 si es 0,85 o mas, menos 0,4 si no, con piso 0),
 // n = x * 9 entero con tope 9, y 1 si un sorteo de 0 a 15 no pasa de n + 5. Confianza: alta en lo que hace.
-Task decide_by_parameter_chance(Guest &g) {
+Task decide_by_parameter_chance_003397E0(Guest &g) {
     Cpu &c = *g.c;
     const std::uint32_t object = static_cast<std::uint32_t>(g.arg(0));
     c.r[v1].d[0] = g.read16(object + 180u);
@@ -1316,7 +1316,7 @@ void load_idle_time(Guest &g) {
 // +16868 del luchador en mas de 40 puede ponerlo en reposo (si FUN_002B4550 da menos de 200, o por sorteo por paso contra
 // +136); si no lo puso en reposo, o con 40 o menos, usa el cosmos (ai_control_try_cosmo). Devuelve 1 si lo puso en reposo, y si
 // no, el byte que devuelve el cosmos. Confianza: alta en lo que hace.
-Task decide_idle_or_cosmo(Guest &g) {
+Task decide_idle_or_cosmo_00339C00(Guest &g) {
     Cpu &c = *g.c;
     const std::uint32_t object = static_cast<std::uint32_t>(g.arg(0));
     const std::uint64_t control = g.arg(0);
@@ -1423,7 +1423,7 @@ Task decide_idle_or_cosmo(Guest &g) {
 // FUN_0033CB00: elige al azar uno de los valores de la fila `a1` (16 bytes: cuantos y la lista) de la tabla +17492 del luchador
 // y lo devuelve, o -1. Para la clase 0 de +1078 y un valor menor que 6 puede descartarlo: si +17756 del luchador no es 0, o por
 // sorteo (contra +144 del control, o +160 si FUN_002B4340 da distinto de 0). Confianza: alta en lo que hace; que son, no.
-Task pick_table_value(Guest &g) {
+Task pick_table_value_0033CB00(Guest &g) {
     Cpu &c = *g.c;
     const std::uint32_t object = static_cast<std::uint32_t>(g.arg(0));
     const std::uint64_t control = g.arg(0);
@@ -1528,7 +1528,7 @@ Task pick_table_value(Guest &g) {
 // FUN_0033CD20: decide soltar al objetivo cuando el decimal +16868 del luchador llega al global 0x00470080: segun los campos
 // +108, +112 y +176 del control y los campos +16816 y +16818 del objetivo, con sorteos contra +144; si sale, pone al luchador en
 // reposo (fighter_enter_idle_0100_0029DE50, con 4.0) y devuelve 1; si no, 0. Confianza: alta en lo que hace; que son, no.
-Task decide_release_by_target_state(Guest &g) {
+Task decide_release_by_target_state_0033CD20(Guest &g) {
     Cpu &c = *g.c;
     const std::uint32_t object = static_cast<std::uint32_t>(g.arg(0));
     const std::uint64_t control = g.arg(0);
@@ -1648,6 +1648,735 @@ Task decide_release_by_target_state(Guest &g) {
     }
     g.cycles(7);
     co_return c.r[v0].d[0];
+}
+
+// lote l150.
+
+// FUN_0033BAB0: a0 = objeto. Si el byte en objeto+ia_luchador::ya_decidio es distinto de 0 retorna v0 = 0. Si es 0,
+// el resultado empieza en 0 y pasa a 1 si random_next_mt19937_001AF5B0 (u32 a float entre 0x4F800000) es menor que
+// 0x3F400000 por la palabra en objeto+136; si la palabra en objeto+112 es mayor que la de objeto+108 hace una segunda
+// tirada contra la palabra en objeto+140 (mismo factor 0x3F400000) que tambien puede dejarlo en 1. Con resultado
+// distinto de 0 consulta control_get_fighter_002B15F0, FUN_002B0C30 y la media palabra en (luchador+16816) y puede
+// volver a 0 con tiradas contra la palabra en objeto+144 y ai_control_distance_to_0033E9D0. Si sigue distinto de 0
+// guarda en objeto+78 el valor 1 + (random & 1). Retorna el resultado.
+Task FUN_0033BAB0(Guest &g) {
+    Cpu &c = *g.c;
+    std::uint32_t fp1 = c.f[1];
+    std::uint32_t fp2 = c.f[2];
+    std::uint64_t luchador = c.r[s0].d[0];
+    std::uint64_t resultado = c.r[s1].d[0];
+    std::uint64_t ia = c.r[s2].d[0];
+    std::uint32_t fp20 = c.f[20];
+    ia = c.r[a0].d[0];
+    c.r[v0].d[0] = g.read8((c.r[a0].w[0] + ia_luchador::ya_decidio));
+    g.cycles(10);
+    resultado = 0ull;
+    if (c.r[v0].d[0] != 0ull) {
+        g.cycles(2);
+        c.r[v0].d[0] = 0ull;
+        g.cycles(7);
+        { co_return c.r[v0].d[0]; }
+    }
+    g.cycles(2);
+    { fp20 = g.read32((static_cast<std::uint32_t>(ia) + 136u)); co_await g.invoke(0x001AF5B0u, 0x0033BAE8u); }
+    g.cycles(2);
+    if (c.r[v0].sd[0] >= 0) {
+        c.f[0] = c.r[v0].w[0];
+        g.cycles(3);
+        fp2 = fp::cvt_s_w(c.f[0]);
+    } else {
+        li(c, v1, c.r[v0].w[0] >> 1);
+        c.r[v0].d[0] = c.r[v0].d[0] & 1ull;
+        c.r[v1].d[0] = c.r[v1].d[0] | c.r[v0].d[0];
+        c.f[0] = c.r[v1].w[0];
+        fp2 = fp::cvt_s_w(c.f[0]);
+        fp2 = fp::ee::add(c.fcr31, fp2, fp2);
+        g.cycles(7);
+    }
+    c.r[v1].sd[0] = static_cast<std::int32_t>(0x4F800000u);
+    c.r[v0].sd[0] = static_cast<std::int32_t>(0x3F400000u);
+    fp1 = c.r[v1].w[0];
+    c.f[0] = c.r[v0].w[0];
+    fp1 = fp::ee::div(c.fcr31, fp2, fp1);
+    c.f[0] = fp::ee::mul(c.fcr31, c.f[0], fp20);
+    fpu_compare(c, fp::key(fp1) < fp::key(c.f[0]));
+    g.cycles(11);
+    if (c.fcr31 & kFpuCondition) {
+        resultado = 0ull + static_cast<std::uint64_t>(1ll);
+        g.cycles(1);
+    }
+    fp1 = g.read32((static_cast<std::uint32_t>(ia) + 112u));
+    c.f[0] = g.read32((static_cast<std::uint32_t>(ia) + 108u));
+    fpu_compare(c, fp::key(fp1) <= fp::key(c.f[0]));
+    g.cycles(5);
+    if (!(c.fcr31 & kFpuCondition)) {
+        // Rama de L_0033BCD0: segunda tirada aleatoria contra la palabra en objeto+140.
+        g.cycles(2);
+        { fp20 = g.read32((static_cast<std::uint32_t>(ia) + 140u)); co_await g.invoke(0x001AF5B0u, 0x0033BCD8u); }
+        g.cycles(2);
+        if (c.r[v0].sd[0] >= 0) {
+            c.f[0] = c.r[v0].w[0];
+            g.cycles(3);
+            fp2 = fp::cvt_s_w(c.f[0]);
+        } else {
+            li(c, v1, c.r[v0].w[0] >> 1);
+            c.r[v0].d[0] = c.r[v0].d[0] & 1ull;
+            c.r[v1].d[0] = c.r[v1].d[0] | c.r[v0].d[0];
+            c.f[0] = c.r[v1].w[0];
+            fp2 = fp::cvt_s_w(c.f[0]);
+            fp2 = fp::ee::add(c.fcr31, fp2, fp2);
+            g.cycles(7);
+        }
+        c.r[v1].sd[0] = static_cast<std::int32_t>(0x4F800000u);
+        c.r[v0].sd[0] = static_cast<std::int32_t>(0x3F400000u);
+        fp1 = c.r[v1].w[0];
+        c.f[0] = c.r[v0].w[0];
+        fp1 = fp::ee::div(c.fcr31, fp2, fp1);
+        c.f[0] = fp::ee::mul(c.fcr31, c.f[0], fp20);
+        fpu_compare(c, fp::key(fp1) < fp::key(c.f[0]));
+        g.cycles(11);
+        if (c.fcr31 & kFpuCondition) {
+            g.cycles(2);
+            resultado = 0ull + static_cast<std::uint64_t>(1ll);
+        }
+        co_await g.loop(0x0033BB5Cu);
+    }
+    // L_0033BB5C
+    g.cycles(2);
+    if (resultado != 0ull) {
+        luchador = word(g.read32((static_cast<std::uint32_t>(ia) + ia_luchador::objetivo)));
+        g.cycles(3);
+        { c.r[a0].d[0] = ia; co_await g.invoke(0x002B15F0u, 0x0033BB70u); }
+        li(c, a0, g.read32((c.r[v0].w[0] + 96u)));
+        g.cycles(3);
+        if (c.r[a0].d[0] != 0ull) {
+            g.cycles(2);
+        } else {
+            c.r[a0].d[0] = luchador;
+            g.cycles(1);
+        }
+        g.cycles(2);
+        if (c.r[a0].d[0] == 0ull) {
+            g.cycles(2);
+            luchador = 0ull;
+            co_await g.loop(0x0033BB9Cu);
+        } else {
+            g.cycles(2);
+            { co_await g.invoke(0x002B0C30u, 0x0033BB98u); }
+            luchador = c.r[v0].d[0];
+            g.cycles(1);
+        }
+        g.cycles(2);
+        if (luchador != 0ull) {
+            c.r[v1].d[0] = g.read16((static_cast<std::uint32_t>(luchador) + 16816u));
+            li(c, v0, 5u);
+            g.cycles(4);
+            bool probar = c.r[v1].d[0] != c.r[v0].d[0];
+            if (probar) {
+                li(c, v0, 4u);
+                g.cycles(3);
+                probar = c.r[v1].d[0] != c.r[v0].d[0];
+            }
+            if (probar) {
+                li(c, v0, 2u);
+                g.cycles(3);
+                probar = c.r[v1].d[0] != c.r[v0].d[0];
+            }
+            if (probar) {
+                g.cycles(2);
+                probar = c.r[v1].d[0] != 0ull;
+            }
+            if (probar) {
+                g.cycles(2);
+                { co_await g.invoke(0x001AF5B0u, 0x0033BBDCu); }
+                g.cycles(2);
+                if (c.r[v0].sd[0] >= 0) {
+                    c.f[0] = c.r[v0].w[0];
+                    g.cycles(3);
+                    fp2 = fp::cvt_s_w(c.f[0]);
+                } else {
+                    li(c, v1, c.r[v0].w[0] >> 1);
+                    c.r[v0].d[0] = c.r[v0].d[0] & 1ull;
+                    c.r[v1].d[0] = c.r[v1].d[0] | c.r[v0].d[0];
+                    c.f[0] = c.r[v1].w[0];
+                    fp2 = fp::cvt_s_w(c.f[0]);
+                    fp2 = fp::ee::add(c.fcr31, fp2, fp2);
+                    g.cycles(7);
+                }
+                c.r[v0].sd[0] = static_cast<std::int32_t>(0x4F800000u);
+                fp1 = c.r[v0].w[0];
+                c.f[0] = g.read32((static_cast<std::uint32_t>(ia) + 144u));
+                fp1 = fp::ee::div(c.fcr31, fp2, fp1);
+                fpu_compare(c, fp::key(fp1) < fp::key(c.f[0]));
+                g.cycles(9);
+                if (c.fcr31 & kFpuCondition) {
+                    resultado = 0ull;
+                    g.cycles(1);
+                }
+            }
+            fp20 = g.read32((static_cast<std::uint32_t>(ia) + ia_luchador::parametros));
+            c.r[a1].d[0] = luchador;
+            g.cycles(4);
+            { c.r[a0].d[0] = ia; co_await g.invoke(0x0033E9D0u, 0x0033BC44u); }
+            c.r[v0].sd[0] = static_cast<std::int32_t>(0x3FC00000u);
+            fp1 = c.r[v0].w[0];
+            fp1 = fp::ee::mul(c.fcr31, fp1, fp20);
+            fpu_compare(c, fp::key(c.f[0]) <= fp::key(fp1));
+            g.cycles(7);
+            if ((c.fcr31 & kFpuCondition) == 0) {
+                g.cycles(2);
+                { co_await g.invoke(0x001AF5B0u, 0x0033BC68u); }
+                g.cycles(2);
+                if (c.r[v0].sd[0] >= 0) {
+                    c.f[0] = c.r[v0].w[0];
+                    g.cycles(3);
+                    fp2 = fp::cvt_s_w(c.f[0]);
+                } else {
+                    li(c, v1, c.r[v0].w[0] >> 1);
+                    c.r[v0].d[0] = c.r[v0].d[0] & 1ull;
+                    c.r[v1].d[0] = c.r[v1].d[0] | c.r[v0].d[0];
+                    c.f[0] = c.r[v1].w[0];
+                    fp2 = fp::cvt_s_w(c.f[0]);
+                    fp2 = fp::ee::add(c.fcr31, fp2, fp2);
+                    g.cycles(7);
+                }
+                c.r[v0].sd[0] = static_cast<std::int32_t>(0x4F800000u);
+                fp1 = c.r[v0].w[0];
+                c.f[0] = g.read32((static_cast<std::uint32_t>(ia) + 144u));
+                fp1 = fp::ee::div(c.fcr31, fp2, fp1);
+                fpu_compare(c, fp::key(fp1) < fp::key(c.f[0]));
+                g.cycles(9);
+                if (c.fcr31 & kFpuCondition) {
+                    resultado = 0ull;
+                    g.cycles(1);
+                }
+            }
+        }
+    }
+    g.cycles(2);
+    if (resultado != 0ull) {
+        g.cycles(2);
+        { co_await g.invoke(0x001AF5B0u, 0x0033BD4Cu); }
+        c.r[v0].d[0] = c.r[v0].d[0] & 1ull;
+        li(c, v0, c.r[v0].w[0] + 1u);
+        g.cycles(4);
+        g.write16((static_cast<std::uint32_t>(ia) + 78u), static_cast<std::uint16_t>(c.r[v0].w[0]));
+        co_await g.loop(0x0033BCC8u);
+    }
+    g.cycles(2);
+    c.r[v0].d[0] = resultado;
+    g.cycles(7);
+    { co_return c.r[v0].d[0]; }
+}
+
+// ai_control_try_cosmo_0033B530: a0 = objeto. Si el byte en objeto+67 es 0, llama control_get_fighter_002B15F0 y toma
+// la media palabra en (v0+1078): con valor < 29 la clase es 0, con valor < 38 es 1 y en otro caso es 2. Solo con
+// clase 0 continua: llama control_get_fighter_002B15F0 y FUN_002B4550 (arg v0+16224) y sigue si el valor en f0 es
+// menor que 0x43480000 (200.0). Entonces usa random_next_mt19937_001AF5B0 contra la palabra en objeto+136 y,
+// segun ai_control_distance_to_0033E9D0 y las palabras en objeto+108/112/140/144, decide el resultado (1 o 0);
+// si sigue en 0 consulta FUN_002B0C30 y la media palabra en (v0+16816). Con resultado distinto de 0 llama
+// control_get_fighter_002B15F0 y fighter_enter_aura_0900_00295120. Retorna el resultado (0 si no hace nada).
+Task ai_control_try_cosmo_0033B530(Guest &g) {
+    Cpu &c = *g.c;
+    std::uint64_t asm_tmp = c.r[at].d[0];
+    std::uint32_t fp1 = c.f[1];
+    std::uint32_t fp2 = c.f[2];
+    std::uint64_t resultado = c.r[s0].d[0];
+    std::uint64_t ia = c.r[s1].d[0];
+    std::uint64_t objetivo = c.r[s2].d[0];
+    std::uint32_t fp20 = c.f[20];
+    ia = c.r[a0].d[0];
+    c.r[v0].d[0] = g.read8((c.r[a0].w[0] + 67u));
+    g.cycles(10);
+    resultado = 0ull;
+    if (c.r[v0].d[0] == 0ull) {
+        g.cycles(2);
+        { co_await g.invoke(0x002B15F0u, 0x0033B560u); }
+        c.r[v1].d[0] = g.read16((c.r[v0].w[0] + 1078u));
+        c.r[v0].d[0] = c.r[v1].sd[0] < 29ll ? 1ull : 0ull;
+        g.cycles(4);
+        if (c.r[v0].d[0] != 0ull) {
+            g.cycles(2);
+            c.r[v0].d[0] = 0ull;
+            co_await g.loop(0x0033B588u);
+        } else {
+            asm_tmp = c.r[v1].sd[0] < 38ll ? 1ull : 0ull;
+            g.cycles(3);
+            if (asm_tmp != 0ull) {
+                g.cycles(2);
+                c.r[v0].d[0] = 0ull + static_cast<std::uint64_t>(1ll);
+            } else {
+                c.r[v0].d[0] = 0ull + static_cast<std::uint64_t>(2ll);
+                g.cycles(1);
+            }
+        }
+        c.r[v0].d[0] = c.r[v0].d[0] & 65535ull;
+        g.cycles(3);
+        if (c.r[v0].d[0] == 0ull) {
+            g.cycles(2);
+            { c.r[a0].d[0] = ia; co_await g.invoke(0x002B15F0u, 0x0033B59Cu); }
+            g.cycles(2);
+            { li(c, a0, c.r[v0].w[0] + 16224u); co_await g.invoke(0x002B4550u, 0x0033B5A4u); }
+            c.r[v0].sd[0] = static_cast<std::int32_t>(0x43480000u);
+            fp1 = c.r[v0].w[0];
+            fpu_compare(c, fp::key(c.f[0]) < fp::key(fp1));
+            g.cycles(6);
+            li(c, v1, 1u);
+            if (c.fcr31 & kFpuCondition) {
+                c.r[v1].d[0] = 0ull;
+                g.cycles(1);
+            }
+            c.r[v0].d[0] = c.r[v1].d[0] & 255ull;
+            g.cycles(3);
+            if (c.r[v0].d[0] == 0ull) {
+                li(c, v0, g.read32((c.r[gp].w[0] - 28968u)));
+                g.cycles(3);
+                { fp20 = g.read32((c.r[v0].w[0] + combate::dt)); co_await g.invoke(0x001AF5B0u, 0x0033B5D8u); }
+                g.cycles(2);
+                if (c.r[v0].sd[0] >= 0) {
+                    c.f[0] = c.r[v0].w[0];
+                    g.cycles(3);
+                    fp2 = fp::cvt_s_w(c.f[0]);
+                } else {
+                    li(c, v1, c.r[v0].w[0] >> 1);
+                    c.r[v0].d[0] = c.r[v0].d[0] & 1ull;
+                    c.r[v1].d[0] = c.r[v1].d[0] | c.r[v0].d[0];
+                    c.f[0] = c.r[v1].w[0];
+                    fp2 = fp::cvt_s_w(c.f[0]);
+                    fp2 = fp::ee::add(c.fcr31, fp2, fp2);
+                    g.cycles(7);
+                }
+                c.r[v0].sd[0] = static_cast<std::int32_t>(0x4F800000u);
+                c.r[v1].sd[0] = static_cast<std::int32_t>(0x42700000u);
+                fp1 = c.r[v0].w[0];
+                c.f[0] = c.r[v1].w[0];
+                fp1 = fp::ee::div(c.fcr31, fp2, fp1);
+                c.r[v0].sd[0] = static_cast<std::int32_t>(0x41200000u);
+                c.f[0] = fp::ee::div(c.fcr31, c.f[0], fp20);
+                fp2 = fp::ee::mul(c.fcr31, fp1, c.f[0]);
+                fp1 = c.r[v0].w[0];
+                c.f[0] = g.read32((static_cast<std::uint32_t>(ia) + 136u));
+                fp1 = fp::ee::mul(c.fcr31, fp1, fp2);
+                fpu_compare(c, fp::key(fp1) < fp::key(c.f[0]));
+                g.cycles(15);
+                if (c.fcr31 & kFpuCondition) {
+                    objetivo = word(g.read32((static_cast<std::uint32_t>(ia) + ia_luchador::objetivo)));
+                    g.cycles(3);
+                    { c.r[a0].d[0] = ia; co_await g.invoke(0x002B15F0u, 0x0033B650u); }
+                    li(c, a1, g.read32((c.r[v0].w[0] + 96u)));
+                    g.cycles(3);
+                    if (c.r[a1].d[0] != 0ull) {
+                        g.cycles(2);
+                    } else {
+                        c.r[a1].d[0] = objetivo;
+                        g.cycles(1);
+                    }
+                    g.cycles(2);
+                    if (c.r[a1].d[0] != 0ull) {
+                        fp20 = g.read32((static_cast<std::uint32_t>(ia) + ia_luchador::parametros));
+                        g.cycles(3);
+                        { c.r[a0].d[0] = ia; co_await g.invoke(0x0033E9D0u, 0x0033B67Cu); }
+                        fpu_compare(c, fp::key(c.f[0]) <= fp::key(fp20));
+                        g.cycles(3);
+                        if ((c.fcr31 & kFpuCondition) == 0) {
+                            fp1 = g.read32((static_cast<std::uint32_t>(ia) + 112u));
+                            c.f[0] = g.read32((static_cast<std::uint32_t>(ia) + 108u));
+                            fpu_compare(c, fp::key(fp1) <= fp::key(c.f[0]));
+                            g.cycles(5);
+                            if ((c.fcr31 & kFpuCondition) == 0) {
+                                g.cycles(2);
+                                { co_await g.invoke(0x001AF5B0u, 0x0033B6A4u); }
+                                g.cycles(2);
+                                if (c.r[v0].sd[0] >= 0) {
+                                    c.f[0] = c.r[v0].w[0];
+                                    g.cycles(3);
+                                    fp2 = fp::cvt_s_w(c.f[0]);
+                                } else {
+                                    li(c, v1, c.r[v0].w[0] >> 1);
+                                    c.r[v0].d[0] = c.r[v0].d[0] & 1ull;
+                                    c.r[v1].d[0] = c.r[v1].d[0] | c.r[v0].d[0];
+                                    c.f[0] = c.r[v1].w[0];
+                                    fp2 = fp::cvt_s_w(c.f[0]);
+                                    fp2 = fp::ee::add(c.fcr31, fp2, fp2);
+                                    g.cycles(7);
+                                }
+                                c.r[v0].sd[0] = static_cast<std::int32_t>(0x4F800000u);
+                                fp1 = c.r[v0].w[0];
+                                c.f[0] = g.read32((static_cast<std::uint32_t>(ia) + 140u));
+                                fp1 = fp::ee::div(c.fcr31, fp2, fp1);
+                                fpu_compare(c, fp::key(fp1) < fp::key(c.f[0]));
+                                g.cycles(9);
+                                if (c.fcr31 & kFpuCondition) {
+                                    g.cycles(2);
+                                    resultado = 0ull + static_cast<std::uint64_t>(1ll);
+                                }
+                            } else {
+                                li(c, v0, g.read32((c.r[gp].w[0] - 28968u)));
+                                g.cycles(3);
+                                { fp20 = g.read32((c.r[v0].w[0] + combate::dt)); co_await g.invoke(0x001AF5B0u, 0x0033B70Cu); }
+                                g.cycles(2);
+                                if (c.r[v0].sd[0] >= 0) {
+                                    c.f[0] = c.r[v0].w[0];
+                                    g.cycles(3);
+                                    fp2 = fp::cvt_s_w(c.f[0]);
+                                } else {
+                                    li(c, v1, c.r[v0].w[0] >> 1);
+                                    c.r[v0].d[0] = c.r[v0].d[0] & 1ull;
+                                    c.r[v1].d[0] = c.r[v1].d[0] | c.r[v0].d[0];
+                                    c.f[0] = c.r[v1].w[0];
+                                    fp2 = fp::cvt_s_w(c.f[0]);
+                                    fp2 = fp::ee::add(c.fcr31, fp2, fp2);
+                                    g.cycles(7);
+                                }
+                                c.r[v1].sd[0] = static_cast<std::int32_t>(0x4F800000u);
+                                c.r[v0].sd[0] = static_cast<std::int32_t>(0x42700000u);
+                                fp1 = c.r[v1].w[0];
+                                c.f[0] = c.r[v0].w[0];
+                                fp1 = fp::ee::div(c.fcr31, fp2, fp1);
+                                c.f[0] = fp::ee::div(c.fcr31, c.f[0], fp20);
+                                fp1 = fp::ee::mul(c.fcr31, fp1, c.f[0]);
+                                c.f[0] = g.read32((static_cast<std::uint32_t>(ia) + 144u));
+                                fpu_compare(c, fp::key(fp1) <= fp::key(c.f[0]));
+                                g.cycles(12);
+                                if ((c.fcr31 & kFpuCondition) == 0) {
+                                    resultado = 0ull + static_cast<std::uint64_t>(1ll);
+                                    g.cycles(1);
+                                }
+                            }
+                        }
+                    }
+                }
+                c.r[v0].d[0] = resultado & 255ull;
+                g.cycles(3);
+                if (c.r[v0].d[0] == 0ull) {
+                    objetivo = word(g.read32((static_cast<std::uint32_t>(ia) + ia_luchador::objetivo)));
+                    g.cycles(3);
+                    { c.r[a0].d[0] = ia; co_await g.invoke(0x002B15F0u, 0x0033B788u); }
+                    li(c, a0, g.read32((c.r[v0].w[0] + 96u)));
+                    g.cycles(3);
+                    if (c.r[a0].d[0] != 0ull) {
+                        g.cycles(2);
+                    } else {
+                        c.r[a0].d[0] = objetivo;
+                        g.cycles(1);
+                    }
+                    g.cycles(2);
+                    if (c.r[a0].d[0] == 0ull) {
+                        g.cycles(2);
+                        c.r[v0].d[0] = 0ull;
+                        co_await g.loop(0x0033B7B0u);
+                    } else {
+                        g.cycles(2);
+                        { co_await g.invoke(0x002B0C30u, 0x0033B7B0u); }
+                    }
+                    g.cycles(2);
+                    if (c.r[v0].d[0] != 0ull) {
+                        c.r[v0].d[0] = g.read16((c.r[v0].w[0] + 16816u));
+                        c.r[v1].d[0] = g.read16((c.r[gp].w[0] - 30016u));
+                        g.cycles(4);
+                        if (c.r[v1].d[0] == c.r[v0].d[0]) {
+                            g.cycles(2);
+                            { co_await g.invoke(0x001AF5B0u, 0x0033B7D0u); }
+                            g.cycles(2);
+                            if (c.r[v0].sd[0] >= 0) {
+                                c.f[0] = c.r[v0].w[0];
+                                g.cycles(3);
+                                fp2 = fp::cvt_s_w(c.f[0]);
+                            } else {
+                                li(c, v1, c.r[v0].w[0] >> 1);
+                                c.r[v0].d[0] = c.r[v0].d[0] & 1ull;
+                                c.r[v1].d[0] = c.r[v1].d[0] | c.r[v0].d[0];
+                                c.f[0] = c.r[v1].w[0];
+                                fp2 = fp::cvt_s_w(c.f[0]);
+                                fp2 = fp::ee::add(c.fcr31, fp2, fp2);
+                                g.cycles(7);
+                            }
+                            c.r[v1].sd[0] = static_cast<std::int32_t>(0x4F800000u);
+                            c.r[v0].sd[0] = static_cast<std::int32_t>(0x41200000u);
+                            fp1 = c.r[v1].w[0];
+                            c.f[0] = c.r[v0].w[0];
+                            fp1 = fp::ee::div(c.fcr31, fp2, fp1);
+                            fp1 = fp::ee::mul(c.fcr31, c.f[0], fp1);
+                            c.f[0] = g.read32((static_cast<std::uint32_t>(ia) + 136u));
+                            fpu_compare(c, fp::key(fp1) < fp::key(c.f[0]));
+                            g.cycles(11);
+                            if (c.fcr31 & kFpuCondition) {
+                                resultado = 0ull + static_cast<std::uint64_t>(1ll);
+                                g.cycles(1);
+                            }
+                        }
+                    }
+                }
+                g.cycles(2);
+                if (resultado != 0ull) {
+                    g.cycles(2);
+                    { c.r[a0].d[0] = ia; co_await g.invoke(0x002B15F0u, 0x0033B840u); }
+                    g.cycles(2);
+                    { c.r[a0].d[0] = c.r[v0].d[0]; co_await g.invoke(0x00295120u, 0x0033B848u); }
+                }
+            }
+        }
+    }
+    g.cycles(2);
+    c.r[v0].d[0] = resultado;
+    g.cycles(7);
+    { co_return c.r[v0].d[0]; }
+}
+
+// FUN_0033F290: corrutina traducida del original; llama a FUN_0033FA00, FUN_0033F980, FUN_0033F820, FUN_0033F6C0,
+// FUN_0033F640; tiene saltos hacia atras.
+Task FUN_0033F290(Guest &g) {
+    Cpu &c = *g.c;
+    std::uint32_t fp1 = c.f[1];
+    std::uint32_t fp2 = c.f[2];
+    std::uint64_t saved0 = c.r[s0].d[0];
+    std::uint64_t saved1 = c.r[s1].d[0];
+    std::uint64_t objeto = c.r[s2].d[0];
+    std::uint64_t saved3 = c.r[s3].d[0];
+    std::uint32_t fp20 = c.f[20];
+    objeto = c.r[a0].d[0];
+    saved1 = c.r[a1].d[0];
+    c.r[v0].sd[0] = static_cast<std::int8_t>(g.read8((c.r[gp].w[0] - 28628u)));
+    g.cycles(12);
+    { const bool t = c.r[v0].d[0] == 0ull; fp20 = c.f[12];
+        if (t) {
+            c.r[v0].sd[0] = static_cast<std::int32_t>(0x3DCC0000u);
+            c.r[v1].sd[0] = static_cast<std::int32_t>(0x3F800000u);
+            c.r[v0].d[0] = c.r[v0].d[0] | 52429ull;
+            c.r[a0].sd[0] = static_cast<std::int32_t>(0x41A00000u);
+            saved0 = static_cast<std::uint64_t>(static_cast<std::int32_t>(0x00480000u));
+            g.write32((c.r[sp].w[0] + 480u), c.r[a0].w[0]);
+            g.write32((c.r[sp].w[0] + 484u), c.r[v1].w[0]);
+            saved0 = word(static_cast<std::uint32_t>(saved0) - 27088u);
+            g.write32((c.r[sp].w[0] + 488u), c.r[v1].w[0]);
+            g.write32((c.r[sp].w[0] + 492u), c.r[v0].w[0]);
+            g.write32((c.r[sp].w[0] + 496u), c.r[v0].w[0]);
+            g.write32((c.r[sp].w[0] + 500u), c.r[v0].w[0]);
+            g.write32((c.r[sp].w[0] + 504u), c.r[v0].w[0]);
+            g.write32((c.r[sp].w[0] + 508u), c.r[v0].w[0]);
+            g.write32((c.r[sp].w[0] + 512u), c.r[v0].w[0]);
+            g.write32((c.r[sp].w[0] + 516u), c.r[v0].w[0]);
+            g.write32((c.r[sp].w[0] + 520u), c.r[v0].w[0]);
+            g.write32((c.r[sp].w[0] + 524u), c.r[v0].w[0]);
+            g.write32((c.r[sp].w[0] + 528u), c.r[v0].w[0]);
+            g.write32((c.r[sp].w[0] + 532u), c.r[v0].w[0]);
+            g.write32((c.r[sp].w[0] + 544u), c.r[a0].w[0]);
+            g.write32((c.r[sp].w[0] + 608u), c.r[a0].w[0]);
+            g.write32((c.r[sp].w[0] + 548u), c.r[v1].w[0]);
+            g.write32((c.r[sp].w[0] + 552u), c.r[v1].w[0]);
+            g.write32((c.r[sp].w[0] + 556u), c.r[v0].w[0]);
+            g.write32((c.r[sp].w[0] + 560u), c.r[v0].w[0]);
+            g.write32((c.r[sp].w[0] + 564u), c.r[v0].w[0]);
+            g.write32((c.r[sp].w[0] + 568u), c.r[v0].w[0]);
+            g.write32((c.r[sp].w[0] + 572u), c.r[v0].w[0]);
+            g.write32((c.r[sp].w[0] + 576u), c.r[v0].w[0]);
+            g.write32((c.r[sp].w[0] + 580u), c.r[v0].w[0]);
+            g.write32((c.r[sp].w[0] + 584u), c.r[v0].w[0]);
+            g.write32((c.r[sp].w[0] + 588u), c.r[v0].w[0]);
+            g.write32((c.r[sp].w[0] + 592u), c.r[v0].w[0]);
+            g.write32((c.r[sp].w[0] + 596u), c.r[v0].w[0]);
+            g.write32((c.r[sp].w[0] + 612u), c.r[v1].w[0]);
+            g.write32((c.r[sp].w[0] + 616u), c.r[v1].w[0]);
+            g.write32((c.r[sp].w[0] + 620u), c.r[v0].w[0]);
+            g.write32((c.r[sp].w[0] + 624u), c.r[v0].w[0]);
+            g.write32((c.r[sp].w[0] + 628u), c.r[v0].w[0]);
+            g.write32((c.r[sp].w[0] + 632u), c.r[v0].w[0]);
+            g.write32((c.r[sp].w[0] + 636u), c.r[v0].w[0]);
+            g.write32((c.r[sp].w[0] + 640u), c.r[v0].w[0]);
+            g.write32((c.r[sp].w[0] + 644u), c.r[v0].w[0]);
+            g.write32((c.r[sp].w[0] + 648u), c.r[v0].w[0]);
+            g.write32((c.r[sp].w[0] + 652u), c.r[v0].w[0]);
+            g.write32((c.r[sp].w[0] + 656u), c.r[v0].w[0]);
+            g.write32((c.r[sp].w[0] + 660u), c.r[v0].w[0]);
+            g.cycles(48);
+            { bool again;
+            do {
+                g.cycles(2);
+                { c.r[a0].d[0] = saved0; co_await g.invoke(0x0033FA00u, 0x0033F494u); }
+                c.r[v0].sd[0] = static_cast<std::int32_t>(0x00480000u);
+                saved0 = word(static_cast<std::uint32_t>(saved0) + 56u);
+                li(c, v0, c.r[v0].w[0] - 26920u);
+                c.r[v0].d[0] = saved0 < c.r[v0].d[0] ? 1ull : 0ull;
+                g.cycles(6);
+                again = c.r[v0].d[0] != 0ull;
+                if (again) { co_await g.loop(0x0033F48Cu); }
+            } while (again); }
+            c.r[a0].sd[0] = static_cast<std::int32_t>(0x00480000u);
+            li(c, a1, c.r[sp].w[0] + 608u);
+            g.cycles(4);
+            { li(c, a0, c.r[a0].w[0] - 27088u); co_await g.invoke(0x0033F980u, 0x0033F4BCu); }
+            c.r[a0].sd[0] = static_cast<std::int32_t>(0x00480000u);
+            li(c, a1, c.r[sp].w[0] + 544u);
+            g.cycles(4);
+            { li(c, a0, c.r[a0].w[0] - 27032u); co_await g.invoke(0x0033F980u, 0x0033F4CCu); }
+            c.r[a0].sd[0] = static_cast<std::int32_t>(0x00480000u);
+            li(c, a1, c.r[sp].w[0] + 480u);
+            g.cycles(4);
+            { li(c, a0, c.r[a0].w[0] - 26976u); co_await g.invoke(0x0033F980u, 0x0033F4DCu); }
+            li(c, v0, 1u);
+            g.cycles(3);
+            g.write8((c.r[gp].w[0] - 28628u), static_cast<std::uint8_t>(c.r[v0].w[0]));
+            co_await g.loop(0x0033F2C0u);
+        }
+    }
+    c.r[v0].sd[0] = static_cast<std::int8_t>(g.read8((c.r[gp].w[0] - 28624u)));
+    g.cycles(3);
+    if (c.r[v0].d[0] == 0ull) {
+        c.r[v0].sd[0] = static_cast<std::int32_t>(0x3F660000u);
+        c.r[a3].sd[0] = static_cast<std::int32_t>(0x3F800000u);
+        c.r[a2].d[0] = c.r[v0].d[0] | 26214ull;
+        c.r[t0].sd[0] = static_cast<std::int32_t>(0x41A00000u);
+        c.r[v0].sd[0] = static_cast<std::int32_t>(0x3F330000u);
+        saved0 = static_cast<std::uint64_t>(static_cast<std::int32_t>(0x00480000u));
+        c.r[a1].d[0] = c.r[v0].d[0] | 13107ull;
+        g.write32((c.r[sp].w[0] + 288u), c.r[t0].w[0]);
+        c.r[v0].sd[0] = static_cast<std::int32_t>(0x3F4C0000u);
+        g.write32((c.r[sp].w[0] + 292u), c.r[a3].w[0]);
+        c.r[a0].d[0] = c.r[v0].d[0] | 52429ull;
+        g.write32((c.r[sp].w[0] + 296u), c.r[a3].w[0]);
+        c.r[v0].sd[0] = static_cast<std::int32_t>(0x3DCC0000u);
+        g.write32((c.r[sp].w[0] + 300u), c.r[a3].w[0]);
+        c.r[v1].d[0] = c.r[v0].d[0] | 52429ull;
+        g.write32((c.r[sp].w[0] + 304u), c.r[a3].w[0]);
+        c.r[v0].sd[0] = static_cast<std::int32_t>(0x3F000000u);
+        g.write32((c.r[sp].w[0] + 308u), c.r[a3].w[0]);
+        g.write32((c.r[sp].w[0] + 312u), c.r[a3].w[0]);
+        saved0 = word(static_cast<std::uint32_t>(saved0) - 26912u);
+        g.write32((c.r[sp].w[0] + 316u), c.r[a2].w[0]);
+        g.write32((c.r[sp].w[0] + 320u), c.r[a2].w[0]);
+        g.write32((c.r[sp].w[0] + 324u), c.r[a1].w[0]);
+        g.write32((c.r[sp].w[0] + 328u), c.r[a2].w[0]);
+        g.write32((c.r[sp].w[0] + 332u), c.r[a2].w[0]);
+        g.write32((c.r[sp].w[0] + 336u), c.r[a2].w[0]);
+        g.write32((c.r[sp].w[0] + 340u), c.r[a2].w[0]);
+        g.write32((c.r[sp].w[0] + 352u), c.r[t0].w[0]);
+        g.write32((c.r[sp].w[0] + 416u), c.r[t0].w[0]);
+        g.write32((c.r[sp].w[0] + 356u), c.r[a3].w[0]);
+        g.write32((c.r[sp].w[0] + 360u), c.r[a3].w[0]);
+        g.write32((c.r[sp].w[0] + 364u), c.r[a3].w[0]);
+        g.write32((c.r[sp].w[0] + 368u), c.r[a2].w[0]);
+        g.write32((c.r[sp].w[0] + 372u), c.r[a2].w[0]);
+        g.write32((c.r[sp].w[0] + 376u), c.r[a2].w[0]);
+        g.write32((c.r[sp].w[0] + 380u), c.r[a1].w[0]);
+        g.write32((c.r[sp].w[0] + 384u), c.r[a1].w[0]);
+        g.write32((c.r[sp].w[0] + 388u), c.r[a1].w[0]);
+        g.write32((c.r[sp].w[0] + 392u), c.r[a0].w[0]);
+        g.write32((c.r[sp].w[0] + 396u), c.r[a0].w[0]);
+        g.write32((c.r[sp].w[0] + 400u), c.r[a2].w[0]);
+        g.write32((c.r[sp].w[0] + 404u), c.r[a0].w[0]);
+        g.write32((c.r[sp].w[0] + 456u), c.r[a0].w[0]);
+        g.write32((c.r[sp].w[0] + 420u), c.r[a3].w[0]);
+        g.write32((c.r[sp].w[0] + 424u), c.r[a3].w[0]);
+        g.write32((c.r[sp].w[0] + 428u), c.r[a3].w[0]);
+        g.write32((c.r[sp].w[0] + 432u), c.r[a2].w[0]);
+        g.write32((c.r[sp].w[0] + 436u), c.r[a2].w[0]);
+        g.write32((c.r[sp].w[0] + 440u), c.r[a2].w[0]);
+        g.write32((c.r[sp].w[0] + 444u), c.r[v1].w[0]);
+        g.write32((c.r[sp].w[0] + 448u), c.r[v1].w[0]);
+        g.write32((c.r[sp].w[0] + 452u), c.r[a1].w[0]);
+        g.write32((c.r[sp].w[0] + 468u), c.r[a1].w[0]);
+        g.write32((c.r[sp].w[0] + 460u), c.r[v0].w[0]);
+        g.write32((c.r[sp].w[0] + 464u), c.r[v0].w[0]);
+        g.cycles(55);
+        { bool again;
+        do {
+            g.cycles(2);
+            { c.r[a0].d[0] = saved0; co_await g.invoke(0x0033FA00u, 0x0033F5CCu); }
+            c.r[v0].sd[0] = static_cast<std::int32_t>(0x00480000u);
+            saved0 = word(static_cast<std::uint32_t>(saved0) + 56u);
+            li(c, v0, c.r[v0].w[0] - 26744u);
+            c.r[v0].d[0] = saved0 < c.r[v0].d[0] ? 1ull : 0ull;
+            g.cycles(6);
+            again = c.r[v0].d[0] != 0ull;
+            if (again) { co_await g.loop(0x0033F5C4u); }
+        } while (again); }
+        c.r[a0].sd[0] = static_cast<std::int32_t>(0x00480000u);
+        li(c, a1, c.r[sp].w[0] + 416u);
+        g.cycles(4);
+        { li(c, a0, c.r[a0].w[0] - 26912u); co_await g.invoke(0x0033F980u, 0x0033F5F4u); }
+        c.r[a0].sd[0] = static_cast<std::int32_t>(0x00480000u);
+        li(c, a1, c.r[sp].w[0] + 352u);
+        g.cycles(4);
+        { li(c, a0, c.r[a0].w[0] - 26856u); co_await g.invoke(0x0033F980u, 0x0033F604u); }
+        c.r[a0].sd[0] = static_cast<std::int32_t>(0x00480000u);
+        li(c, a1, c.r[sp].w[0] + 288u);
+        g.cycles(4);
+        { li(c, a0, c.r[a0].w[0] - 26800u); co_await g.invoke(0x0033F980u, 0x0033F614u); }
+        li(c, v0, 1u);
+        g.cycles(3);
+        g.write8((c.r[gp].w[0] - 28624u), static_cast<std::uint8_t>(c.r[v0].w[0]));
+        co_await g.loop(0x0033F2CCu);
+    }
+    c.r[a1].d[0] = saved1 & 65535ull;
+    c.r[v0].sd[0] = static_cast<std::int32_t>(0x3F000000u);
+    li(c, a0, c.r[a1].w[0] << 3);
+    c.r[v1].sd[0] = static_cast<std::int32_t>(0x00480000u);
+    c.f[0] = c.r[v0].w[0];
+    li(c, a0, c.r[a0].w[0] - c.r[a1].w[0]);
+    li(c, v1, c.r[v1].w[0] - 16384u);
+    li(c, v0, c.r[a0].w[0] << 2);
+    li(c, v0, c.r[v0].w[0] - c.r[a0].w[0]);
+    li(c, v0, c.r[v0].w[0] << 3);
+    fpu_compare(c, fp::key(fp20) < fp::key(c.f[0]));
+    g.cycles(13);
+    { const bool t = !(c.fcr31 & kFpuCondition); saved3 = word(c.r[v1].w[0] + c.r[v0].w[0]);
+        if (!t) {
+            fp20 = fp::ee::mul(c.fcr31, c.f[0], fp20);
+            saved1 = static_cast<std::uint64_t>(static_cast<std::int32_t>(0x00480000u));
+            saved1 = word(static_cast<std::uint32_t>(saved1) - 27088u);
+            g.cycles(5);
+            saved0 = saved3;
+        } else {
+            c.r[v1].sd[0] = static_cast<std::int32_t>(0x40000000u);
+            c.r[v0].sd[0] = static_cast<std::int32_t>(0x3F800000u);
+            fp1 = c.r[v1].w[0];
+            saved0 = static_cast<std::uint64_t>(static_cast<std::int32_t>(0x00480000u));
+            c.f[0] = c.r[v0].w[0];
+            saved1 = saved3;
+            fp1 = fp::ee::mul(c.fcr31, fp1, fp20);
+            saved0 = word(static_cast<std::uint32_t>(saved0) - 26912u);
+            fp20 = fp::ee::sub(c.fcr31, fp1, c.f[0]);
+            g.cycles(9);
+        }
+    }
+    li(c, a0, c.r[sp].w[0] + 224u);
+    c.r[a1].d[0] = saved1;
+    c.r[a2].d[0] = saved0;
+    g.cycles(5);
+    { c.f[12] = fp20; co_await g.invoke(0x0033F820u, 0x0033F34Cu); }
+    li(c, a0, c.r[sp].w[0] + 160u);
+    li(c, a1, static_cast<std::uint32_t>(saved1) + 56u);
+    li(c, a2, static_cast<std::uint32_t>(saved0) + 56u);
+    g.cycles(5);
+    { c.f[12] = fp20; co_await g.invoke(0x0033F820u, 0x0033F360u); }
+    li(c, a1, static_cast<std::uint32_t>(saved1) + 112u);
+    li(c, a2, static_cast<std::uint32_t>(saved0) + 112u);
+    c.f[12] = fp20;
+    g.cycles(5);
+    { li(c, a0, c.r[sp].w[0] + 96u); co_await g.invoke(0x0033F820u, 0x0033F374u); }
+    li(c, a0, c.r[sp].w[0] + 672u);
+    li(c, a1, c.r[sp].w[0] + 224u);
+    li(c, a2, c.r[sp].w[0] + 160u);
+    g.cycles(5);
+    { li(c, a3, c.r[sp].w[0] + 96u); co_await g.invoke(0x0033F6C0u, 0x0033F388u); }
+    fp2 = g.read32((static_cast<std::uint32_t>(saved3)));
+    c.r[a0].d[0] = objeto;
+    fp1 = g.read32((static_cast<std::uint32_t>(saved3) + 56u));
+    li(c, a1, c.r[sp].w[0] + 672u);
+    c.f[0] = g.read32((static_cast<std::uint32_t>(saved3) + 112u));
+    g.write32((c.r[sp].w[0] + 672u), fp2);
+    g.write32((c.r[sp].w[0] + 728u), fp1);
+    g.cycles(9);
+    { g.write32((c.r[sp].w[0] + 784u), c.f[0]); co_await g.invoke(0x0033F640u, 0x0033F3ACu); }
+    li(c, a0, static_cast<std::uint32_t>(objeto) + 56u);
+    g.cycles(3);
+    { li(c, a1, c.r[sp].w[0] + 728u); co_await g.invoke(0x0033F640u, 0x0033F3B8u); }
+    li(c, a0, static_cast<std::uint32_t>(objeto) + 112u);
+    g.cycles(3);
+    { li(c, a1, c.r[sp].w[0] + 784u); co_await g.invoke(0x0033F640u, 0x0033F3C4u); }
+    g.cycles(2);
+    g.cycles(7);
+    { co_return c.r[v0].d[0]; }
 }
 
 }  // namespace

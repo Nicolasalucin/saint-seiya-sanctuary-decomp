@@ -1,0 +1,54 @@
+diff --git a/runtime/src/vif.cpp b/runtime/src/vif.cpp
+--- a/runtime/src/vif.cpp
++++ b/runtime/src/vif.cpp
+@@ -932,32 +932,24 @@
+     }
+     if (shadow(unit) && !split_enabled()) gs::queue::vu().post(gs::queue::kVif1, count, 0, words, count * 4);
+     Unit &u = state(unit);
+-    // PS2_VIF_ZERO_COPY=1 (experiment): with a command left waiting for its data, take from the new words only what that command still
+-    // needs, run it, and run the rest straight from `words` as if nothing had waited, instead of copying all of them behind it and
+-    // moving what is left to the front. The commands run in the same order on the same words; only the copies go.
+-    static const bool zero_copy = [] { const char *e = std::getenv("PS2_VIF_ZERO_COPY"); return e && e[0] == '1'; }();
+-    if (zero_copy && !u.pending.empty() && !u.stalled) {
+-        const std::size_t want = 1 + static_cast<std::size_t>(data_words(u.pending[0], u));
+-        if (want > u.pending.size()) {
+-            const std::size_t need = want - u.pending.size();
+-            if (need < count) {
+-                u.pending.insert(u.pending.end(), words, words + need);
+-                g_hist[hist_index(unit)].received += need;
+-                process(unit);
+-                words += need;
+-                count -= static_cast<std::uint32_t>(need);
+-                if (!u.pending.empty() || u.stalled) {
+-                    // the command did not finish (or stalled): the rest waits behind it, as before
+-                    g_hist[hist_index(unit)].received += count;
+-                    u.pending.insert(u.pending.end(), words, words + count);
+-                    process(unit);
+-                    return;
+-                }
+-                g_hist[hist_index(unit)].received += count;
+-                const std::size_t pos = run(unit, words, count, g_hist[hist_index(unit)].received - count);
+-                if (pos < count) u.pending.assign(words + pos, words + count);
+-                return;
+-            }
++    // A command whose word came alone (the two words of a chain tag end in it) and whose data starts here runs straight from `words`,
++    // as if nothing had waited, instead of copying all of them behind it. The commands run in the same order on the same words; only
++    // the copy goes. PS2_VIF_ZERO_COPY=0 copies, as before (to compare).
++    static const bool zero_copy = [] { const char *e = std::getenv("PS2_VIF_ZERO_COPY"); return !(e && e[0] == '0'); }();
++    if (zero_copy && u.pending.size() == 1 && !u.stalled) {
++        const std::uint32_t cmd = u.pending[0], need = data_words(cmd, u);
++        if (need && need <= count) {
++            History &h = g_hist[hist_index(unit)];
++            h.received += count;
++            h.last[h.head++ & 7u] = {cmd, need, h.received - count - 1};
++            execute(unit, cmd, words, make_ctx(unit), nullptr, need);
++            u.pending.clear();
++            words += need;
++            count -= need;
++            if (!count) return;
++            const std::size_t pos = run(unit, words, count, h.received - count);  // nothing if the command stalled the unit
++            if (pos < count) u.pending.assign(words + pos, words + count);
++            return;
+         }
+     }
+     g_hist[hist_index(unit)].received += count;

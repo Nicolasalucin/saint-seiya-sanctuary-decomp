@@ -4,7 +4,7 @@
 namespace clean {
 
 // fight_camera_stop_shake_00288D20: apaga el temblor de la camara de pelea (amplitud y caida en 0). Confianza: alta.
-bool fight_camera_stop_shake(Cpu &c) {
+bool fight_camera_stop_shake_00288D20(Cpu &c) {
     const std::uint32_t camera = argument(c, 0);
     st32(camera + camara_pelea::temblor, 0u);
     cost(c, 3);
@@ -13,7 +13,7 @@ bool fight_camera_stop_shake(Cpu &c) {
 }
 
 // fight_camera_shake_00288D30: arranca el temblor con amplitud f12 y caida f13. Confianza: alta.
-bool fight_camera_shake(Cpu &c) {
+bool fight_camera_shake_00288D30(Cpu &c) {
     const std::uint32_t camera = argument(c, 0);
     st32(camera + camara_pelea::temblor, c.f[12]);
     cost(c, 3);
@@ -52,7 +52,7 @@ bool point_add_or_sub(Cpu &c, bool subtract) {
 // FUN_001591C0: recorre entradas de 8 bytes desde a0 (clave u16 en +4) mientras la clave no pase el decimal *a2, como mucho
 // *a1 entradas, y devuelve la entrada donde paro (v0 = a0; a3 = cuantas avanzo + 1). La rama de clave negativa del original no
 // se da (la clave es u16). Punto de corte por vuelta. Confianza: alta en lo que hace.
-bool find_key_above(Cpu &c) {
+bool find_key_above_001591C0(Cpu &c) {
     c.r[v0].d[0] = ld16(c.r[a0].w[0] + 4u);
     c.f[1] = ld32(c.r[a2].w[0]);
     cost(c, 4);
@@ -89,12 +89,12 @@ bool find_key_above(Cpu &c) {
 
 // ---- lote 13 (2026-12-14) ----
 
-// FUN_00159270: como find_key_above (contador en t0, punto de corte por vuelta) y despues devuelve en f0 el decimal de la
+// FUN_00159270: como find_key_above_001591C0 (contador en t0, punto de corte por vuelta) y despues devuelve en f0 el decimal de la
 // entrada donde paro. Si avanzo alguna entrada, a3 no es 0 y ni esa entrada ni la anterior tienen el bit 0 de +6, interpola
 // entre la anterior (valor en -8, clave en -4) y esta: anterior + (esta - anterior) * f, con f = (*a2 - clave anterior) /
 // (clave - clave anterior) si *a2 no llego a la clave, o 1.0 si llego. La rama de clave negativa del original no se da
 // (las claves son u16). Confianza: alta en lo que hace.
-bool sample_keyed_float(Cpu &c) {
+bool sample_keyed_float_00159270(Cpu &c) {
     c.r[v0].d[0] = ld16(c.r[a0].w[0] + 4u);
     c.f[1] = ld32(c.r[a2].w[0]);
     cost(c, 4);

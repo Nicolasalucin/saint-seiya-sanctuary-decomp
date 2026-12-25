@@ -1,0 +1,110 @@
+diff --git a/runtime/src/gs/armor_damage_types.hpp b/runtime/src/gs/armor_damage_types.hpp
+--- a/runtime/src/gs/armor_damage_types.hpp
++++ b/runtime/src/gs/armor_damage_types.hpp
+@@ -140,6 +140,23 @@
+     return kKnights[0];
+ }
+ 
++// The V-blanks between two blows from which the second leaves a mark of its own. The last fist of a rain of them is thrown on its own, and comes up to 40 after
++// the others when some of those missed. The first of a new rain takes 46 from its button.
++constexpr std::uint32_t apart(const Blow &blow) { return blow.shape == kFistDents ? 60u : 15u; }
++
++// The search of the place of a mark looks at 48 strips of the body, of some 65. With threads the blow can be noticed in the middle of the drawing of one, and
++// then most of them are the legs and the hair that were left. A place on the trunk is worth more than kPoor: if one of the marks of the blow got less, they
++// all look once more, by then at the next time the body is drawn.
++struct Search {
++    static constexpr int kStrips = 48;
++    static constexpr float kPoor = -1.0f;
++    bool twice = false;
++    bool again(float worst) {
++        if (twice || worst >= kPoor) return false;
++        return twice = true;
++    }
++};
++
+ // What the shader reads of a fighter (hwdraw.cpp copies it next to the setups of the draw): kHead words and then kMarkWords for each mark.
+ // VU1's thread writes a new slot only when something changes, some times a second at most; a vertex says its slot, so the drawing thread, frames behind,
+ // still finds the one it was made with.
+diff --git a/runtime/src/vu_wounds.inc b/runtime/src/vu_wounds.inc
+--- a/runtime/src/vu_wounds.inc
++++ b/runtime/src/vu_wounds.inc
+@@ -53,6 +53,7 @@
+     Aim aims[8];
+     Pose pose;  // the one it was last drawn with, while a mark looks for its place
+     std::uint32_t unseen = 0;  // the strips since the blow without a bone of any pose
++    dmg::Search search;
+     bool settled = false;  // its life has moved since the fight began: until then it can be what the last one left
+     bool dirty = true;
+     std::uint32_t shed = 0, bleeding = 0;  // pieces, and V-blanks of blood, still to come out
+@@ -345,7 +346,7 @@
+     if (lands && breaks) f.grade = std::max<std::uint8_t>(f.grade, 2);  // a Big Bang Attack takes whole plates
+     const bool spills = gs::bba_blood() && !again && ((lands && blow.bleeds) || gs::bba_blood() >= 2);
+     if (again || (blow.marks == 0 && !spills)) return;
+-    if (blow.type != dmg::kNeedle && !lands && f.marked && now + 1 - f.marked < 15u) {  // the fists of a flurry leave one
++    if (blow.type != dmg::kNeedle && !lands && f.marked && now + 1 - f.marked < dmg::apart(blow)) {  // the fists of a flurry leave one
+         if (blow.shape == dmg::kFistDents) f.marked = now + 1;  // and all of them, when the mark already draws several
+         return;
+     }
+@@ -358,11 +359,11 @@
+         for (Aim &a : f.aims) if (a.left == 0) { aim = &a; break; }
+         if (!aim) break;
+         *aim = Aim{};
+-        aim->left = 48, aim->type = blow.type, aim->shape = blow.shape, aim->many = blow.many;
++        aim->left = dmg::Search::kStrips, aim->type = blow.type, aim->shape = blow.shape, aim->many = blow.many;
+         aim->marks = blow.marks != 0 && gs::armor_damage(), aim->spills = spills && i == 0;
+         spread(*aim, blow, blow.type == dmg::kNeedle ? first + i : i, g_blows * 31u + f.needles + f.others);
+     }
+-    f.pose = Pose{}, f.unseen = 0;
++    f.pose = Pose{}, f.unseen = 0, f.search = {};
+ }
+ 
+ // Whether the blow of a cinematic has to wait. It falls with the last pose of the cinematic still on its way here, far from where the fight goes on and
+@@ -576,8 +577,21 @@
+     return here;
+ }
+ 
++// `a` is the first of the marks of a blow whose search ends with this strip, and those that end with it have one left. Whether they all have to look again.
++[[gnu::noinline]] bool astray(Fighter &f, Aim &a) {
++    float worst = a.best;
++    for (const Aim &o : f.aims) if (o.left == 1) worst = std::min(worst, o.best);
++    if (!f.search.again(worst)) return false;
++    for (Aim &o : f.aims) if (o.left == 1) o.left += dmg::Search::kStrips, o.best = -1e30f;
++    a.left = dmg::Search::kStrips, a.best = -1e30f;
++    if (a.spills) f.bleeding = 0;
++    f.pose = Pose{}, f.unseen = 0;
++    return true;
++}
++
+ constexpr float kApart = 0.95f;  // between two needles on the same bone
+-void place(Fighter &f, const Aim &a) {  // a mark where the search ended
++void place(Fighter &f, Aim &a) {  // a mark where the search ended
++    if (astray(f, a)) return;
+     const bool needle = a.type == dmg::kNeedle;
+     Mark &m = f.marks[needle ? f.needles++ % dmg::kNeedles : dmg::kNeedles + f.others++ % dmg::kOthers];
+     m.type = 255;
+diff --git a/tests/armor_damage.cpp b/tests/armor_damage.cpp
+--- a/tests/armor_damage.cpp
++++ b/tests/armor_damage.cpp
+@@ -75,6 +75,22 @@
+         for (const Knight &k : rows) fits(k);
+     }
+     check(read_knights(nullptr).empty() && read_knights("").empty(), "without the variable, none");
++
++    check(apart(knight(0).tech) == 60 && apart(knight(0).normal) == 15 && apart(knight(1).tech) == 15, "only a rain of fists waits longer for its last one");
++    // Wherever in the drawing of a body the blow is noticed, the search ends on the trunk (the first 20 strips), and one that began on it is not repeated
++    constexpr std::uint32_t kBody = 65, kTrunk = 20;
++    for (std::uint32_t late = 0; late < kBody; ++late) {
++        Search search;
++        float best = -1e30f;
++        std::uint32_t k = late, strips = 0;
++        do {
++            best = -1e30f;
++            for (int i = 0; i < Search::kStrips; ++i, ++k, ++strips) best = std::max(best, k % kBody < kTrunk ? 0.1f : -1.43f);
++        } while (search.again(best));
++        check(best == 0.1f && (late >= kTrunk || strips == 48), "a mark ends on the trunk", late);
++    }
++    Search nowhere;
++    check(nowhere.again(-1.57f) && !nowhere.again(-1.57f), "it looks again only once");
+     std::fprintf(stderr, bad ? "%d wrong\n" : "the table of the damage is right\n", bad);
+     return bad != 0;
+ }

@@ -45,3 +45,41 @@ __pycache__/
 /launcher.ini
 *.ini.log
 /saves/
+# Instalacion del ejecutable nativo (datos del juego del usuario) y grabaciones de peleas
+/assets/
+/assets.parcial/
+# Mods del usuario y la plantilla que sale de su disco (material del juego); solo se versiona la explicacion
+/mods/*
+!/mods/README.md
+/mod_templates/
+# Ejecutable nativo que tools/run/prepare-game.sh deja en la raiz (lleva el codigo del juego traducido)
+/saintseiya
+/saintseiya.exe
+/SDL3.dll
+/dxcompiler.dll
+/dxil.dll
+# Audio, imagen y video sacados del juego o de un modpack (material con copyright): nunca se versionan
+*.wav
+*.ogg
+*.mp3
+*.flac
+*.tim
+*.tim2
+*.tm2
+*.png
+*.mp4
+*.mkv
+*.webm
+*.zip
+*.7z
+# Caches y temporales
+.cache/
+*.parcial/
+*.tmp
+*.bak
+/tmp/
+/runtime/
+/runs/
+/Modpack_*/
+# Capturas de los microprogramas de VU1: llevan datos del juego
+/tests/vu1_golden/

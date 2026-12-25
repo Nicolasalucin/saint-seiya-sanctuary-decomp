@@ -1,0 +1,96 @@
+diff --git a/runtime/src/gs/sheen.hpp b/runtime/src/gs/sheen.hpp
+--- a/runtime/src/gs/sheen.hpp
++++ b/runtime/src/gs/sheen.hpp
+@@ -36,4 +36,16 @@
+     }();
+     return value;
+ }
++
++// PS2_ARMOR_SHEEN_AMOUNT=0..100 (100 when unset or not a number): how much of that shine is laid over the game's own reflection.
++inline double sheen_amount(const char *text) {
++    if (!text || !*text) return 1.0;
++    char *end = nullptr;
++    const long percent = std::strtol(text, &end, 10);
++    return *end ? 1.0 : static_cast<double>(percent < 0 ? 0 : percent > 100 ? 100 : percent) / 100.0;
++}
++inline double armor_sheen_amount() {
++    static const double value = sheen_amount(std::getenv("PS2_ARMOR_SHEEN_AMOUNT"));
++    return value;
++}
+ }  // namespace ps2::gs
+diff --git a/runtime/src/gs/gpu/hwdraw.cpp b/runtime/src/gs/gpu/hwdraw.cpp
+--- a/runtime/src/gs/gpu/hwdraw.cpp
++++ b/runtime/src/gs/gpu/hwdraw.cpp
+@@ -2107,7 +2107,7 @@
+     ds.format = WGPUTextureFormat_Depth32Float;
+     ds.depthWriteEnabled = (depth_only ? true : alpha_only ? false : (l.zwrite && !l.two_pass)) ? WGPUOptionalBool_True : WGPUOptionalBool_False;
+     ds.depthCompare = l.ztest == 0 ? WGPUCompareFunction_Always : l.ztest == 1 ? WGPUCompareFunction_GreaterEqual : WGPUCompareFunction_Greater;
+-    WGPUConstantEntry k[13];
++    WGPUConstantEntry k[14];
+     for (auto &e : k) e = WGPU_CONSTANT_ENTRY_INIT;
+     k[0].key = sv("DEPTH_ONLY");
+     k[0].value = depth_only ? 1.0 : 0.0;
+@@ -2139,7 +2139,9 @@
+     k[10].value = depth_only || alpha_only ? 0.0 : static_cast<double>(gs::armor_sheen());
+     k[11].key = sv("SHEEN_LEVEL");
+     k[11].value = static_cast<double>(gs::armor_sheen_level());
+-    const std::size_t kn = gs::armor_sheen() ? 12 : 10;  // the last two are only in the text with the sheen, and the next one with PS2_NATIVE_RENDER
++    k[12].key = sv("SHEEN_AMOUNT");
++    k[12].value = gs::armor_sheen_amount();
++    const std::size_t kn = gs::armor_sheen() ? 13 : 10;  // the last three are only in the text with the sheen, and the next one with PS2_NATIVE_RENDER
+     k[kn].key = sv("OVER");
+     k[kn].value = l.over && !depth_only && !alpha_only ? 1.0 : 0.0;
+     WGPUFragmentState fs = WGPU_FRAGMENT_STATE_INIT;
+diff --git a/runtime/src/gs/gpu/hwdraw.wgsl b/runtime/src/gs/gpu/hwdraw.wgsl
+--- a/runtime/src/gs/gpu/hwdraw.wgsl
++++ b/runtime/src/gs/gpu/hwdraw.wgsl
+@@ -58,6 +58,7 @@
+ //SHEEN_BEGIN
+ override SHEEN: u32 = 0u;  // PS2_ARMOR_SHEEN: 1 the shine, 2 the normal as a colour, 3 where it acts
+ override SHEEN_LEVEL: u32 = 2u;  // PS2_ARMOR_SHEEN_LEVEL: 0 low, 1 mid, 2 high
++override SHEEN_AMOUNT: f32 = 1.0;  // PS2_ARMOR_SHEEN_AMOUNT: how much of the shine is laid over the game's own reflection
+ //SHEEN_END
+ //OVER_BEGIN
+ override OVER: bool = false;  // PS2_NATIVE_RENDER, a shape whose alpha goes over 0x80: the whole blend of the chip is computed here, over the picture's copy bound as src_tex, and the card only writes
+@@ -754,6 +755,10 @@
+         let body = c * depth * (1.0 - select(0.30, 0.45, high) * floor_dark);
+         cover = clamp(light * glow, 0.0, 1.0);
+         let shone = body + light * (metal + vec3<f32>(0.35 * core)) * glow;
++        if (SHEEN_AMOUNT < 1.0) {  // apart, so that at 100 the sums are the same as ever: a mix() by 1 already moved a pixel by a level
++            cover *= SHEEN_AMOUNT;
++            return vec3<i32>(mix(c, clamp(shone, vec3<f32>(0.0), vec3<f32>(1.0)), SHEEN_AMOUNT) * 255.0 + 0.5);
++        }
+         return vec3<i32>(clamp(shone, vec3<f32>(0.0), vec3<f32>(1.0)) * 255.0 + 0.5);
+     }
+     // The light comes from above, the left and the viewer's side; half way between it and the viewer.
+@@ -762,6 +767,9 @@
+     let rim = 0.22 * pow(1.0 - min(abs(n.z), 1.0), 3.0);
+     let tone = mix(c / max(max(c.x, max(c.y, c.z)), 0.05), vec3<f32>(0.80, 0.90, 1.0), 0.6);
+     let lit = c * (0.50 + 0.50 * along * along) + light * tone * (shine + rim);
++    if (SHEEN_AMOUNT < 1.0) {
++        return vec3<i32>(mix(c, clamp(lit, vec3<f32>(0.0), vec3<f32>(1.0)), SHEEN_AMOUNT) * 255.0 + 0.5);
++    }
+     return vec3<i32>(clamp(lit, vec3<f32>(0.0), vec3<f32>(1.0)) * 255.0 + 0.5);
+ //SHEEN_END
+     return colour;
+diff --git a/tests/armor_damage.cpp b/tests/armor_damage.cpp
+--- a/tests/armor_damage.cpp
++++ b/tests/armor_damage.cpp
+@@ -2,6 +2,7 @@
+ // ps2armordamage: the table of what each attack does to an armour (runtime/src/gs/armor_damage_types.hpp): a row for each of the 24 characters, every
+ // number inside what the pools and the words of the shader hold, the three steps of the cracks, and the rows of PS2_CHARACTERS, also broken ones.
+ #include "../runtime/src/gs/armor_damage_types.hpp"
++#include "../runtime/src/gs/sheen.hpp"
+ 
+ #include <cstdio>
+ #include <limits>
+@@ -141,6 +142,9 @@
+     for (int k = 0; k < 6; ++k) check(marks[k].group == 1, "all of them", static_cast<std::uint32_t>(k));
+     check(nearest() >= Room::kClear, "and no needle is left on another when its group joins an older one");
+     check(!join(marks, marks[0], [](unsigned, unsigned, unsigned) {}), "once joined there is nothing left to do");
++    using ps2::gs::sheen_amount;
++    check(sheen_amount(nullptr) == 1.0 && sheen_amount("") == 1.0 && sheen_amount("x") == 1.0 && sheen_amount("50%") == 1.0, "without a number the shine is whole");
++    check(sheen_amount("0") == 0.0 && sheen_amount("35") == 0.35 && sheen_amount("100") == 1.0 && sheen_amount("-5") == 0.0 && sheen_amount("400") == 1.0, "the shine goes from 0 to 100");
+     std::fprintf(stderr, bad ? "%d wrong\n" : "the table of the damage is right\n", bad);
+     return bad != 0;
+ }

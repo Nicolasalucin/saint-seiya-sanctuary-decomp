@@ -1,0 +1,37 @@
+diff --git a/runtime/src/gs/gpu/hwdraw.cpp b/runtime/src/gs/gpu/hwdraw.cpp
+--- a/runtime/src/gs/gpu/hwdraw.cpp
++++ b/runtime/src/gs/gpu/hwdraw.cpp
+@@ -901,12 +901,12 @@
+ // The exact check above costs about 0.5 microseconds per shape (ship: 27 ms of the processor per frame, the painter's whole frame is 18 ms), and
+ // a grid of cells instead of pixels cuts 92 % of the shapes (tried): neighbours of one mesh share cells and their depths overlap there. So the live path pays for the exact check only
+ // where it is cheap, and a run that would need it and is longer than g_indep_max shapes goes, with its whole batch, to the painter, which is exact by itself ("when the test fails, the draw
+-// goes to the painter"). Runs that need no check (the test "always", flat depth with "greater or equal", no alpha-test split) are not affected. PS2_GPU_HW_INDEP_MAX=<shapes> (default below; "all" = the
+-// part 1 behaviour, check every run).
++// goes to the painter"). Runs that need no check (the test "always", flat depth with "greater or equal", no alpha-test split) are not affected. PS2_GPU_HW_INDEP_MAX=<shapes>; "all" checks every run and is
++// the live default since 2026-12-19: helper threads do the check ahead of the batch (PRE) and the painter trips it saves cost more than the check (whole frame 7.8 -> 7.0 ms in the first pillar).
+ std::uint32_t g_indep_max = 0;
+ std::uint64_t g_indep_pix = 0;  // PS2_GPU_HW_INDEP_PIXELS: a run that needs the check and has at most this many pixels in the boxes of its shapes stays on the card
+ // Switching from the painter to the card costs a load of the picture (and later a write-back of it): a small batch that would switch is not worth it and goes to the painter. A batch that follows
+-// another card batch stays on the card. PS2_GPU_HW_SWITCH_MIN=<shapes>: smaller batches never start a card stretch (0: every batch may).
++// another card batch stays on the card. PS2_GPU_HW_SWITCH_MIN=<shapes>: smaller batches never start a card stretch (0: every batch may); the live default is 8.
+ std::uint32_t g_switch_min = 256;
+ bool g_last_card = false;
+ std::uint64_t g_small_switch = 0, g_small_dirty = 0;
+@@ -4774,7 +4774,7 @@
+     g_indep = os::env("PS2_GPU_HW_INDEP") != "0";
+     g_indep_depth = os::env("PS2_GPU_HW_INDEP") != "3";
+     g_indep_exact = false;
+-    g_indep_max = 0;
++    g_indep_max = g_pool || os::env("PS2_ONE_THREAD").empty() ? ~0u : 0u;  // every run is checked; with one thread the check would be paid in full, so long runs go to the painter
+     g_indep_pix = 0;
+     g_stamp_scalar = os::env("PS2_GPU_HW_STAMP") == "scalar";
+     if (!g_pool) {  // helper threads for the independence check
+@@ -4785,7 +4785,7 @@
+     g_merge_passes = os::env("PS2_GPU_HW_MERGE") != "0";
+     g_check_chunk = g_pool ? 1024u : 0u;  // chunks only pay when helpers can take them at once (PS2_HW_CHECK_CHUNK=<shapes>, 0: one chunk per run)
+     if (const std::string t = os::env("PS2_HW_CHECK_CHUNK"); !t.empty()) g_check_chunk = static_cast<std::uint32_t>(std::atoi(t.c_str()));
+-    g_switch_min = 256;
++    g_switch_min = g_indep_max == ~0u ? 8 : 256;
+     if (const std::string m = os::env("PS2_GPU_HW_SWITCH_MIN"); !m.empty()) g_switch_min = static_cast<std::uint32_t>(std::atoll(m.c_str()));
+     if (const std::string m = os::env("PS2_GPU_HW_INDEP_PIXELS"); !m.empty()) g_indep_pix = static_cast<std::uint64_t>(std::atoll(m.c_str()));
+     if (const std::string m = os::env("PS2_GPU_HW_INDEP_MAX"); !m.empty()) g_indep_max = m == "all" ? ~0u : static_cast<std::uint32_t>(std::atoll(m.c_str()));

@@ -43,4 +43,7 @@ inline std::atomic<std::uint8_t> g_team{1}, g_revives{0};
 // Los 3 personajes de cada lado en orden (la seleccion los anota; 255 = sin elegir, el relevo sale del plantel).
 inline std::atomic<std::uint16_t> g_picks[2][3] = {{255, 255, 255}, {255, 255, 255}};
 
+// Avisa los personajes de los dos equipos apenas se conocen (3V3), para traer sus archivos antes del relevo. Lo pone el programa; nulo, nada.
+inline void (*g_expect_fighter)(unsigned id) = nullptr;
+
 }  // namespace ps2online

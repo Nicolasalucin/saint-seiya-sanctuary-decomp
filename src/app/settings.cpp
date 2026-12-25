@@ -91,6 +91,18 @@ std::optional<std::optional<std::uint32_t>> parse_delay(const std::string &text)
     return std::nullopt;
 }
 
+std::optional<std::uint32_t> parse_percent(const std::string &text) { return number(text, 100); }
+
+std::vector<std::pair<std::string, std::string>> armor_switches(const Settings &s) {
+    if (!s.armor_sheen && !s.armor_damage && !s.blood) return {};
+    // La misma forma de dibujar con la que se probaron las marcas y el brillo.
+    std::vector<std::pair<std::string, std::string>> out = {{"PS2_GPU_HW", "1"}, {"PS2_NATIVE_RENDER", "1"}, {"PS2_NATIVE_VIF", "1"}, {"PS2_NATIVE_MALLAS", "1"}};
+    if (s.armor_sheen) out.insert(out.end(), {{"PS2_ARMOR_SHEEN", "1"}, {"PS2_ARMOR_SHEEN_AMOUNT", std::to_string(s.armor_sheen_percent)}});
+    if (s.armor_damage) out.emplace_back("PS2_ARMOR_DAMAGE", "1");
+    if (s.blood) out.emplace_back("PS2_BBA_BLOOD", "1");
+    return out;
+}
+
 const char *scale_name(Scale scale) { return kScales[static_cast<std::size_t>(scale)]; }
 
 std::uint32_t scale_code(Scale scale) {
@@ -127,8 +139,11 @@ Settings parse_settings(const std::string &text, std::vector<std::string> &probl
         else if (const auto port = parse_port(value); key == "online_puerto" && port) s.online_port = *port;
         else if (const auto delay = parse_delay(value); key == "online_retraso" && delay) s.online_delay = *delay;
         else if (key == "online_direccion" && !value.empty()) s.online_address = value;
-        else if ((key == "contador_fps" || key == "audio_hd" || key == "teclado_2p") && (value == "si" || value == "no"))
-            (key == "contador_fps" ? s.fps_counter : key == "audio_hd" ? s.audio_hd : s.keyboard_p2) = value == "si";
+        else if ((key == "contador_fps" || key == "audio_hd" || key == "efectos_ligeros" || key == "teclado_2p") && (value == "si" || value == "no"))
+            (key == "contador_fps" ? s.fps_counter : key == "audio_hd" ? s.audio_hd : key == "efectos_ligeros" ? s.light_particles : s.keyboard_p2) = value == "si";
+        else if ((key == "brillo_armaduras" || key == "danio_armaduras" || key == "sangre") && (value == "si" || value == "no"))
+            (key == "brillo_armaduras" ? s.armor_sheen : key == "danio_armaduras" ? s.armor_damage : s.blood) = value == "si";
+        else if (const auto percent = parse_percent(value); key == "brillo_intensidad" && percent) s.armor_sheen_percent = *percent;
         else if (key.rfind("tecla_", 0) == 0 && platform::key_button(key.substr(6)) >= 0 && platform::known_key(value)) s.keys[key.substr(6)] = value;
         else if (key == "mods" && equal != std::string::npos) {
             std::vector<std::string> bad;
@@ -152,14 +167,17 @@ std::string settings_text(const Settings &s) {
                        "# imagen (F6): nitida = agrandada con bordes y letras nitidos; pixeles = pixeles duros; suave = suavizada pareja.\n"
                        "# online_puerto: el puerto UDP de la sala que crea este jugador. online_retraso: auto, o de 0 a 8 cuadros de 20 ms.\n"
                        "# mods: carpetas de mods/ en uso, separadas por comas; la primera tiene prioridad. Ejemplo: mods = DoblajeLatino, TexturasHD\n"
-                       "# contador_fps, audio_hd y teclado_2p: si o no. tecla_<boton> = <tecla>: el teclado del jugador 1 (lo arma el launcher).\n") +
+                       "# contador_fps, audio_hd, efectos_ligeros y teclado_2p: si o no. tecla_<boton> = <tecla>: el teclado del jugador 1 (lo arma el launcher).\n"
+                       "# brillo_armaduras, danio_armaduras y sangre (mod de graficos): si o no, cada uno por su lado; brillo_intensidad: de 0 a 100. Valen al volver a abrir el juego.\n") +
            "pantalla = " + (s.fullscreen ? "completa" : "ventana") + "\n" + "aspecto = " + (s.aspect == Aspect::wide ? "16:9" : "4:3") + "\n" +
            "menus = " + (s.menus == Menus::fill ? "completa" : "clasico") + "\n" +
            "graficos = " + platform::backend_name(s.backend) + "\n" +
            "interpolacion = " + (s.interpolation ? "si" : "no") + "\n" + "limite_fps = " + limit_name(s.limit) + "\n" + "escala = " + scale_name(s.scale) + "\n" + "imagen = " + look_name(s.look) + "\n" +
            "online_puerto = " + std::to_string(s.online_port) + "\n" + "online_retraso = " + (s.online_delay ? std::to_string(*s.online_delay) : "auto") + "\n" +
            "online_direccion = " + s.online_address + "\n" + "mods = " + names + "\n" + "contador_fps = " + (s.fps_counter ? "si" : "no") + "\n" +
-           "audio_hd = " + (s.audio_hd ? "si" : "no") + "\n" + "teclado_2p = " + (s.keyboard_p2 ? "si" : "no") + "\n" + keys;
+           "audio_hd = " + (s.audio_hd ? "si" : "no") + "\n" + "efectos_ligeros = " + (s.light_particles ? "si" : "no") + "\n" + "teclado_2p = " + (s.keyboard_p2 ? "si" : "no") + "\n" +
+           "brillo_armaduras = " + (s.armor_sheen ? "si" : "no") + "\n" + "brillo_intensidad = " + std::to_string(s.armor_sheen_percent) + "\n" +
+           "danio_armaduras = " + (s.armor_damage ? "si" : "no") + "\n" + "sangre = " + (s.blood ? "si" : "no") + "\n" + keys;
 }
 
 Settings load_settings(const std::filesystem::path &file, std::vector<std::string> &problems) {

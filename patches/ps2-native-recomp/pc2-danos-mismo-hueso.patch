@@ -1,0 +1,107 @@
+diff --git a/runtime/src/gs/armor_damage_types.hpp b/runtime/src/gs/armor_damage_types.hpp
+--- a/runtime/src/gs/armor_damage_types.hpp
++++ b/runtime/src/gs/armor_damage_types.hpp
+@@ -157,6 +157,20 @@ struct Search {
+     }
+ };
+ 
++// A vertex carries the marks of one group, so those of one bone must share it, and the memory of VU1 has other bones at the same address in the same frame.
++// The vertex that a mark was put next to tells where its bone is, to the bit: two marks with the same origin and axes there are on one bone. How far apart
++// they were is not enough, for a body that a blow throws moves a lot from one frame to the next: the second group was never drawn.
++struct Home {
++    static constexpr int kStrips = 260;  // after a mark lands: about 4 times the body
++    float at[9]{};  // the origin of the bone and its x and y axes, in the world
++    bool known = false;
++    bool same(const Home &o) const {
++        if (!known || !o.known) return false;
++        for (int i = 0; i < 9; ++i) if (!(at[i] - o.at[i] < 1e-3f && o.at[i] - at[i] < 1e-3f)) return false;
++        return true;
++    }
++};
++
+ // When a body fades away (Shaka and Mu step out of sight) the game blends its lit mesh with a fixed factor, and the vertices of that mesh, that comes right
+ // before the reflection, bring alpha 0. The reflection adds nothing over the 0 that this leaves in the picture, and the marks, that go on it, have to go too.
+ struct Fade {
+diff --git a/runtime/src/vu_wounds.inc b/runtime/src/vu_wounds.inc
+--- a/runtime/src/vu_wounds.inc
++++ b/runtime/src/vu_wounds.inc
+@@ -15,6 +15,7 @@ struct Mark {  // where a blow fell, in the space of the bone that carries it
+     float seen[3][3];  // where it was from the root of the fighter when its bone last passed, and 2 units along n and along d: they tell a bone from another
+     std::uint16_t bone, alias[3];  // the bone's matrix in VU1 memory, and others where the same one was found
+     std::uint8_t aliases, group, type, radius;  // group: 1 to 31, one for each bone; radius in hundredths; type 255: none
++    dmg::Home home;
+     std::uint8_t shape, look;  // look: the 8 bits the shader draws the shape with: which one, how many of it (2 bits each) and a seed
+ };
+ 
+@@ -54,6 +55,7 @@ struct Fighter {
+     Pose pose;  // the one it was last drawn with, while a mark looks for its place
+     std::uint32_t unseen = 0;  // the strips since the blow without a bone of any pose
+     dmg::Search search;
++    int homing = 0;  // the strips in which its marks still look for others on their bone
+     bool settled = false;  // its life has moved since the fight began: until then it can be what the last one left
+     bool dirty = true;
+     std::uint32_t shed = 0, bleeding = 0;  // pieces, and V-blanks of blood, still to come out
+@@ -577,6 +579,26 @@ bool carries(Mark &m, const Fighter &f, std::uint16_t b, std::uint32_t v, std::u
+     return here;
+ }
+ 
++// The marks on one bone end up in one group: that of the first, which is the one its vertices take.
++[[gnu::noinline]] void settle(Fighter &f, std::uint32_t n, const float (*local)[3], const std::uint16_t *bone) {
++    --f.homing;
++    for (Mark &m : f.marks) {
++        if (m.type == 255) continue;
++        std::uint32_t v = 0;
++        while (v < n && !(bone[v] == m.bone && apart(local[v], m.own) < 1e-10f)) ++v;
++        if (v == n) continue;
++        std::memcpy(m.home.at, vu_at(m.bone + 38), 12), std::memcpy(m.home.at + 3, vu_at(m.bone + 35), 12), std::memcpy(m.home.at + 6, vu_at(m.bone + 36), 12);
++        m.home.known = true;
++        for (Mark &o : f.marks) {
++            if (o.type == 255 || o.group == m.group || !o.home.same(m.home)) continue;
++            Mark &late = &o < &m ? m : o;
++            if (logging()) std::fprintf(stderr, "[grupo] cuadro %u id %u hueso %u: la marca del grupo %u pasa al %u\n", g_frames.load(), f.id, static_cast<unsigned>(m.bone),
++                                        static_cast<unsigned>(late.group), static_cast<unsigned>((&o < &m ? o : m).group));
++            late.group = (&o < &m ? o : m).group, f.dirty = true;
++        }
++    }
++}
++
+ // `a` is the first of the marks of a blow whose search ends with this strip, and those that end with it have one left. Whether they all have to look again.
+ [[gnu::noinline]] bool astray(Fighter &f, Aim &a) {
+     float worst = a.best;
+@@ -621,7 +643,7 @@ void place(Fighter &f, Aim &a) {  // a mark where the search ended
+         if (!group && o.bone == m.bone && std::fabs(std::sqrt(apart(o.seen[0], m.seen[0])) - std::sqrt(apart(o.p, m.own))) < 0.35f) group = o.group;
+     }
+     for (std::uint8_t g = 1; !group && g < 32; ++g) if (!(used >> g & 1u)) group = g;
+-    m.group = group, m.type = a.type, f.dirty = true;
++    m.group = group, m.type = a.type, m.home.known = false, f.dirty = true, f.homing = dmg::Home::kStrips;
+     if (needle) {  // two holes never run into one: the later one moves aside along the armour
+         for (const Mark &o : f.marks) {
+             if (&o == &m || o.type != dmg::kNeedle || o.group != group) continue;
+@@ -738,6 +760,7 @@ void wounds(gs::Vertex *vertices, std::uint32_t n, bool two, std::uint32_t top,
+ 
+     const std::uint32_t stage = std::min<std::uint32_t>(3u, dmg::step_of(f.loss) + f.hits);
+     if (gs::armor_damage() && (stage || f.levels)) {
++        if (f.homing > 0) settle(f, n, local, bone);
+         publish(f, stage);
+         struct { std::uint16_t bone; std::uint8_t group; } found[32];
+         std::uint32_t bones = 0;
+diff --git a/tests/armor_damage.cpp b/tests/armor_damage.cpp
+--- a/tests/armor_damage.cpp
++++ b/tests/armor_damage.cpp
+@@ -96,6 +96,16 @@ int main() {
+     fade.lit(31, 0), check(fade.gone, "a body that fades away takes them along");
+     fade.lit(31, 0x80), check(!fade.gone, "the one drawn after it keeps its own");
+     fade.lit(0, 0), check(!fade.gone, "an empty strip says nothing");
++    // Shiryu thrown by the claws of Shaina: the bone of his chest went 2.5 from one frame to the next, and the older mark was still where it had been
++    Home older, claws, other;
++    check(!older.same(claws), "until their bones are seen, nothing is known");
++    const float before[9] = {-0.503f, -11.504f, -1.548f, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f}, after[9] = {-0.098f, -8.597f, 0.039f, 0.0f, 1.0f, 0.0f, -1.0f, 0.0f, 0.0f};
++    std::copy(before, before + 9, older.at), std::copy(after, after + 9, claws.at), older.known = claws.known = true;
++    check(!older.same(claws), "one seen before the body moved and the other after");
++    std::copy(after, after + 9, older.at), other = claws;
++    check(older.same(claws) && claws.same(older), "two marks on one bone, seen in the same frame");
++    other.at[4] = 0.9f, other.at[3] = 0.436f;
++    check(!older.same(other), "a bone that turns on the same joint is another");
+     std::fprintf(stderr, bad ? "%d wrong\n" : "the table of the damage is right\n", bad);
+     return bad != 0;
+ }

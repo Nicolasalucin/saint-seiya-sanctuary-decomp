@@ -5,14 +5,14 @@ namespace clean {
 
 // FUN_002B15F0: el luchador de un control (jugador o maquina): la palabra de control+60. El luchador apunta a su control en
 // luchador::control. Evidencia: F-0145. Confianza: media.
-bool control_get_fighter(Cpu &c) {
+bool control_get_fighter_002B15F0(Cpu &c) {
     const std::uint32_t control = argument(c, 0);
     cost(c, 2);
     return return_word(c, ld32(control + 60u));
 }
 
 // FUN_002B0A80: fija el rival del luchador (luchador::rival = a1). Evidencia: traduccion; el campo, STRUCTS.json. Confianza: alta.
-bool fighter_set_rival(Cpu &c) {
+bool fighter_set_rival_002B0A80(Cpu &c) {
     const std::uint32_t fighter = argument(c, 0), rival = argument(c, 1);
     st32(fighter + luchador::rival, rival);
     cost(c, 2);
@@ -21,7 +21,7 @@ bool fighter_set_rival(Cpu &c) {
 
 // FUN_002A4B40: fija el tiempo de invulnerabilidad (luchador::tiempo_invulnerable = f12). Evidencia: traduccion; el campo,
 // STRUCTS.json (FUN_002A40E0 solo mira golpes si es <= 0). Confianza: alta en lo que hace, media en el nombre del campo.
-bool fighter_set_invulnerable_time(Cpu &c) {
+bool fighter_set_invulnerable_time_002A4B40(Cpu &c) {
     const std::uint32_t fighter = argument(c, 0);
     st32(fighter + luchador::tiempo_invulnerable, float_argument(c).bits);
     cost(c, 2);
@@ -30,7 +30,7 @@ bool fighter_set_invulnerable_time(Cpu &c) {
 
 // FUN_00295410: 1 si el nivel de cosmo del luchador (luchador::estado_nivel_cosmo, 16 bits sin signo) es 2 o mas, si no 0.
 // Evidencia: traduccion (sltiu < 2 y xori 1). Confianza: alta.
-bool fighter_cosmo_level_at_least_two(Cpu &c) {
+bool fighter_cosmo_level_at_least_two_00295410(Cpu &c) {
     const std::uint32_t fighter = argument(c, 0);
     const std::uint32_t level = ld16(fighter + luchador::estado_nivel_cosmo);
     cost(c, 4);
@@ -38,7 +38,7 @@ bool fighter_cosmo_level_at_least_two(Cpu &c) {
 }
 
 // FUN_002B42F0: el medidor pendiente del estado (estado_luchador::medidor_pendiente), en f0. Confianza: alta.
-bool fighter_status_pending_gauge(Cpu &c) {
+bool fighter_status_pending_gauge_002B42F0(Cpu &c) {
     const std::uint32_t status = argument(c, 0);
     cost(c, 2);
     return return_float(c, Float{ld32(status + estado_luchador::medidor_pendiente)});
@@ -46,7 +46,7 @@ bool fighter_status_pending_gauge(Cpu &c) {
 
 // FUN_002B42D0: suma f12 al medidor pendiente del estado y deja la suma tambien en f0 (es lo que suma al pegar, STRUCTS.json).
 // Confianza: alta.
-bool fighter_status_add_pending_gauge(Cpu &c) {
+bool fighter_status_add_pending_gauge_002B42D0(Cpu &c) {
     const std::uint32_t status = argument(c, 0);
     const Float total = add(c, Float{ld32(status + estado_luchador::medidor_pendiente)}, float_argument(c));
     cost(c, 4);
@@ -58,7 +58,7 @@ bool fighter_status_add_pending_gauge(Cpu &c) {
 // FUN_002B47A0: deja la vida del estado en 0 y el tiempo sin vida (estado_luchador::tiempo_sin_vida) en el decimal de
 // 0x470118, que tambien queda en f0. v1 queda con la base 0x470000, como en el original. Que valor tiene 0x470118 no se miro.
 // Confianza: alta en lo que hace; el nombre dice solo lo que hace.
-bool fighter_status_drop_life_to_zero(Cpu &c) {
+bool fighter_status_drop_life_to_zero_002B47A0(Cpu &c) {
     constexpr std::uint32_t kTable = 0x00470000u;
     const std::uint32_t status = argument(c, 0);
     li(c, v1, kTable);
@@ -74,7 +74,7 @@ bool fighter_status_drop_life_to_zero(Cpu &c) {
 std::uint32_t effect_slot(std::uint32_t status, std::uint64_t index) { return status + (static_cast<std::uint32_t>(index & 0xFFFFu) << 3); }
 
 // FUN_002B3C50: si el efecto a1 esta activo (su byte activo, sin signo). Confianza: alta.
-bool fighter_status_has_effect(Cpu &c) {
+bool fighter_status_has_effect_002B3C50(Cpu &c) {
     const std::uint32_t slot = effect_slot(argument(c, 0), c.r[a1].d[0]);
     cost(c, 5);
     return return_unsigned(c, ld8(slot + estado_luchador::efectos));
@@ -82,7 +82,7 @@ bool fighter_status_has_effect(Cpu &c) {
 
 // FUN_002B3C30: apaga el efecto a1 (activo = 0, duracion = 0). v1 queda con la direccion de su fila, como en el original.
 // Confianza: alta.
-bool fighter_status_clear_effect(Cpu &c) {
+bool fighter_status_clear_effect_002B3C30(Cpu &c) {
     const std::uint32_t slot = effect_slot(argument(c, 0), c.r[a1].d[0]);
     li(c, v1, slot);
     st8(slot + estado_luchador::efectos, 0u);
@@ -95,7 +95,7 @@ bool fighter_status_clear_effect(Cpu &c) {
 
 // FUN_002A1730: 1 si el combate en curso tiene entrada (combate::sin_entrada en 0), si no 0. v1 queda con el byte leido, como
 // en el original. Confianza: alta en lo que hace; el nombre del campo, media (STRUCTS.json).
-bool combat_has_entrance(Cpu &c) {
+bool combat_has_entrance_002A1730(Cpu &c) {
     const std::uint32_t skip = ld8(current_combat(c) + combate::sin_entrada);
     c.r[v1].d[0] = skip;
     cost(c, skip != 0u ? 6 : 7);
@@ -104,7 +104,7 @@ bool combat_has_entrance(Cpu &c) {
 
 // FUN_00292D00: 1 si el byte luchador+16914 no es 0 y hay un Big Bang Attack pedido (luchador::bba_pedido > 0), si no 0. Que es
 // el byte +16914 no se sabe. Confianza: alta en lo que hace; media en bba_pedido (STRUCTS.json).
-bool fighter_big_bang_requested(Cpu &c) {
+bool fighter_big_bang_requested_00292D00(Cpu &c) {
     const std::uint32_t fighter = argument(c, 0);
     const bool armed = ld8(fighter + 16914u) != 0u;
     cost(c, 4);
@@ -127,7 +127,7 @@ bool object_if_84_clear(Cpu &c) {
 
 // FUN_002B0A90: borra el rival del luchador y copia en luchador+108 y +110 los dos valores de 16 bits de gp-30352 y gp-30348.
 // v1 queda con el segundo. Que son no se sabe. Confianza: alta en lo que hace.
-bool fighter_reset_rival(Cpu &c) {
+bool fighter_reset_rival_002B0A90(Cpu &c) {
     const std::uint32_t fighter = argument(c, 0);
     st32(fighter + luchador::rival, 0u);
     st16(fighter + 108u, static_cast<std::uint16_t>(ld16(reg(c, gp) - 30352u)));
@@ -163,7 +163,7 @@ bool clear_three_bytes(Cpu &c) {
 
 // FUN_002B3D20 y FUN_002B3D30: el par estado+118 (16 bits) y estado+120 (palabra): uno lo fija con a1 y a2, el otro lo borra.
 // Que guarda no se sabe. Confianza: alta en lo que hace.
-bool fighter_status_set_pair_118(Cpu &c) {
+bool fighter_status_set_pair_118_002B3D20(Cpu &c) {
     const std::uint32_t status = argument(c, 0);
     st16(status + 118u, static_cast<std::uint16_t>(argument(c, 1)));
     cost(c, 3);
@@ -186,7 +186,7 @@ bool fighter_status_set_58(Cpu &c) {
 }
 
 // FUN_002B4330 y FUN_002B4320: guardan f12 en estado+268 y estado+272. Que son no se sabe. Confianza: alta en lo que hace.
-bool fighter_status_set_float_268(Cpu &c) {
+bool fighter_status_set_float_268_002B4330(Cpu &c) {
     st32(argument(c, 0) + 268u, float_argument(c).bits);
     cost(c, 2);
     return return_nothing(c);
@@ -199,7 +199,7 @@ bool fighter_status_set_float_272(Cpu &c) {
 
 // FUN_002B42E0: guarda f12 en estado+284 y estado+288. FUN_002B4300 borra esos dos, el medidor pendiente y el byte +296: los
 // cuatro van juntos con el medidor pendiente (estado_luchador::medidor_pendiente = +292). Confianza: alta en lo que hace.
-bool fighter_status_set_floats_284(Cpu &c) {
+bool fighter_status_set_floats_284_002B42E0(Cpu &c) {
     const std::uint32_t status = argument(c, 0);
     const std::uint32_t value = float_argument(c).bits;
     st32(status + 284u, value);
@@ -220,7 +220,7 @@ bool fighter_status_clear_pending_gauge(Cpu &c) {
 // FUN_002B4CC0: a0+60 = a1 (16 bits) y a0+64 = f12. Si a0 es un estado_luchador, son el estado alterado del ataque y su
 // duracion (estado_luchador::ataque_estado_alterado y ataque_estado_duracion); que a0 lo sea no se comprobo. Confianza: alta en
 // lo que hace, baja en el significado.
-bool fighter_status_set_attack_ailment(Cpu &c) {
+bool fighter_status_set_attack_ailment_002B4CC0(Cpu &c) {
     const std::uint32_t status = argument(c, 0);
     st16(status + estado_luchador::ataque_estado_alterado, static_cast<std::uint16_t>(argument(c, 1)));
     cost(c, 3);
@@ -249,7 +249,7 @@ bool copy_float_to_4(Cpu &c) {
 
 // FUN_0028FBD0: pone en a0+124 la direccion 0x4CB298 (una tabla de metodos: es lo que hace un constructor) y devuelve a0.
 // Confianza: alta en lo que hace; que sea una tabla virtual, media.
-bool install_table_124(Cpu &c) {
+bool install_table_124_0028FBD0(Cpu &c) {
     const std::uint64_t object = c.r[a0].d[0];
     st32(static_cast<std::uint32_t>(object) + 124u, 0x004CB298u);
     cost(c, 5);
@@ -268,7 +268,7 @@ bool set_pair_minus10_3(Cpu &c) {
 }
 
 // FUN_003BC850: pone en 0 los 16 bytes de a0 (cuatro palabras). Confianza: alta.
-bool clear_16_bytes(Cpu &c) {
+bool clear_16_bytes_003BC850(Cpu &c) {
     const std::uint32_t at = argument(c, 0);
     st32(at, 0u);
     st32(at + 4u, 0u);
@@ -292,7 +292,7 @@ bool record_clear_4_to_16(Cpu &c) {
 
 // FUN_002B0BE0: (valor de 16 bits de a0+92) + 16 * (valor de 16 bits de (*(a0+88))+60), recortado a 16 bits. v1 queda con el
 // segundo sumando. a0 es un luchador para la traduccion; que son los campos no se sabe. Confianza: alta en lo que hace.
-bool index_92_plus_16_times(Cpu &c) {
+bool index_92_plus_16_times_002B0BE0(Cpu &c) {
     const std::uint32_t object = argument(c, 0);
     const std::uint32_t base = ld16(object + 92u);
     const std::uint32_t row = ld16(ld32(object + 88u) + 60u) << 4;
@@ -331,7 +331,7 @@ bool two_unit_w_vectors(Cpu &c, std::uint32_t first, std::uint32_t second) {
 
 // FUN_002A6950: 1 si al luchador le queda vida (luchador::estado_vida > 0), si no 0. Compara con la FPU (c.le.s vida, 0) como
 // el original: deja la condicion en fcr31 y f0 = 0. Confianza: alta.
-bool fighter_is_alive(Cpu &c) {
+bool fighter_is_alive_002A6950(Cpu &c) {
     const std::uint32_t life = ld32(argument(c, 0) + luchador::estado_vida);
     c.f[0] = 0u;
     const bool dead = fp::key(life) <= fp::key(0u);
@@ -356,9 +356,9 @@ bool fighter_status_reset_hit_stop(Cpu &c) {
     return return_nothing(c);
 }
 
-// FUN_002B3D40 (fighter_status_gauge_is_full): 1 si el medidor llego al maximo (0x4700D8), si no 0. Compara con la FPU como el
+// FUN_002B3D40 (fighter_status_gauge_is_full_002B3D40): 1 si el medidor llego al maximo (0x4700D8), si no 0. Compara con la FPU como el
 // original (c.lt.s medidor, maximo; f0 = maximo, v1 = 0x470000). Confianza: alta en lo que hace.
-bool fighter_status_gauge_is_full(Cpu &c) {
+bool fighter_status_gauge_is_full_002B3D40(Cpu &c) {
     li(c, v1, 0x00470000u);
     const std::uint32_t gauge = ld32(argument(c, 0) + estado_luchador::medidor), full = ld32(0x004700D8u);
     c.f[0] = full;
@@ -388,7 +388,7 @@ bool cosmo_or_200(Cpu &c, std::uint32_t gauge_offset, std::uint32_t cosmo_offset
 
 // FUN_002B36D0: min(30 * f12, 300.0) con la FPU (mul.s y c.le.s como el original). v0 queda en 300.0. Si f12 son segundos,
 // son cuadros a 30 por segundo con tope de 10 s; no se comprobo. Confianza: alta en lo que hace.
-bool thirty_times_capped_300(Cpu &c) {
+bool thirty_times_capped_300_002B36D0(Cpu &c) {
     constexpr std::uint32_t k30 = 0x41F00000u, k300 = 0x43960000u;
     const std::uint32_t product = fp::ee::mul(c.fcr31, k30, float_argument(c).bits);
     li(c, v0, k300);
@@ -417,7 +417,7 @@ bool float_table_46f9b0_or_one(Cpu &c) {
 
 // FUN_00296FA0: 1 si los bytes luchador+16954 y +16955 no son 0 y la accion (luchador::accion) es 0x200; si no, 0. Que son los
 // dos bytes y la accion 0x200 no se sabe. Confianza: alta en lo que hace.
-bool fighter_flags_and_action_200(Cpu &c) {
+bool fighter_flags_and_action_200_00296FA0(Cpu &c) {
     const std::uint32_t fighter = argument(c, 0);
     cost(c, 4);
     bool result = ld8(fighter + 16954u) != 0u;
@@ -427,7 +427,7 @@ bool fighter_flags_and_action_200(Cpu &c) {
     }
     cost(c, 2);
     if (result) {
-        result = ld16(fighter + luchador::accion) == 0x200u;
+        result = ld16(fighter + luchador::accion) == accion_luchador::ataque;
         cost(c, 3);
     }
     cost(c, 2);
@@ -510,9 +510,9 @@ bool active_record_raise_20(Cpu &c) {
     return return_nothing(c);
 }
 
-// FUN_002B4740 (fighter_status_hp_fraction): la vida (estado_luchador::vida) recortada a 0..100 y dividida por 100, con las
+// FUN_002B4740 (fighter_status_hp_fraction_002B4740): la vida (estado_luchador::vida) recortada a 0..100 y dividida por 100, con las
 // comparaciones y la division de la FPU como el original. v0 queda en 100.0. Confianza: alta.
-bool fighter_status_hp_fraction(Cpu &c) {
+bool fighter_status_hp_fraction_002B4740(Cpu &c) {
     constexpr std::uint32_t k100 = 0x42C80000u;
     std::uint32_t life = ld32(argument(c, 0) + estado_luchador::vida);
     const bool negative = fp::key(life) < fp::key(0u);
@@ -616,7 +616,7 @@ bool record_update_flag_12(Cpu &c) {
 // FUN_002B0A40: 1 si a0 es el luchador activo de su equipo: el equipo es la palabra a0+88, su hueco activo el valor de 16 bits con
 // signo +128 (-1: ninguno) y los luchadores estan en +64 (como en FUN_0028A550). Compara los 64 bits del registro, como el
 // original. v1 queda con el hueco. Confianza: alta en lo que hace; media en el sentido (equipo y hueco activo).
-bool fighter_is_active_in_team(Cpu &c) {
+bool fighter_is_active_in_team_002B0A40(Cpu &c) {
     const std::uint64_t fighter = c.r[a0].d[0];
     const std::uint32_t team = ld32(static_cast<std::uint32_t>(fighter) + 88u);
     const std::int16_t slot = static_cast<std::int16_t>(ld16(team + 128u));
@@ -650,7 +650,7 @@ bool gp_30272_halfword(Cpu &c) {
 
 // FUN_002A9550: acerca *a0 a 0 en *a1 sin pasarse: si es positivo resta (y queda en 0 si cruza), si es negativo suma (idem).
 // Devuelve el resultado en f0; no lo guarda. Compara y opera con la FPU como el original. Confianza: alta en lo que hace.
-bool approach_zero(Cpu &c) {
+bool approach_zero_002A9550(Cpu &c) {
     const std::uint32_t value = ld32(argument(c, 0)), step = ld32(argument(c, 1));
     const bool negative = fp::key(value) < fp::key(0u);
     fpu_compare(c, negative);
@@ -674,7 +674,7 @@ bool approach_zero(Cpu &c) {
 // FUN_002B37B0: el valor de 16 bits de la tabla 0x46F980 por personaje (16 bits bajos de a0) pasado a decimal si es menor que 24;
 // si no, 0.0. La rama del original para un valor negativo no puede darse (es un valor de 16 bits sin signo). v0 y v1 como el
 // original. Confianza: alta en lo que hace.
-bool character_u16_as_float(Cpu &c) {
+bool character_u16_as_float_002B37B0(Cpu &c) {
     constexpr std::uint32_t kTable = 0x00470000u - 1664u;
     const std::uint64_t index = c.r[a0].d[0] & 0xFFFFu;
     if (index >= 24u) {
@@ -765,7 +765,7 @@ bool active_record_count(Cpu &c, std::uint32_t first, std::uint32_t second) {
 // FUN_003B5150: si el registro esta activo (byte a0+0), cuenta un suceso de la clase a1 (16 bits bajos): 2 en +36, 1 en +34 y
 // cualquier otra en +32 (contadores de 16 bits, sin tope). v1 queda con el byte o con la cuenta nueva. Que son las clases no se
 // sabe. Confianza: alta en lo que hace.
-bool active_record_count_kind(Cpu &c) {
+bool active_record_count_kind_003B5150(Cpu &c) {
     const std::uint32_t record = argument(c, 0);
     const std::uint32_t active = ld8(record);
     c.r[v1].d[0] = active;
@@ -785,7 +785,7 @@ bool active_record_count_kind(Cpu &c) {
 // FUN_0029C2C0: 1 si el tiempo de la accion (luchador::tiempo_accion) pasado a entero de 16 bits supera el valor de 16 bits de
 // 0x470020 y la accion (luchador::accion) es la de gp-30480; si no, 0. Convierte como el original: cvt.w.s directo por debajo de
 // 2^31 y restando 2^31 por encima. v0, v1 y f0 como el original. Confianza: alta en lo que hace; que son los valores no se sabe.
-bool fighter_action_time_above_and_action(Cpu &c) {
+bool fighter_action_time_above_and_action_0029C2C0(Cpu &c) {
     constexpr std::uint32_t kTwo31 = 0x4F000000u;
     const std::uint32_t fighter = argument(c, 0);
     const std::uint32_t time = ld32(fighter + luchador::tiempo_accion);
@@ -895,7 +895,7 @@ bool next_entry_value_if_kind_0_or_1(Cpu &c) {
 // msub.s) como el original: 0 si son iguales, -1 si el de a0 es menor, 1 si es mayor. f0 queda con el puntaje de a1. La rama
 // del original para un valor negativo no puede darse (+300 es de 16 bits sin signo). Confianza: alta en lo que hace; que es
 // +300 no se sabe.
-bool fighter_status_compare_score(Cpu &c) {
+bool fighter_status_compare_score_002B4670(Cpu &c) {
     constexpr std::uint32_t kTwoHundred = 0x43480000u;
     const std::uint32_t first = argument(c, 0), second = argument(c, 1);
     const std::uint32_t count_first = fp::cvt_s_w(ld16(first + 300u));
@@ -921,7 +921,7 @@ bool fighter_status_compare_score(Cpu &c) {
 // FUN_0028F1F0: guarda a1 en la casilla de a0 (palabras desde a0+4) que corresponde al tipo de a1 (mitad +4): 96 -> 14,
 // 129 -> 13, 65 -> 12, 33 -> 11, 17 -> 10, 512 -> 9, 256 -> 8 y 128..1 (potencias de 2) -> 7..0; un tipo que no esta va a la
 // casilla 0xFFFF, como el original. v1 queda con a0 + 4 * casilla. Confianza: alta en lo que hace; que son los tipos no se sabe.
-bool store_in_slot_for_kind(Cpu &c) {
+bool store_in_slot_for_kind_0028F1F0(Cpu &c) {
     static constexpr std::uint32_t kKinds[15] = {96u, 129u, 65u, 33u, 17u, 512u, 256u, 128u, 64u, 32u, 16u, 8u, 4u, 2u, 1u};
     const std::uint32_t table = argument(c, 0), object = argument(c, 1);
     const std::uint32_t kind = ld16(object + 4u);
@@ -982,7 +982,7 @@ bool active_record_increment_38(Cpu &c) {
 // FUN_0028FBF0: historial circular de 60 valores de 16 bits desde a0 con la posicion en la mitad a0+120: guarda a1 en la
 // posicion actual y avanza; al llegar a 60 vuelve a 0 (con un punto de corte despues). Relee la posicion despues de guardar,
 // como el original. v1 queda con la posicion nueva antes de volver a 0. Confianza: alta en lo que hace; de que es no se sabe.
-bool history_push_u16(Cpu &c) {
+bool history_push_u16_0028FBF0(Cpu &c) {
     const std::uint32_t history = argument(c, 0);
     st16(history + 2u * ld16(history + 120u), static_cast<std::uint16_t>(argument(c, 1)));
     const std::uint32_t next = (ld16(history + 120u) + 1u) & 0xFFFFu;
@@ -1000,7 +1000,7 @@ bool history_push_u16(Cpu &c) {
 
 // FUN_002A4B50: con f12 = 0 pone a 0 luchador::tiempo_invulnerable (con un punto de corte despues); si no, lo sube a f12 cuando
 // es menor (guarda el maximo). f0 queda en 0 o con el valor leido. Confianza: alta en lo que hace, media en el nombre del campo.
-bool fighter_raise_invulnerable_time(Cpu &c) {
+bool fighter_raise_invulnerable_time_002A4B50(Cpu &c) {
     const std::uint32_t fighter = argument(c, 0);
     const std::uint32_t time = c.f[12];
     c.f[0] = 0u;
@@ -1028,7 +1028,7 @@ bool fighter_raise_invulnerable_time(Cpu &c) {
 
 // FUN_0028BCA0: recorre los 202 punteros desde a0 y pone en 0 la mitad +508 de cada objeto no nulo (con un punto de corte entre
 // vueltas). a1 queda en 202 y v1 en 0. Confianza: alta en lo que hace; que son los objetos, no se sabe.
-bool clear_half_508_of_202_objects(Cpu &c) {
+bool clear_half_508_of_202_objects_0028BCA0(Cpu &c) {
     const std::uint32_t table = c.r[a0].w[0];
     c.r[a1].d[0] = 0u;
     cost(c, 1);
@@ -1054,7 +1054,7 @@ bool clear_half_508_of_202_objects(Cpu &c) {
 
 // FUN_002B3CE0 (F-0142): activa el efecto a1 (ranuras de 8 bytes desde a0+124): pone el byte en 1 y, si el decimal de la ranura
 // no es negativo, lo cambia por f12 (con un punto de corte despues). a0 y v1 quedan en la ranura. Confianza: alta en lo que hace.
-bool fighter_status_set_effect(Cpu &c) {
+bool fighter_status_set_effect_002B3CE0(Cpu &c) {
     set32(c.r[a1], (c.r[a1].w[0] & 0xFFFFu) << 3);
     set32(c.r[v1], 1u);
     set32(c.r[a0], c.r[a0].w[0] + c.r[a1].w[0]);
@@ -1075,7 +1075,7 @@ bool fighter_status_set_effect(Cpu &c) {
 
 // FUN_0028BCE0: busca a1 entre los 202 punteros desde a0 y lo pone en 0 (si no esta, la original escribe un 0 en la direccion
 // 0). En los dos casos deja la mitad +494 de a1 en 0xFFFF y resta 1 a la cuenta +808. Punto de corte entre vueltas.
-bool remove_object_from_202_table(Cpu &c) {
+bool remove_object_from_202_table_0028BCE0(Cpu &c) {
     c.r[a2].d[0] = 0u;
     cost(c, 1);
     for (;;) {
@@ -1110,7 +1110,7 @@ bool remove_object_from_202_table(Cpu &c) {
 }
 
 // FUN_0028BE40: pone en 0 las 202 palabras desde a0 (de a 8, con punto de corte entre vueltas) y la mitad +808.
-bool clear_202_words_and_count(Cpu &c) {
+bool clear_202_words_and_count_0028BE40(Cpu &c) {
     c.r[a2].d[0] = 0u;
     cost(c, 1);
     for (;;) {
@@ -1135,7 +1135,7 @@ bool clear_202_words_and_count(Cpu &c) {
 }
 
 // FUN_0028BEA0: lo mismo que FUN_0028BE40 con otros registros, y devuelve a0.
-bool clear_202_words_and_count_return_self(Cpu &c) {
+bool clear_202_words_and_count_return_self_0028BEA0(Cpu &c) {
     c.r[a1].d[0] = 0u;
     cost(c, 1);
     for (;;) {
@@ -1223,7 +1223,7 @@ bool step_timer_288(Cpu &c) {
 
 // FUN_003BC7F0: pone en 0 +8, +12 y +16 y busca a1 (16 bits) en la tabla de a0+0 (entradas de 8 bytes: id de 16 bits, valor en
 // +4, termina en 0xFFFF); si esta, deja el valor en +12 y +8. Punto de corte entre entradas.
-bool load_value_by_id_from_table(Cpu &c) {
+bool load_value_by_id_from_table_003BC7F0(Cpu &c) {
     st32(c.r[a0].w[0] + 8u, 0u);
     st32(c.r[a0].w[0] + 12u, 0u);
     st32(c.r[a0].w[0] + 16u, 0u);
@@ -1929,10 +1929,10 @@ bool pick_limit_0029CE40(Cpu &c) {
             cost(c, 2);
         };
         c.r[a1].d[0] = ld16(c.r[a0].w[0] + luchador::accion);
-        li(c, v1, 265);
+        li(c, v1, accion_luchador::embestida_lateral_abajo);
         cost(c, 4);
         if (c.r[a1].d[0] != c.r[v1].d[0]) {
-            li(c, v1, 266);
+            li(c, v1, accion_luchador::embestida_lateral_arriba);
             cost(c, 3);
             if (c.r[a1].d[0] != c.r[v1].d[0]) {
                 li(c, v1, 264);

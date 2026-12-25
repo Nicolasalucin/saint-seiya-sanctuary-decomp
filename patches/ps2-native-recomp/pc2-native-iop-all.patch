@@ -1,0 +1,131 @@
+diff --git a/runtime/src/iop/native.cpp b/runtime/src/iop/native.cpp
+--- a/runtime/src/iop/native.cpp
++++ b/runtime/src/iop/native.cpp
+@@ -38,7 +38,7 @@
+     std::string_view rest = list;
+     while (!rest.empty()) {
+         const std::size_t comma = rest.find(',');
+-        if (rest.substr(0, comma) == group) return true;
++        if (const std::string_view item = rest.substr(0, comma); item == group || item == "all") return true;
+         rest = comma == std::string_view::npos ? std::string_view{} : rest.substr(comma + 1);
+     }
+     return false;
+@@ -59,6 +59,11 @@
+ 
+ }
+ 
++bool on() {
++    static const bool asked = wanted() != nullptr;
++    return asked;
++}
++
+ bool check(std::uint32_t base, const std::uint32_t *words, std::uint64_t *epoch, const Block &b, std::uint32_t number) {
+     const std::uint32_t p = base + b.at;
+     if (std::memcmp(g_ram + p, words + b.at / 4, std::size_t{b.n} * 4) != 0) return false;
+diff --git a/runtime/src/iop/native.hpp b/runtime/src/iop/native.hpp
+--- a/runtime/src/iop/native.hpp
++++ b/runtime/src/iop/native.hpp
+@@ -1,4 +1,4 @@
+-// Codigo nativo de modulos del IOP (PS2_NATIVE_IOP=<grupo>[,<grupo>...]; sin la variable no se usa).
++// Codigo nativo de modulos del IOP (PS2_NATIVE_IOP=<grupo>[,<grupo>...] o all; sin la variable no se usa).
+ // tools/run/iop_native.py traduce los modulos del juego de esta PC a runtime/src/iop/native_*.cpp, que no se versiona. Un bloque
+ // traducido hace lo mismo que el bloque del interprete (cpu.cpp): mismos ciclos, mismos accesos a memoria, mismos puntos donde
+ // puede cortarse un tramo. El interprete sigue ejecutando lo demas: llamadas al sistema, bibliotecas, registros de hardware.
+@@ -41,6 +41,8 @@
+ extern const Module *const kModules[];
+ extern const std::uint32_t kModuleCount;
+ 
++bool on();  // PS2_NATIVE_IOP pide algun grupo
++
+ extern std::uint16_t g_at[kRamSize / 4];  // palabra de memoria -> g_targets, 0 = ahi no empieza un bloque nativo
+ extern Target g_targets[1u << 16];
+ extern Exit g_exit;
+diff --git a/runtime/src/iop/kernel.cpp b/runtime/src/iop/kernel.cpp
+--- a/runtime/src/iop/kernel.cpp
++++ b/runtime/src/iop/kernel.cpp
+@@ -30,6 +30,7 @@
+ bool g_trace_modules = false;
+ // read by the interpreter's inline switch_pending() (kernel.hpp)
+ bool g_switch = false;
++bool g_held = false;
+ int g_nesting = 0;
+ bool g_nested_done = false;
+ 
+@@ -687,6 +688,7 @@
+             if (due.job.kind) g_jobs[due.job.kind](due.job);
+             else due.action();
+         }
++        const std::uint64_t coming = g_events.empty() ? UINT64_MAX : g_events.top().at;  // el primero que todavia no vencio
+         for (Event &e : deferred) g_events.push(std::move(e));
+         if (deliverable) {
+             deliver_interrupts();
+@@ -701,6 +703,11 @@
+         if (!g_events.empty() && g_events.top().at > g_now)
+             budget = std::min<std::int64_t>(budget, static_cast<std::int64_t>(g_events.top().at - g_now));
+         if (budget <= 0) budget = 1;
++        if (!deliverable && g_switch && g_suspended && native::on()) {
++            g_held = true;
++            if (coming > g_now) budget = static_cast<std::int64_t>(std::min<std::uint64_t>(static_cast<std::uint64_t>(budget), coming - g_now));
++            else budget = 1;
++        }
+         const std::int64_t given = budget;
+         {
+             const cost::Timer exec_time(cost::kIopExec);
+diff --git a/runtime/src/iop/kernel.hpp b/runtime/src/iop/kernel.hpp
+--- a/runtime/src/iop/kernel.hpp
++++ b/runtime/src/iop/kernel.hpp
+@@ -48,6 +48,9 @@
+ extern bool g_switch;
+ extern int g_nesting;
+ extern bool g_nested_done;
++// El tramo que viene es de un hilo con interrupciones suspendidas y un cambio de hilo en espera (PS2_NATIVE_IOP). El cambio espera a
++// CpuResumeIntr, que es una llamada: hasta ella el interprete puede seguir por bloques en vez de salir tras cada instruccion.
++extern bool g_held;
+ // asked after every IOP instruction, so inline
+ inline bool switch_pending() { return g_switch || (g_nesting && g_nested_done); }
+ 
+diff --git a/runtime/src/iop/cpu.cpp b/runtime/src/iop/cpu.cpp
+--- a/runtime/src/iop/cpu.cpp
++++ b/runtime/src/iop/cpu.cpp
+@@ -8,6 +8,7 @@
+ #include <cstring>
+ #include <array>
+ #include <iterator>
++#include <utility>
+ #include <vector>
+ 
+ namespace ps2::iop {
+@@ -387,6 +388,12 @@
+         NEXT();                                                                                                                  \
+     } while (0)
+ 
++    // Tramo de un hilo que no puede cambiarse todavia (kernel::g_held): corre bloques, y lo que no es un bloque (llamadas, registros de
++    // hardware) empieza un tramo nuevo, porque mira la hora del IOP, que se adelanta al terminar cada tramo.
++    const bool held = std::exchange(kernel::g_held, false) && blocks;
++    const std::int64_t held_budget = budget;
++    if (held && after == next + 4) goto block;
++
+     // the first instruction runs one by one: the switch may be wanted already, and the loop leaves after one instruction then
+     goto step;
+ 
+@@ -426,6 +433,7 @@
+     goto *(block_code + e->code);
+ }
+ step:
++    if (held && budget != held_budget) LEAVE();
+     STEP();
+ 
+ // fields of the running block operation's word
+@@ -448,6 +456,12 @@
+         next = e->idx + 1u == bn ? bnext : pc + 4;                                                                               \
+         after = next + 4;                                                                                                        \
+         budget += bn - (e->idx + 1u);                                                                                            \
++        if (held) {                                                                                                              \
++            after = next;                                                                                                        \
++            next = pc;                                                                                                           \
++            ++budget;                                                                                                            \
++            goto step;                                                                                                           \
++        }                                                                                                                        \
+         w = e->w, rs = (w >> 21) & 31u, rt = (w >> 16) & 31u, rd = (w >> 11) & 31u;                                             \
+         goto op;                                                                                                                 \
+     } while (0)

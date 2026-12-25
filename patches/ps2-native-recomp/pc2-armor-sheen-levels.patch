@@ -1,0 +1,139 @@
+diff --git a/runtime/src/gs/sheen.hpp b/runtime/src/gs/sheen.hpp
+--- a/runtime/src/gs/sheen.hpp
++++ b/runtime/src/gs/sheen.hpp
+@@ -12,4 +12,13 @@
+     }();
+     return value;
+ }
++
++// PS2_ARMOR_SHEEN_LEVEL=low|mid|high (mid when unset): how strong it is. low is the first version, only a faint gloss.
++inline int armor_sheen_level() {
++    static const int value = [] {
++        const char *s = std::getenv("PS2_ARMOR_SHEEN_LEVEL");
++        return !s ? 1 : s[0] == 'l' || s[0] == '0' ? 0 : s[0] == 'h' || s[0] == '2' ? 2 : 1;
++    }();
++    return value;
++}
+ }  // namespace ps2::gs
+diff --git a/runtime/src/gs/gpu/hwdraw.wgsl b/runtime/src/gs/gpu/hwdraw.wgsl
+--- a/runtime/src/gs/gpu/hwdraw.wgsl
++++ b/runtime/src/gs/gpu/hwdraw.wgsl
+@@ -49,6 +49,7 @@
+ override PICTURES: bool = false;  // setup word 24 may point to a whole picture in `decoded` (bits 28..30: how many times its side is doubled)
+ //SHEEN_BEGIN
+ override SHEEN: u32 = 0u;  // PS2_ARMOR_SHEEN: 1 the shine, 2 the normal as a colour, 3 where it acts
++override SHEEN_LEVEL: u32 = 1u;  // PS2_ARMOR_SHEEN_LEVEL: 0 low, 1 mid, 2 high
+ //SHEEN_END
+ override DEPTH_ONLY: bool = false;  // the second draw of a shape whose depth write depends on its alpha test: depth only, discards what failed
+ 
+@@ -296,6 +297,10 @@
+ // The material stage of the native renderer (docs/CAPA3_RENDER_NATIVO.md): the textured and lit colour of a pixel, 0 to 255 a channel, before fog.
+ // It gives the colour back as it came, unless PS2_ARMOR_SHEEN is on and the triangle brings normals: those are the reflection the game adds over
+ // its armours (nothing else has one), and here it gets the shape of the metal: darker away from the light, a narrow shine and a dim edge.
++//SHEEN_BEGIN
++var<private> cover: f32 = 0.0;  // how much of the painted armour the mirrored light hides (0 to 1), where the game blends by the alpha
++var<private> whole: vec3<f32> = vec3<f32>(0.0);  // the mean colour of the armour's reflection texture: gold or silver is asked of it, not of one pixel
++//SHEEN_END
+ fn material(in: VOut, colour: vec3<i32>) -> vec3<i32> {
+ //SHEEN_BEGIN
+     if (dot(in.normal, in.normal) < 0.01) {
+@@ -310,6 +315,26 @@
+     }
+     let c = vec3<f32>(colour) / 255.0;
+     let light = clamp(max(in.col.x, max(in.col.y, in.col.z)) / 128.0, 0.0, 1.0);  // the light of the scene on this vertex
++    if (SHEEN_LEVEL != 0u) {  // polished dark metal: its own colour deepened, a hard light, a horizon mirrored in the curve and a lit edge
++        let high = SHEEN_LEVEL == 2u;
++        let top = max(c.x, max(c.y, c.z));
++        let hue = c / max(top, 0.05);  // the colour of the metal alone: gold stays gold
++        let warm = smoothstep(0.10, 0.25, (whole.x - whole.z) / max(max(whole.x, max(whole.y, whole.z)), 0.05));
++        let metal = mix(mix(hue, vec3<f32>(0.74, 0.87, 1.0), 0.45), vec3<f32>(1.0, 0.78, 0.36), warm);
++        let facing = max(dot(n, vec3<f32>(-0.195, -0.362, -0.911)), 0.0);
++        let mirror = reflect(vec3<f32>(0.0, 0.0, 1.0), n);  // y down: -1 is the sky, 1 the floor
++        let sky = smoothstep(0.10, 0.45, -mirror.y) * (1.0 - smoothstep(0.55, 0.95, -mirror.y));
++        let floor_dark = smoothstep(-0.05, 0.35, mirror.y);
++        let core = pow(facing, 90.0);
++        let halo = pow(facing, 18.0);
++        let edge = pow(1.0 - min(abs(n.z), 1.0), 3.5);
++        let glow = select(1.10 * core + 0.30 * halo + 0.24 * sky + 0.50 * edge, 1.80 * core + 0.60 * halo + 0.42 * sky + 0.90 * edge, high);
++        let depth = select(0.52, 0.38, high) + select(0.48, 0.62, high) * facing * facing;
++        let body = c * depth * (1.0 - select(0.30, 0.45, high) * floor_dark);
++        cover = clamp(light * glow, 0.0, 1.0);
++        let shone = body + light * (metal + vec3<f32>(0.35 * core)) * glow;
++        return vec3<i32>(clamp(shone, vec3<f32>(0.0), vec3<f32>(1.0)) * 255.0 + 0.5);
++    }
+     // The light comes from above, the left and the viewer's side; half way between it and the viewer.
+     let along = max(dot(n, vec3<f32>(-0.195, -0.362, -0.911)), 0.0);
+     let shine = 0.60 * pow(along, 40.0) + 0.16 * pow(along, 10.0);
+@@ -444,6 +469,18 @@
+             let bottom = mix(t01, t11, fx);
+             t = floor(clamp(mix(top, bottom, fy) + vec4<f32>(0.5), vec4<f32>(0.0), vec4<f32>(255.0)));
+         }
++//SHEEN_BEGIN
++        whole = t.xyz / 255.0;
++        if (DIRECT && SHEEN_LEVEL != 0u && !from_target && dot(in.normal, in.normal) >= 0.01) {
++            var sum = vec3<f32>(0.0);
++            for (var k = 0u; k < 8u; k += 1u) {  // eight texels spread over the texture
++                let kx = (2u * k + 1u) * u32(sw) / 16u;
++                let ky = (2u * ((5u * k) & 7u) + 1u) * u32(sh) / 16u;
++                sum += texel_axes(tex, axis_x(tex, kx), axis_y(tex, ky)).xyz;
++            }
++            whole = sum / (8.0 * 255.0);
++        }
++//SHEEN_END
+         let tr = i32(t.x);
+         let tg = i32(t.y);
+         let tb = i32(t.z);
+@@ -555,6 +592,11 @@
+     var s: Shaded;
+     var levels = vec3<f32>(f32(r & 255), f32(g & 255), f32(bl & 255));
+     var fa = a;  // the factor C when it is an alpha, 0x80 = 1.0
++//SHEEN_BEGIN
++    if (cover > 0.0) {
++        fa = max(fa, i32(128.0 * cover + 0.5));
++    }
++//SHEEN_END
+     if (DSTA) {  // a 24-bit picture has no alpha of its own: the chip reads 0x80
+         fa = select(i32(textureLoad(src_tex, vec2<i32>(in.pos.xy), 0).a * 255.0 + 0.5), 128, setups[b + 3u] == 1u);
+     }
+diff --git a/runtime/src/gs/gpu/hwdraw.cpp b/runtime/src/gs/gpu/hwdraw.cpp
+--- a/runtime/src/gs/gpu/hwdraw.cpp
++++ b/runtime/src/gs/gpu/hwdraw.cpp
+@@ -2038,7 +2038,7 @@
+     ds.format = WGPUTextureFormat_Depth32Float;
+     ds.depthWriteEnabled = (depth_only ? true : alpha_only ? false : (l.zwrite && !l.two_pass)) ? WGPUOptionalBool_True : WGPUOptionalBool_False;
+     ds.depthCompare = l.ztest == 0 ? WGPUCompareFunction_Always : l.ztest == 1 ? WGPUCompareFunction_GreaterEqual : WGPUCompareFunction_Greater;
+-    WGPUConstantEntry k[11];
++    WGPUConstantEntry k[12];
+     for (auto &e : k) e = WGPU_CONSTANT_ENTRY_INIT;
+     k[0].key = sv("DEPTH_ONLY");
+     k[0].value = depth_only ? 1.0 : 0.0;
+@@ -2068,10 +2068,12 @@
+     k[9].value = g_gpu.ctx && g_gpu.ctx->pictures ? 1.0 : 0.0;
+     k[10].key = sv("SHEEN");
+     k[10].value = depth_only || alpha_only ? 0.0 : static_cast<double>(gs::armor_sheen());
++    k[11].key = sv("SHEEN_LEVEL");
++    k[11].value = static_cast<double>(gs::armor_sheen_level());
+     WGPUFragmentState fs = WGPU_FRAGMENT_STATE_INIT;
+     fs.module = g_gpu.render_module;
+     fs.entryPoint = sv(dual ? "fs_dual" : "fs");
+-    fs.constantCount = gs::armor_sheen() ? 11 : 10;  // the last one is only in the text with the sheen
++    fs.constantCount = gs::armor_sheen() ? 12 : 10;  // the last two are only in the text with the sheen
+     fs.constants = k;
+     fs.targetCount = 1;
+     fs.targets = &ct;
+@@ -2175,6 +2177,7 @@
+         g_pipe_worker->submit(PipeJob{l, depth_only, alpha_only, key});
+         return nullptr;
+     }
++    if (gs::armor_sheen()) record_pipeline_key(key);  // so that the next run makes it at the start
+     WGPURenderPipeline p = build_pipeline(l, depth_only, alpha_only);
+     g_gpu.pipelines[key] = p;
+     return p;
+@@ -4971,6 +4974,7 @@
+     LV.dummy_view = wgpuTextureCreateView(LV.dummy_tex, nullptr);
+     g_async_pipes = os::env("PS2_GPU_HW_ASYNC") != "0";
+     if (g_async_pipes) load_pipeline_keys();
++    if (gs::armor_sheen()) g_async_pipes = false;  // while a pipeline is made the painter draws the shape, and it has no sheen: the picture would depend on the clock
+     LV.on = true;
+     std::fprintf(stderr, "[hw-live] the running game draws its plain shapes through the card path (PS2_GPU_HW=1)%s%s; dual-source blending %s\n", g_eager ? ", EAGER" : "", g_log ? ", LOG" : "", g_dual ? "on" : "off");
+     return true;

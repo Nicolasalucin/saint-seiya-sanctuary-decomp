@@ -1,0 +1,390 @@
+diff --git a/runtime/src/gs/gpu/gpu.cpp b/runtime/src/gs/gpu/gpu.cpp
+--- a/runtime/src/gs/gpu/gpu.cpp
++++ b/runtime/src/gs/gpu/gpu.cpp
+@@ -1480,7 +1480,8 @@
+ bool g_tex_hot_reload = false;
+ bool g_tex_dump_enabled = false;
+ bool g_tex_mods = false;  // ps2/texture_mods.hpp gave pictures
+-bool tex_mirror() { return g_tex_overrides_enabled || g_tex_dump_enabled || g_tex_mods; }  // memory and palettes are kept at 1x on this side too
++namespace nativetex { extern bool g_want; }  // PS2_NATIVE_RENDER=1 with the card path
++bool tex_mirror() { return g_tex_overrides_enabled || g_tex_dump_enabled || g_tex_mods || nativetex::g_want; }  // memory and palettes are kept at 1x on this side too
+ std::string g_tex_dump_dir;
+ std::unordered_set<std::uint64_t> g_dumped_tex_keys;
+ std::vector<std::array<std::uint32_t, kClutEntries>> g_dump_clut;
+@@ -2835,6 +2836,254 @@
+ }
+ }  // namespace texmods
+ 
++// PS2_NATIVE_RENDER=1 (off by default), with the card path drawing the running game: the textures the game uploaded are decoded once on this side (texels put in
++// rows, palette applied, the alpha as the chip counts it: 0x80 is 1.0) and kept as plain RGBA outside the 4 MB of graphics memory. A set-up that reads one gets its
++// place in word 24, so its pixels need no swizzle table, no palette and no graphics memory. What the GS drew is never taken from here: those textures go the old way.
++// PS2_NATIVE_RENDER alone: the uploads wait here as the game sent them and reach the 1x mirror only when a decode or a palette load reads
++// those pages. Most of them are the same picture sent again over another one, and are replaced without ever being swizzled.
++namespace waiting {
++struct Upload {
++    Image im;
++    Range range;
++    std::uint32_t pixels = 0, lead_bits = 0;
++    std::vector<std::uint8_t> bytes;
++    bool apply = false;
++};
++constexpr std::size_t kMost = 96;
++std::vector<Upload> g_list;                       // oldest first
++std::vector<std::vector<std::uint8_t>> g_spare;  // storage of the ones that left
++std::uint64_t g_asked = 0, g_applied = 0;
++
++bool on() { return nativetex::g_want && !g_tex_mods && !g_tex_overrides_enabled && !g_tex_dump_enabled; }
++
++void write(Upload &u) {
++    copy_upload_to_vram_1x(u.im, u.bytes.data(), u.bytes.size(), u.pixels, u.lead_bits);
++    ++g_applied;
++}
++
++void drop_marked() {
++    std::size_t to = 0;
++    for (std::size_t i = 0; i < g_list.size(); ++i) {
++        if (g_list[i].apply) {
++            g_spare.push_back(std::move(g_list[i].bytes));
++            continue;
++        }
++        if (to != i) g_list[to] = std::move(g_list[i]);
++        ++to;
++    }
++    g_list.resize(to);
++}
++
++// Writes what `range` needs: the uploads over it and, of the older ones, those under an upload written here.
++void need(Range range) {
++    if (g_list.empty()) return;
++    if (range.hi > kMemorySize) range.lo = 0, range.hi = kMemorySize;
++    bool any = false;
++    for (std::size_t i = g_list.size(); i-- > 0;) {
++        Upload &u = g_list[i];
++        if (!range.overlaps(u.range.lo, u.range.hi)) continue;
++        u.apply = any = true;
++        range.add(u.range.lo, u.range.hi);
++    }
++    if (!any) return;
++    for (Upload &u : g_list)
++        if (u.apply) write(u);
++    drop_marked();
++}
++
++void all() { need({0, kMemorySize}); }
++
++void clear() {
++    for (Upload &u : g_list) u.apply = true;
++    drop_marked();
++}
++
++void add(const Image &im, Range range, const std::uint8_t *bytes, std::size_t n, std::uint32_t pixels, std::uint32_t lead_bits) {
++    ++g_asked;
++    if (range.lo >= range.hi) range.hi = ~0ull;
++    if (range.hi > kMemorySize) range.lo = 0, range.hi = kMemorySize;
++    for (Upload &u : g_list)  // nobody read the older one, and this one writes the same texels
++        if (u.im.dbp == im.dbp && u.im.dbw == im.dbw && u.im.dpsm == im.dpsm && u.im.dsax == im.dsax && u.im.dsay == im.dsay && u.im.rrw == im.rrw && u.im.done == im.done && u.pixels == pixels)
++            u.apply = true;
++    drop_marked();
++    if (g_list.size() >= kMost) need(g_list.front().range);
++    Upload u;
++    u.im.dbp = im.dbp, u.im.dbw = im.dbw, u.im.dpsm = im.dpsm, u.im.dsax = im.dsax, u.im.dsay = im.dsay, u.im.rrw = im.rrw, u.im.done = im.done, u.im.total = im.total, u.im.bpp = im.bpp;
++    u.range = range;
++    u.pixels = pixels;
++    u.lead_bits = lead_bits;
++    if (!g_spare.empty()) u.bytes = std::move(g_spare.back()), g_spare.pop_back();
++    u.bytes.assign(bytes, bytes + n);
++    g_list.push_back(std::move(u));
++}
++}  // namespace waiting
++
++namespace nativetex {
++constexpr std::uint32_t kMostWords = 32u << 20;  // 128 MB
++constexpr std::uint64_t kIdleFrames = 120;       // a picture unused for this long may be dropped
++
++struct Kept {
++    std::uint32_t offset = 0, size = 0;  // size 0: seen once, not decoded yet
++    std::uint64_t serial = 0, frame = 0;
++};
++
++bool g_want = false;
++std::uint32_t g_pool_words = 0, g_pool_at = 0;
++std::map<std::uint32_t, std::uint32_t> g_free;  // offset -> words
++std::unordered_map<std::uint64_t, Kept> g_kept;
++std::uint64_t g_swept = 0;
++struct {
++    std::uint64_t asked = 0, hits = 0, first = 0, decoded = 0, words = 0, drawn = 0, format = 0, full = 0, dropped = 0;
++} g_count;
++
++// After texmods::init(): the pool comes behind its words.
++void init() {
++    g_pool_words = 0;
++    g_kept.clear();
++    g_free.clear();
++    const char *on = std::getenv("PS2_NATIVE_RENDER");
++    g_want = on && std::atoi(on) != 0 && hw::enabled() && !g_bench.configured && g_scale == 1 && os::env("PS2_GPU_HW_LIVE") != "0";
++    if (!g_want) return;
++    WGPULimits limits = WGPU_LIMITS_INIT;
++    wgpuDeviceGetLimits(g_device, &limits);
++    const std::uint64_t other = static_cast<std::uint64_t>(kCachedWords) + kDecodedWords + (g_tex_overrides_enabled ? kDecodedOverrideWords : 0) + texmods::g_pool_words;
++    const std::uint64_t device = std::min<std::uint64_t>(std::min(limits.maxStorageBufferBindingSize, limits.maxBufferSize) / 4, 1u << 28);
++    if (device <= other + (1u << 20)) {
++        g_want = false;
++        return;
++    }
++    g_pool_words = static_cast<std::uint32_t>(std::min<std::uint64_t>(device - other, kMostWords));
++    g_pool_at = static_cast<std::uint32_t>(other);
++    g_free[0] = g_pool_words;
++    if (g_state_vram_1x.size() < kMemorySize) g_state_vram_1x.assign(kMemorySize, 0);
++    if (g_dump_clut.size() < kClutSlots) g_dump_clut.assign(kClutSlots, {});
++    std::fprintf(stderr, "[gpu] PS2_NATIVE_RENDER=1: uploaded textures as plain RGBA, %.0f MB\n", g_pool_words * 4e-6);
++}
++
++bool take(std::uint32_t size, std::uint32_t &offset) {
++    for (auto it = g_free.begin(); it != g_free.end(); ++it) {
++        if (it->second < size) continue;
++        offset = it->first;
++        const std::uint32_t rest = it->second - size;
++        g_free.erase(it);
++        if (rest) g_free[offset + size] = rest;
++        return true;
++    }
++    return false;
++}
++
++void give(std::uint32_t offset, std::uint32_t size) {
++    auto it = g_free.emplace(offset, size).first;
++    if (const auto next = std::next(it); next != g_free.end() && it->first + it->second == next->first) it->second += next->second, g_free.erase(next);
++    if (it != g_free.begin())
++        if (const auto before = std::prev(it); before->first + before->second == it->first) before->second += it->second, g_free.erase(it);
++}
++
++// Drops what no draw of the last frames, sent or not, may still read; at most once a frame.
++void sweep() {
++    if (g_swept == frame_count()) return;
++    g_swept = frame_count();
++    for (auto it = g_kept.begin(); it != g_kept.end();) {
++        Kept &k = it->second;
++        if (k.serial == g_serial || k.frame + kIdleFrames > frame_count()) {
++            ++it;
++            continue;
++        }
++        if (k.size) give(k.offset, k.size), ++g_count.dropped;
++        it = g_kept.erase(it);
++    }
++}
++
++// The texture of a set-up as rows of RGBA, the bits convert() of the shaders would give.
++bool decode(const std::uint32_t *w, std::uint32_t tw, std::uint32_t th, std::vector<std::uint32_t> &out) {
++    static std::vector<std::uint8_t> texels;
++    const std::uint32_t psm = w[14], bw = 1u << tw, bh = 1u << th;
++    const std::uint32_t *f = w + 25;
++    const std::uint32_t pages = ((bw - 1) >> (f[3] & 15u)) + ((bh - 1) >> ((f[3] >> 4) & 15u)) * f[1] + 1;
++    waiting::need({f[0], f[0] + static_cast<std::uint64_t>(pages) * 8192u});
++    if (!read_state_vram(w, bw, bh, texels)) return false;
++    const std::size_t n = static_cast<std::size_t>(bw) * bh;
++    out.resize(n);
++    if (psm == PSMCT32) {
++        std::memcpy(out.data(), texels.data(), n * 4);
++        return true;
++    }
++    const auto &slot = g_dump_clut[w[22] % kClutSlots];
++    if (psm == PSMT8 || psm == PSMT8H) {
++        for (std::size_t i = 0; i < n; ++i) out[i] = slot[texels[i]];
++        return true;
++    }
++    const std::uint32_t *colours = slot.data() + (w[17] & 15u) * 16u;
++    for (std::size_t i = 0; i < n; ++i) out[i] = colours[(texels[i >> 1] >> ((i & 1u) * 4)) & 15u];
++    return true;
++}
++
++// Points a set-up to its texture outside graphics memory, if it is one the game uploaded.
++void resolve(std::uint32_t *w) {
++    if (!(w[0] & 2u) || w[24] != 0xFFFFFFFFu || !g_dec_on) return;
++    ++g_count.asked;
++    const std::uint32_t psm = w[14], tw = w[15] & 0xFFu, th = w[15] >> 8;
++    const bool eight = psm == PSMT8 || psm == PSMT8H, four = psm == PSMT4 || psm == PSMT4HL || psm == PSMT4HH;
++    const auto inside = [](std::uint32_t mode, std::uint32_t region, std::uint32_t size) { return mode < 2 || ((region & 0x3FFu) < (1u << size) && (region >> 16) < (1u << size)); };
++    if ((!eight && !four && psm != PSMCT32) || ((eight || four) && w[16] != PSMCT32) || tw > 10 || th > 10 || (four && tw + th == 0) ||
++        !inside((w[7] >> 24) & 3u, w[18], tw) || !inside((w[7] >> 26) & 3u, w[19], th)) {
++        ++g_count.format;
++        return;
++    }
++    std::uint64_t ident;
++    if (!texture_id(w, ident)) {
++        ++g_count.drawn;
++        return;
++    }
++    const std::uint64_t key = mix64(ident, palette_id(w));
++    const auto it = g_kept.find(key);
++    if (it == g_kept.end()) {  // many are read once: only what comes back is worth a decode
++        ++g_count.first;
++        if (g_kept.size() >= 32768) sweep();
++        Kept k;
++        k.serial = g_serial;
++        k.frame = frame_count();
++        g_kept.emplace(key, k);
++        return;
++    }
++    Kept &k = it->second;
++    if (!k.size) {
++        static std::vector<std::uint32_t> words;
++        const std::uint32_t size = 1u << (tw + th);
++        std::uint32_t offset = 0;
++        k.serial = g_serial;
++        k.frame = frame_count();
++        if (!take(size, offset)) {
++            sweep();
++            if (!take(size, offset)) {
++                ++g_count.full;
++                return;
++            }
++        }
++        if (!decode(w, tw, th, words)) {
++            give(offset, size);
++            return;
++        }
++        wgpuQueueWriteBuffer(g_queue, g_decoded, static_cast<std::uint64_t>(g_pool_at + offset) * 4, words.data(), static_cast<std::uint64_t>(size) * 4);
++        k.offset = offset;
++        k.size = size;
++        ++g_count.decoded;
++        g_count.words += size;
++    } else ++g_count.hits;
++    k.serial = g_serial;
++    k.frame = frame_count();
++    w[24] = g_pool_at + k.offset;
++}
++
++void report() {
++    if (!g_want) return;
++    const auto n = [](std::uint64_t v) { return static_cast<unsigned long long>(v); };
++    std::fprintf(stderr, "[native-render] uploads %llu, written to the mirror %llu\n", n(waiting::g_asked), n(waiting::g_applied));
++    std::fprintf(stderr, "[native-render] set-ups %llu: kept %llu, decoded %llu (%.1f MB), first seen %llu, drawn by the GS %llu, other format %llu, no room %llu; dropped %llu\n", n(g_count.asked),
++                 n(g_count.hits), n(g_count.decoded), static_cast<double>(g_count.words) * 4e-6, n(g_count.first), n(g_count.drawn), n(g_count.format), n(g_count.full), n(g_count.dropped));
++}
++}  // namespace nativetex
++
+ struct Decode {
+     std::uint32_t setup, offset, words;
+ };
+@@ -3336,6 +3585,8 @@
+         static_assert(sizeof(Range) == 16, "the card path reads the texture ranges as pairs of 64-bit numbers");
+         if (g_tex_mods && b.route == 1)  // the mods' larger pictures: set-up word 24 gets their place in `decoded`, for the card (hw::Context::pictures) and the painter alike
+             for (std::size_t i = 0; i + kSetupWords <= b.setups.size(); i += kSetupWords) texmods::resolve(b.setups.data() + i);
++        if (nativetex::g_want && b.route == 1)
++            for (std::size_t i = 0; i + kSetupWords <= b.setups.size(); i += kSetupWords) nativetex::resolve(b.setups.data() + i);
+         hw::live_position(static_cast<std::uint32_t>(g_commands.size()));
+         const hw::LiveBatch lb{b.prims.data(), prims, b.setups.data(), static_cast<std::uint32_t>(b.setups.size() / kSetupWords), b.fbp, b.fbw, b.fpsm, b.zbp, b.zpsm, b.zte, b.zwrite,
+                                b.minx, b.miny, b.maxx, b.maxy, reinterpret_cast<const std::uint64_t *>(g_batch_reads.data()), static_cast<std::uint32_t>(g_batch_reads.size()), frame_count()};
+@@ -3626,7 +3877,8 @@
+         const bool single_whole = (im.done == 0 && pixels >= im.total && im.dsax == 0 && im.dsay == 0 && im.dpsm != PSMCT32 && im.dpsm != PSMZ32);
+         if (single_whole && upload_key != 0 && g_tex_index.find(upload_key) != g_tex_index.end())
+             note_tex_upload_key(im.dbp, upload_key);
+-        if (upload_changed) copy_upload_to_vram_1x(im, bytes, n, pixels, lead_bits);
++        if (upload_changed && waiting::on()) waiting::add(im, op.range, bytes, n, pixels, lead_bits);
++        else if (upload_changed) copy_upload_to_vram_1x(im, bytes, n, pixels, lead_bits);
+     }
+     if (g_live) hw::pal_upload(im.dbp, im.dbw, im.dpsm, im.dsax, im.dsay, im.rrw, im.done, pixels, static_cast<std::uint32_t>(lead_bits), im.bpp, bytes, size, pal_range_of_upload.lo, pal_range_of_upload.hi);
+     if (hwcache::g_on)  // after queue_pre: a batch that reads this memory was flushed by it and saw the old numbers
+@@ -5428,8 +5680,9 @@
+     g_cache = make_buffer(static_cast<std::uint64_t>(kCacheWords) * 4, WGPUBufferUsage_Storage | WGPUBufferUsage_CopyDst);
+     init_tex_overrides();
+     texmods::init();
+-    const std::uint64_t decoded_words = static_cast<std::uint64_t>(kCachedWords) + kDecodedWords + (g_tex_overrides_enabled ? kDecodedOverrideWords : 0) + texmods::g_pool_words;
+-    const WGPUBufferUsage decoded_usage = WGPUBufferUsage_Storage | (g_tex_overrides_enabled || g_tex_mods ? WGPUBufferUsage_CopyDst : 0);
++    nativetex::init();
++    const std::uint64_t decoded_words = static_cast<std::uint64_t>(kCachedWords) + kDecodedWords + (g_tex_overrides_enabled ? kDecodedOverrideWords : 0) + texmods::g_pool_words + nativetex::g_pool_words;
++    const WGPUBufferUsage decoded_usage = WGPUBufferUsage_Storage | (g_tex_overrides_enabled || g_tex_mods || nativetex::g_want ? WGPUBufferUsage_CopyDst : 0);
+     g_decoded = make_buffer(decoded_words * 4, decoded_usage);  // the kept textures, then this submit's pictures (plus override space only when PS2_TEX_OVERRIDES is on)
+     if (const char *decode = std::getenv("PS2_DECODE")) g_decode = std::atoi(decode) != 0;
+     if (const char *cache = std::getenv("PS2_DECODE_CACHE")) g_dec_on = std::atoi(cache) != 0, g_dec_small = std::atoi(cache) != 2;  // 0 off, 2 not for small batches
+@@ -5471,7 +5724,7 @@
+     ensure_capacity();
+     if (hw::enabled() && !g_bench.configured && os::env("PS2_GPU_HW_LIVE") != "0") {  // PS2_GPU_HW=1 without the bench draws the running game's plain shapes on the card
+         hw::Context hc{g_device, g_queue, g_vram, g_tables, g_clut, g_scratch, g_cache, g_layout, {}, kUpload, kLoadClut, kRaster, kDecode, kSnapshot, g_scale, nullptr, bytes_of_vram(), kGsShader};
+-        hc.pictures = g_tex_mods ? g_decoded : nullptr;
++        hc.pictures = g_tex_mods || nativetex::g_want ? g_decoded : nullptr;
+         hc.pictures_alpha = g_tex_mods;
+         g_live = hw::live_init(hc);
+     }
+@@ -6056,6 +6309,7 @@
+                    : region(cbp, 1, cpsm, 0, 0, 15, 15);
+     queue_pre(op);
+     if (tex_mirror() && !g_swizzle.empty() && g_state_vram_1x.size() >= kMemorySize) {
++        waiting::need(op.range);
+         if (g_dump_clut.size() < kClutSlots) g_dump_clut.assign(kClutSlots, {});
+         g_dump_clut[next] = g_dump_clut[g_clut_slot];
+         std::uint32_t f[5];
+@@ -6406,7 +6660,8 @@
+     std::memcpy(s.block_write, g_id.block_write, sizeof s.block_write);
+     std::memcpy(s.page_drawn, g_id.page_drawn, sizeof s.page_drawn);
+     if (!g_id.slot.empty()) s.palette = g_id.slot[g_clut_slot % kClutSlots];
+-    if (g_tex_mods) s.mirror = g_state_vram_1x, s.mirror_palette = g_dump_clut[g_clut_slot % kClutSlots];
++    waiting::all();
++    if (g_tex_mods || nativetex::g_want) s.mirror = g_state_vram_1x, s.mirror_palette = g_dump_clut[g_clut_slot % kClutSlots];
+ }
+ 
+ // The numbers of what memory holds go back with it. The counters that make them (seq, fresh) never do: a number is used once, so what was
+@@ -6424,7 +6679,8 @@
+     std::memcpy(g_id.block_write, s.block_write, sizeof s.block_write);
+     std::memcpy(g_id.page_drawn, s.page_drawn, sizeof s.page_drawn);
+     if (!g_id.slot.empty()) g_id.slot[g_clut_slot % kClutSlots] = s.palette;
+-    if (g_tex_mods) g_state_vram_1x = s.mirror, g_dump_clut[g_clut_slot % kClutSlots] = s.mirror_palette;
++    waiting::clear();
++    if (g_tex_mods || nativetex::g_want) g_state_vram_1x = s.mirror, g_dump_clut[g_clut_slot % kClutSlots] = s.mirror_palette;
+     g_tex_memo.clear();
+     if (g_live) hw::pal_load(slot);
+     ++g_picture_epoch;
+@@ -6607,6 +6863,7 @@
+     if (tex_mirror() && from > 0 && vram.size() >= words * from) {
+         std::memset(g_dbp_tex_key, 0, sizeof g_dbp_tex_key);
+         g_ident_tex_key.clear();
++        waiting::clear();
+         g_state_vram_1x.resize(kMemorySize);
+         for (std::size_t w = 0; w < words; ++w) {
+             const std::uint32_t word = vram[w * from];
+@@ -6645,6 +6902,7 @@
+ void stats() {
+     if (g_mode == Mode::off) return;
+     if (g_live) hw::live_stats();
++    nativetex::report();
+     if (tiles::owner()) finish_tiles(true);  // the lists of the batches that were flushed but not submitted yet count in the fingerprint below; not from the emulation thread,
+                                              // which calls this at the end of a run while the window thread may still be placing jobs (a crash at the end, 2026-11-11)
+     tiles::report();
+diff --git a/runtime/src/gs/gpu/hwdraw.wgsl b/runtime/src/gs/gpu/hwdraw.wgsl
+--- a/runtime/src/gs/gpu/hwdraw.wgsl
++++ b/runtime/src/gs/gpu/hwdraw.wgsl
+@@ -272,6 +272,12 @@
+     awrite: f32,
+ }
+ 
++// The material stage of the native renderer (docs/CAPA3_RENDER_NATIVO.md): the textured and lit colour of a pixel, 0 to 255 a channel, before fog.
++// It gives the colour back as it came. Specular and Fresnel terms go here; they need a normal, which the vertex does not carry yet.
++fn material(in: VOut, colour: vec3<i32>) -> vec3<i32> {
++    return colour;
++}
++
+ fn shade(in: VOut) -> Shaded {
+     if (DEPTH_ONLY && PROBE == 3u) {  // measuring aid (wrong picture): the depth draw does nothing, so what is left is the cost of the triangles themselves
+         var none: Shaded;
+@@ -310,7 +316,7 @@
+         let sw = i32(1u << tw);
+         let sh = i32(1u << th);
+         var tex: Tex;
+-        if (DIRECT) {
++        if (DIRECT && !(PICTURES && dec != 0xFFFFFFFFu)) {
+             tex = load_tex(b);
+         }
+         let from_target = DIRECT && (setups[b + 41u] & 1u) != 0u;
+@@ -435,6 +441,12 @@
+             }
+         }
+     }
++    if (PICTURES) {  // the native renderer's material stage: after the texture function, before fog and the tests
++        let lit = material(in, vec3<i32>(r, g, bl));
++        r = lit.x;
++        g = lit.y;
++        bl = lit.z;
++    }
+     if ((flags & F_FGE) != 0u) {
+         let f = i32(in.fog + 0.001);
+         let fc = setups[b + 21u];

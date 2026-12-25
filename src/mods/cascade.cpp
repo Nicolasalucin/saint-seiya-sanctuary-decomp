@@ -56,7 +56,7 @@ constexpr const char *kReadme =
     "Estos archivos salieron de TU copia del juego: usalos como base, no los publiques.\r\n\r\n"
     "1. Crea una carpeta mods/<NombreDelMod>/ al lado del juego.\r\n"
     "2. Copia ahi, con la misma ruta, SOLO los archivos que vas a cambiar.\r\n"
-    "3. Sonidos: WAV (16, 24 o 32 bits) u OGG Vorbis, con el mismo nombre.\r\n"
+    "3. Sonidos: WAV (16, 24 o 32 bits), OGG Vorbis o FLAC, con el mismo nombre.\r\n"
     "4. Imagenes: PNG con el mismo nombre, al tamano original o a 2x, 4x u 8x. Conserva la transparencia del original.\r\n"
     "   Los textos de los menus tambien son imagenes (TITLE/SELECTLANGUAGE, por ejemplo): a 2x o 4x quedan nitidos.\r\n"
     "5. En saves/saintseiya.ini escribi: mods = NombreDelMod\r\n"
@@ -159,6 +159,36 @@ std::string picture_name(const std::string &key, std::size_t index) {
 }
 
 namespace {
+constexpr std::string_view kVoiceBank = "se_battlevoice_";
+
+bool digits(std::string_view s) { return !s.empty() && s.size() < 6 && std::ranges::all_of(s, [](char c) { return c >= '0' && c <= '9'; }); }
+
+// Cuanto puede ocupar un banco de gritos: en la RAM de sonido va junto al de golpes del mismo personaje, y ninguno pasa de lo que ya
+// entra en el juego: ni del banco de gritos mas grande ni del par mas grande de su carpeta.
+std::size_t bank_limit(const std::unordered_map<std::string, const GameFile *> &by_key, const std::map<std::string, fs::path> &files, const std::string &key) {
+    const auto size = [&](const std::string &of) -> std::size_t {
+        const auto it = by_key.find(of);
+        std::error_code error;
+        const std::uintmax_t n = it == by_key.end() ? 0 : fs::file_size(it->second->path, error);
+        return error ? 0 : static_cast<std::size_t>(n);
+    };
+    const std::size_t name = key.rfind(kVoiceBank);
+    const std::string folder = key.substr(0, name), number = key.substr(name + kVoiceBank.size());
+    std::size_t voice = 0, pair = 0;
+    for (const auto &[other, file] : by_key) {
+        if (!other.starts_with(folder + std::string(kVoiceBank))) continue;
+        const std::size_t n = size(other), hits = size("se/se_battle_" + other.substr(folder.size() + kVoiceBank.size()));
+        voice = std::max(voice, n);
+        if (hits) pair = std::max(pair, n + hits);
+    }
+    std::size_t hits = size("se/se_battle_" + number);
+    if (const auto mod = files.find("se/se_battle_" + number); mod != files.end()) {
+        std::error_code error;
+        if (const std::uintmax_t n = fs::file_size(mod->second, error); !error) hits = static_cast<std::size_t>(n);
+    }
+    return hits ? std::min(voice, pair > hits ? pair - hits : 0) : voice;
+}
+
 // Grupo de tomas intercambiables (START/NN, VOICE/THOUSAND/JP/SELNN, VOICE/WIN/WINNN): la ruta sin el «_XX» final.
 // Vacio para cualquier otro sonido.
 std::string take_group(const std::string &stem) {
@@ -215,6 +245,11 @@ Plan plan(const std::vector<GameFile> &game, const fs::path &folder, const std::
         std::size_t rank;
     };
     std::vector<Seen> seen;
+    struct Shout {
+        fs::path file;
+        std::size_t rank;
+    };
+    std::map<std::string, std::map<std::size_t, Shout>> shouts;  // banco -> muestra -> con que se cambia
     for (std::size_t rank = 0; rank < names.size(); ++rank) {
         const fs::path root = folder / path_of(names[rank]);
         std::error_code error;
@@ -245,15 +280,23 @@ Plan plan(const std::vector<GameFile> &game, const fs::path &folder, const std::
         }
         for (const auto &[key, path] : rest) {
             const Name n = split(key);
-            if (n.ext == ".wav" || n.ext == ".ogg") {
+            if (n.ext == ".wav" || n.ext == ".ogg" || n.ext == ".flac") {
                 auto it = by_sound.find(n.stem);
                 if (it == by_sound.end()) it = by_sound.find(split(n.stem).ext == ".adx" ? split(n.stem).stem : "");
                 if (it != by_sound.end()) {
                     const std::string game_key = lower(it->second->key);
                     if (from.contains(game_key)) continue;
-                    if (!sounds.emplace(game_key, true).second) continue;  // con .ogg y .wav a la vez vale el .ogg
+                    if (!sounds.emplace(game_key, true).second) continue;  // si estan las tres valen en este orden: .flac, .ogg, .wav
                     out.sounds.push_back({it->second->key, it->second->path, path}), ++used;
                     continue;
+                }
+                if (const std::size_t cut = n.stem.rfind('/'); cut != std::string::npos && digits(std::string_view(n.stem).substr(cut + 1))) {
+                    const std::string bank = n.stem.substr(0, cut) + ".bin";
+                    const std::size_t name = bank.rfind('/') + 1;
+                    if (by_key.contains(bank) && bank.compare(name, kVoiceBank.size(), kVoiceBank) == 0) {
+                        if (shouts[bank].try_emplace(std::stoul(n.stem.substr(cut + 1)), path, rank).second) ++used;
+                        continue;
+                    }
                 }
             } else if (n.ext == ".png") {
                 const GameFile *file = nullptr;
@@ -284,6 +327,13 @@ Plan plan(const std::vector<GameFile> &game, const fs::path &folder, const std::
             s.picture.source = out.files.at(it->first);
         }
         out.pictures.push_back(std::move(s.picture));
+    }
+    for (const auto &[key, samples] : shouts) {
+        const auto it = from.find(key);
+        Plan::Bank bank{by_key.at(key)->key, it == from.end() ? by_key.at(key)->path : out.files.at(key), bank_limit(by_key, out.files, key), {}};
+        for (const auto &[index, shout] : samples)
+            if (it == from.end() || it->second >= shout.rank) bank.samples.emplace(index, shout.file);
+        if (!bank.samples.empty()) out.banks.push_back(std::move(bank));
     }
     if (silent) out.notes.push_back("y " + std::to_string(silent) + " avisos mas");
     return out;

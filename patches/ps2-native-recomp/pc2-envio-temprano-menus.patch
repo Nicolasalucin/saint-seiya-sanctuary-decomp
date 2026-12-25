@@ -1,0 +1,29 @@
+--- a/runtime/src/gs/gpu/gpu.cpp
++++ b/runtime/src/gs/gpu/gpu.cpp
+@@ -962,17 +962,21 @@
+ // in Hyoga, they only made the GPU the bottleneck (-40 %) and let the queue grow without bound. So a cut is allowed only when a download was
+ // requested within the last PS2_SUBMIT_EARLY_WINDOW frames (default 4); PS2_SUBMIT_EARLY_ALWAYS=1 cuts everywhere.
+ // That was the painter: a compute pass over every pixel. When the card draws (g_live, known before the first shape) its work is a small part of the
+-// frame, and handing it over as it is recorded only starts it sooner: every frame may be cut then (PS2_SUBMIT_EARLY_ALWAYS=0: the old rule).
++// frame, and handing it over as it is recorded only starts it sooner: every frame may be cut then (PS2_SUBMIT_EARLY_ALWAYS=0: the old rule), but
++// away from a download only after kFar shapes. The menus draw about 2900 a frame: a cut at 2000 left a short tail that cost more than it gained
++// (+18 % a frame), while a heavy fight keeps all of its gain (F-0250).
+ // Never inlined: draw() asks, and it has to keep the shape its profile (config/pgo) was taken with.
+-[[gnu::noinline, gnu::cold]] bool every_frame() noexcept {
++constexpr std::uint32_t kFar = 3500;
++[[gnu::noinline, gnu::cold]] std::uint32_t shapes_without_download() noexcept {
+     const char *const asked = std::getenv("PS2_SUBMIT_EARLY_ALWAYS");
+-    return asked ? asked[0] != '0' : g_live;
++    if (asked) return asked[0] == '0' ? ~0u : 0u;
++    return g_live ? kFar : ~0u;
+ }
+ std::uint64_t g_last_download = ~0ull;
+ bool recent_download(std::uint64_t frame) {
+-    static const bool always = every_frame();
++    static const std::uint32_t away = shapes_without_download();
+     static const std::uint64_t window = [] { const char *e = std::getenv("PS2_SUBMIT_EARLY_WINDOW"); return e ? static_cast<std::uint64_t>(std::atoll(e)) : 4ull; }();
+-    return always || (g_last_download != ~0ull && frame >= g_last_download && frame - g_last_download <= window);
++    return g_since > away || (g_last_download != ~0ull && frame >= g_last_download && frame - g_last_download <= window);
+ }
+ std::uint32_t every() {
+     static const std::uint32_t n = [] {

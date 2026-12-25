@@ -1,0 +1,44 @@
+diff --git a/runtime/src/vu_wounds.inc b/runtime/src/vu_wounds.inc
+--- a/runtime/src/vu_wounds.inc
++++ b/runtime/src/vu_wounds.inc
+@@ -93,6 +93,7 @@
+ Stain g_stains[kStains]{};
+ Piece g_pieces[kPieces]{};
+ std::uint32_t g_drop = 0, g_stain = 0, g_piece = 0, g_clock = 0, g_drawn = ~0u, g_salt = 1;
++std::uint32_t g_blows = 0;  // blows of this fight: what the marks are drawn from. Never g_frames, which differs between the two PCs of an online fight
+ struct Debris {  // what debris() draws, by the first strip of armour of a frame
+     std::uint32_t next = ~0u;
+     gs::Vertex model{};
+@@ -115,7 +116,7 @@
+     for (Drop &d : g_drops) d.life = 0;
+     for (Stain &s : g_stains) s.life = 0;
+     for (Piece &p : g_pieces) p.on = false;
+-    g_drop = g_stain = g_piece = 0, g_salt = 1;  // each fight draws its own from the start: nothing depends on the ones before
++    g_drop = g_stain = g_piece = g_blows = 0, g_salt = 1;  // each fight draws its own from the start: nothing depends on the ones before
+ }
+ 
+ // Pieces of its armour, from all around the trunk. The more it has lost (`grade`, 0 to 3), the bigger and the more varied.
+@@ -297,12 +298,13 @@
+     if (again || (blow.marks == 0 && !spills)) return;
+     if (blow.type != dmg::kNeedle && !lands && f.marked && now + 1 - f.marked < 15u) return;  // the fists of a flurry leave one
+     f.marked = now + 1;
++    ++g_blows;
+     const std::uint32_t count = std::max<std::uint32_t>(1u, blow.marks);
+     for (std::uint32_t i = 0; i < count; ++i) {
+         Aim *aim = nullptr;
+         for (Aim &a : f.aims) if (a.left == 0) { aim = &a; break; }
+         if (!aim) break;
+-        const std::uint32_t h = mix32((now * 31u + f.needles + f.others) * 8u + i);
++        const std::uint32_t h = mix32((g_blows * 31u + f.needles + f.others) * 8u + i);
+         *aim = Aim{};
+         aim->left = 48, aim->type = blow.type, aim->marks = blow.marks != 0 && gs::armor_damage(), aim->spills = spills && i == 0;
+         aim->across = (static_cast<float>(h & 255u) / 127.5f - 1.0f) * (count > 2 ? 2.2f : 1.4f);
+@@ -465,7 +467,7 @@
+     const bool needle = a.type == dmg::kNeedle;
+     Mark &m = f.marks[needle ? f.needles++ % dmg::kNeedles : dmg::kNeedles + f.others++ % dmg::kOthers];
+     m.type = 255;
+-    const std::uint32_t h = mix32(g_frames.load() * 77u + f.needles * 5u + f.others);
++    const std::uint32_t h = mix32(g_blows * 77u + f.needles * 5u + f.others);
+     const float slip = std::sqrt(apart(a.local, a.near)), along = slip > 1e-4f ? std::min(0.1f + 0.5f * unit_hash(h), 0.8f / slip) : 0.0f;
+     float d[3] = {a.d[0], a.d[1], a.d[2]};
+     if (a.type == dmg::kCut) {  // down and to a side

@@ -321,6 +321,20 @@ int main(int argc, char **argv) {
     fs::remove_all(home / "mods");
     write(home / "DATA/SUELTO.SFD", fill(5000, 4));
     CHECK(all(assets::AssetDisc(home)) == disc.image);  // sin los mods, otra vez el original
+    {
+        // Con keep() los bytes son los mismos, y la segunda vuelta sale de la memoria
+        assets::AssetDisc d(home);
+        d.keep(1);
+        CHECK(all(d) == disc.image);
+        CHECK(d.use().held > 0 && d.use().held <= (1u << 20));
+        fs::rename(home / "DATA/SUELTO.SFD", home / "DATA/OTRO.SFD");
+        CHECK(all(d) == disc.image);
+        fs::rename(home / "DATA/OTRO.SFD", home / "DATA/SUELTO.SFD");
+        d.expect(3);  // ninguno de ese luchador: no hace nada
+    }
+    CHECK(assets::fighter_of("SAINT/MODEL/05S.GMI") == 5 && assets::fighter_of("c:\\x\\se\\fr\\se_battlevoice_17.bin") == 17 && assets::fighter_of("SE/SE_BATTLE_03.BIN") == 3);
+    CHECK(assets::fighter_of("SAINT/COMBO/DUMMY.CMB") == -1 && assets::fighter_of("LANDS/05.BIN") == -1 && assets::fighter_of("SAINT/MODEL/123.GMI") == -1);
+    CHECK(assets::fighter_of("SCENE/11/ATTACK.BIN") == 11 && assets::fighter_of("SCENE/60X/ATTACK.BIN") == -1);
     fs::remove(home / "DATA/ALL/UNO/A.BIN");
     CHECK_THROWS("falta", assets::AssetDisc{home});
     CHECK_THROWS("no hay una instalación", assets::AssetDisc{work / "nada"});

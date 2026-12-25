@@ -1,0 +1,183 @@
+diff --git a/runtime/src/gs/gpu/hwdraw.cpp b/runtime/src/gs/gpu/hwdraw.cpp
+--- a/runtime/src/gs/gpu/hwdraw.cpp
++++ b/runtime/src/gs/gpu/hwdraw.cpp
+@@ -268,8 +268,8 @@
+ };
+ struct Pre {
+     std::uint32_t submit, command;
+-    bool clut;
+-    std::uint64_t lo, hi;
++    bool reads;                // it only reads this memory (palette loads, the first half of a local copy); else it writes it
++    std::bitset<512> pages;    // the pages of every record of the command, not the hull from the first to the last
+ };
+ 
+ bool g_enabled = false, g_capturing = false;
+@@ -471,7 +471,10 @@
+     survey_batch(b);
+ }
+ 
+-void capture_pre(std::uint32_t submit, std::uint32_t command, bool clut, std::uint64_t lo, std::uint64_t hi) { g_pres.push_back({submit, command, clut, lo, hi}); }
++void capture_pre(std::uint32_t submit, std::uint32_t command, bool reads, std::uint64_t lo, std::uint64_t hi) {
++    if (g_pres.empty() || g_pres.back().submit != submit || g_pres.back().command != command) g_pres.push_back({submit, command, reads, {}});
++    for (std::uint64_t a = lo & ~8191ull; a < hi; a += 8192) g_pres.back().pages.set((a >> 13) & 511u);
++}
+ 
+ void survey_print() {
+     std::fprintf(stderr, "[hw-survey] %zu batches, %llu shapes, %.0f pixels covered (before the depth test)\n", g_batches.size(), static_cast<unsigned long long>(g_total_shapes), g_total_pixels);
+@@ -661,6 +664,7 @@
+     bool resident = false, is_dirty = false, depth_cleared = false, z_dirty = false;
+     Rect zdirty;
+     std::bitset<512> zpages;
++    std::bitset<512> zsaved;  // pages of the depth buffer a reader already got, not drawn on since: memory holds them as they are
+     // The model of the card's pictures: `dirty` is the DRAWN rectangle (the texture is newer than memory there;
+     // `is_dirty` = it is not empty), `valid` is the part of the texture that holds real data (the whole capture box once loaded, or once a full-target
+     // constant sprite has cleared it), `resident` = the texture is current with memory outside the drawn rectangle (a writer of memory clears it: the dirty
+@@ -1535,6 +1539,33 @@
+         t.z_dirty = false;
+         t.zdirty = Rect();
+     };
++    // A reader of some pages of the depth buffer (often one: a palette load from base 0): only the rectangle of those pages goes back, and the depth
++    // buffer stays newer than memory as a whole, so that the rest is written once, when something needs it.
++    const auto emit_store_z_part = [&](std::uint32_t ti, const std::bitset<512> &pages) {
++        Target &t = P.targets[ti];
++        const Rect d = clipped(t, t.zdirty);
++        if (d.empty()) return;
++        const int ph = t.zpsm == 0x32 || t.zpsm == 0x3A ? 64 : 32;
++        Rect part;
++        for (int y = d.y0 / ph * ph; y <= d.y1; y += ph)
++            for (int x = d.x0 / 64 * 64; x <= d.x1; x += 64) {
++                std::bitset<512> one;
++                pages_of(t.zbp, t.fbw, t.zpsm, x, y, x, y, one);
++                if ((one & pages & ~t.zsaved).any()) part.add(std::max(x, d.x0), std::max(y, d.y0), std::min(x + 63, d.x1), std::min(y + ph - 1, d.y1));
++            }
++        if (part.empty()) return;  // the pages read hold nothing newer on the card
++        pages_of(t.zbp, t.fbw, t.zpsm, part.x0, part.y0, part.x1, part.y1, t.zsaved);
++        if (part.x0 == d.x0 && part.y0 == d.y0 && part.x1 == d.x1 && part.y1 == d.y1) return emit_store_z(ti, 4);
++        ++P.stores_by[4];
++        P.store_px_by[4] += static_cast<double>(part.x1 - part.x0 + 1) * (part.y1 - part.y0 + 1);
++        if (in_frame) ++P.early_stores;
++        sync_op(kStoreZ, ti, part);
++    };
++    const auto z_drawn = [&](Target &t, const Batch &b) {
++        std::bitset<512> p;
++        pages_of(t.zbp, t.fbw, t.zpsm, b.minx, b.miny, std::min(b.maxx, t.w - 1), std::min(b.maxy, t.h - 1), p);
++        t.zsaved &= ~p;
++    };
+     const auto emit_load = [&](std::uint32_t ti) {
+         Target &t = P.targets[ti];
+         ++P.loads;
+@@ -1548,7 +1579,7 @@
+     const auto touch = [&](const std::bitset<512> &pages, bool write) {
+         for (std::uint32_t ti = 0; ti < P.targets.size(); ++ti) {
+             Target &t = P.targets[ti];
+-            if (t.z_dirty && (t.zpages & pages).any()) emit_store_z(ti, 4);  // the depth buffer is read as a picture (or overwritten): write it back
++            if (t.z_dirty && (t.zpages & pages).any()) write ? emit_store_z(ti, 4) : emit_store_z_part(ti, pages);  // the depth buffer is read as a picture (or overwritten): write it back
+             if ((t.pages & pages).none()) continue;
+             if (t.is_dirty) emit_store(ti);
+             if (write) t.resident = false;
+@@ -1638,6 +1669,7 @@
+                     if (B.writes_z) {
+                         T.z_dirty = true;
+                         T.zdirty.add(std::max(bd.minx, 0), std::max(bd.miny, 0), std::min(bd.maxx, T.w - 1), std::min(bd.maxy, T.h - 1));
++                        z_drawn(T, bd);
+                     }
+                     T.dirty.add(std::max(bd.minx, 0), std::max(bd.miny, 0), std::min(bd.maxx, T.w - 1), std::min(bd.maxy, T.h - 1));
+                     continue;
+@@ -1682,6 +1714,7 @@
+                     if (B.writes_z) {
+                         T.z_dirty = true;
+                         T.zdirty.add(std::max(bd.minx, 0), std::max(bd.miny, 0), std::min(bd.maxx, T.w - 1), std::min(bd.maxy, T.h - 1));
++                        z_drawn(T, bd);
+                     }
+                     T.dirty.add(std::max(bd.minx, 0), std::max(bd.miny, 0), std::min(bd.maxx, T.w - 1), std::min(bd.maxy, T.h - 1));
+                     cache.erase(std::remove_if(cache.begin(), cache.end(), [&](const CacheEntry &e) { return (e.pages & T.pages).any(); }), cache.end());
+@@ -1739,7 +1772,7 @@
+                     bool self = false;
+                     for (std::uint32_t uj = 0; uj < P.targets.size(); ++uj) {
+                         Target &U = P.targets[uj];
+-                        if (U.z_dirty && (U.zpages & read_pages).any()) emit_store_z(uj, 4);  // the depth buffer shares the memory the texture is read from
++                        if (U.z_dirty && (U.zpages & read_pages).any()) emit_store_z_part(uj, read_pages);  // the depth buffer shares the memory the texture is read from
+                         if (!U.is_dirty || (U.pages & read_pages).none()) continue;
+                         if (used_ok && g_self && uj == ti && U.resident && U.fbp == w[12] && U.fbw == w[13] && format_ok(U.fpsm, w[14]) && used.x0 >= U.valid.x0 && used.y0 >= U.valid.y0 && used.x1 <= U.valid.x1 && used.y1 <= U.valid.y1) {
+                             self = true;  // a draw that reads the picture it draws on: it reads a copy of the box made before the draw
+@@ -1849,6 +1882,7 @@
+                     T.z_dirty = true;
+                     T.zseq = seq;
+                     T.zdirty.add(std::max(bd.minx, 0), std::max(bd.miny, 0), std::min(bd.maxx, T.w - 1), std::min(bd.maxy, T.h - 1));
++                    z_drawn(T, bd);
+                 }
+                 T.dirty.add(std::max(bd.minx, 0), std::max(bd.miny, 0), std::min(bd.maxx, T.w - 1), std::min(bd.maxy, T.h - 1));
+                 if (g_eager) {  // write back everything this batch drew and reload it before the next draw (a 16-bit target is not reloaded: the reload would cut it to 5 bits per channel, which the texture does not do)
+@@ -1865,11 +1899,11 @@
+             Op op{kCompute};
+             op.sub = su;
+             op.cmd = ci;
+-            if (const auto pt = pre_at.find({su, ci}); pt != pre_at.end() && (c.pipeline == ctx.id_upload || c.pipeline == ctx.id_load_clut)) {
+-                const std::bitset<512> written = pages_bytes(g_pres[pt->second].lo, g_pres[pt->second].hi);
++            if (const auto pt = pre_at.find({su, ci}); pt != pre_at.end()) {
++                const std::bitset<512> written = g_pres[pt->second].pages;
+                 cause = 1;
+-                touch(written, !g_pres[pt->second].clut);
+-                if (!g_pres[pt->second].clut) cache.erase(std::remove_if(cache.begin(), cache.end(), [&](const CacheEntry &e) { return (e.pages & written).any(); }), cache.end());
++                touch(written, !g_pres[pt->second].reads);
++                if (!g_pres[pt->second].reads) cache.erase(std::remove_if(cache.begin(), cache.end(), [&](const CacheEntry &e) { return (e.pages & written).any(); }), cache.end());
+             } else {
+                 cache.clear();
+                 std::bitset<512> all;
+diff --git a/runtime/src/gs/gpu/hwdraw.hpp b/runtime/src/gs/gpu/hwdraw.hpp
+--- a/runtime/src/gs/gpu/hwdraw.hpp
++++ b/runtime/src/gs/gpu/hwdraw.hpp
+@@ -127,7 +127,7 @@
+ void capture_begin();
+ bool capturing();
+ void capture_batch(std::uint32_t submit, std::uint32_t command, const std::uint32_t *prims, std::uint32_t prim_count, const std::uint32_t *setups, std::uint32_t setup_count);
+-void capture_pre(std::uint32_t submit, std::uint32_t command, bool clut, std::uint64_t lo, std::uint64_t hi);
++void capture_pre(std::uint32_t submit, std::uint32_t command, bool reads, std::uint64_t lo, std::uint64_t hi);  // once per record of the command: its pages add up
+ 
+ // After the capture: print the survey of the frame, then replay it with hardware drawing and time it.
+ void survey_print();
+diff --git a/runtime/src/gs/gpu/gpu.cpp b/runtime/src/gs/gpu/gpu.cpp
+--- a/runtime/src/gs/gpu/gpu.cpp
++++ b/runtime/src/gs/gpu/gpu.cpp
+@@ -3523,9 +3523,7 @@
+         if (clut) g_commands.push_back({kLoadClut, (count + 15) / 16, 1, push_params({offset, count})});  // one workgroup per 16 palette loads (CLUT_CHUNK in gs.wgsl)
+         else dispatch_linear(kUpload, total, push_params({offset, count, total}));
+         if (g_bench.capturing && hw::enabled() && g_commands.size() > before) {
+-            Range both;
+-            for (std::size_t k = i; k < j; ++k) both.add(g_pre[k].range.lo, g_pre[k].range.hi);
+-            hw::capture_pre(static_cast<std::uint32_t>(g_bench.subs.size()), static_cast<std::uint32_t>(before), clut, both.lo, both.hi);
++            for (std::size_t k = i; k < j; ++k) hw::capture_pre(static_cast<std::uint32_t>(g_bench.subs.size()), static_cast<std::uint32_t>(before), clut, g_pre[k].range.lo, g_pre[k].range.hi);
+             if (hwcache::g_on) hwcache::capture_pre(static_cast<std::uint32_t>(g_bench.subs.size()), static_cast<std::uint32_t>(before), i, j);
+         }
+         i = j;
+@@ -5950,10 +5948,10 @@
+     const std::uint64_t buf = s.bitbltbuf, pos = s.trxpos, reg = s.trxreg;
+     const std::uint32_t w = static_cast<std::uint32_t>(reg) & 0xFFFu, h = static_cast<std::uint32_t>(reg >> 32) & 0xFFFu;
+     if (!w || !h) return;
++    const int sx = static_cast<int>(pos) & 0x7FF, sy = static_cast<int>(pos >> 16) & 0x7FF, dx = static_cast<int>(pos >> 32) & 0x7FF, dy = static_cast<int>(pos >> 48) & 0x7FF;
++    const Range from = pages(static_cast<std::uint32_t>(buf) & 0x3FFFu, static_cast<std::uint32_t>(buf >> 16) & 0x3Fu, static_cast<std::uint32_t>(buf >> 24) & 0x3Fu, sx, sy, sx + static_cast<int>(w) - 1, sy + static_cast<int>(h) - 1);
++    const Range to = pages(static_cast<std::uint32_t>(buf >> 32) & 0x3FFFu, static_cast<std::uint32_t>(buf >> 48) & 0x3Fu, static_cast<std::uint32_t>(buf >> 56) & 0x3Fu, dx, dy, dx + static_cast<int>(w) - 1, dy + static_cast<int>(h) - 1);
+     if (g_live) {  // the copy reads the source rectangle and overwrites the destination rectangle
+-        const int sx = static_cast<int>(pos) & 0x7FF, sy = static_cast<int>(pos >> 16) & 0x7FF, dx = static_cast<int>(pos >> 32) & 0x7FF, dy = static_cast<int>(pos >> 48) & 0x7FF;
+-        const Range from = pages(static_cast<std::uint32_t>(buf) & 0x3FFFu, static_cast<std::uint32_t>(buf >> 16) & 0x3Fu, static_cast<std::uint32_t>(buf >> 24) & 0x3Fu, sx, sy, sx + static_cast<int>(w) - 1, sy + static_cast<int>(h) - 1);
+-        const Range to = pages(static_cast<std::uint32_t>(buf >> 32) & 0x3FFFu, static_cast<std::uint32_t>(buf >> 48) & 0x3Fu, static_cast<std::uint32_t>(buf >> 56) & 0x3Fu, dx, dy, dx + static_cast<int>(w) - 1, dy + static_cast<int>(h) - 1);
+         hw::live_position(static_cast<std::uint32_t>(g_commands.size()));
+         hw::live_reader(from.lo, from.hi);
+         hw::live_writer(to.lo, to.hi);
+@@ -5978,8 +5976,14 @@
+     const std::uint32_t write = push_params({static_cast<std::uint32_t>(buf >> 32) & 0x3FFFu, static_cast<std::uint32_t>(buf >> 48) & 0x3Fu, static_cast<std::uint32_t>(buf >> 56) & 0x3Fu,
+                                              static_cast<std::uint32_t>(pos >> 32) & 0x7FFu, static_cast<std::uint32_t>(pos >> 48) & 0x7FFu, w, h,
+                                              static_cast<std::uint32_t>(pos >> 59) & 3u});
+-    dispatch_linear(kCopyRead, w * h * g_samples, read);
+-    dispatch_linear(kCopyWrite, w * h * g_samples, write);
++    const bool note = g_bench.capturing && hw::enabled();
++    const auto half = [&](Pipeline pipeline, std::uint32_t params, bool reads, const Range &r) {
++        const std::size_t before = g_commands.size();
++        dispatch_linear(pipeline, w * h * g_samples, params);
++        for (std::size_t k = before; note && k < g_commands.size(); ++k) hw::capture_pre(static_cast<std::uint32_t>(g_bench.subs.size()), static_cast<std::uint32_t>(k), reads, r.lo, r.hi);
++    };
++    half(kCopyRead, read, true, from);
++    half(kCopyWrite, write, false, to);
+ }
+ 
+ void load_clut(std::uint64_t tex0, std::uint64_t texclut) {

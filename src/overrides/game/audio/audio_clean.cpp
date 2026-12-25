@@ -38,7 +38,7 @@ bool count_global_3e0d5c(Cpu &c) {
 }
 
 // FUN_002BC540: suma a2 a las palabras a0+140 (queda en v0) y a0+136 (queda en v1). Confianza: alta.
-bool advance_136_and_140(Cpu &c) {
+bool advance_136_and_140_002BC540(Cpu &c) {
     const std::uint32_t object = argument(c, 0);
     const std::uint32_t step = argument(c, 2);
     set32(c.r[v0], ld32(object + 140u) + step);
@@ -73,7 +73,7 @@ bool construct_4bf958(Cpu &c) {
 
 // FUN_0021F8D0: pone -1 en las palabras +0 y +4 (v1 queda con -1), 0 en la palabra +8 y en el byte +12. Devuelve
 // a0. Confianza: alta.
-bool reset_pair_minus_one(Cpu &c) {
+bool reset_pair_minus_one_0021F8D0(Cpu &c) {
     const std::uint32_t object = argument(c, 0);
     li(c, v1, 0xFFFFFFFFu);
     st32(object, 0xFFFFFFFFu);
@@ -122,7 +122,7 @@ bool sound_bank_construct(Cpu &c) {
 
 // FUN_002BAB10: +196 = a1 y +200 = a1 / 1536 (division entera con signo; lo/hi quedan como en el original, v0 = 1536 y v1 =
 // el cociente). Confianza: alta en lo que hace; media en que 1536 sean muestras por bloque.
-bool set_value_and_blocks_1536(Cpu &c) {
+bool set_value_and_blocks_1536_002BAB10(Cpu &c) {
     const std::uint32_t object = argument(c, 0);
     const std::uint32_t value = c.r[a1].w[0];
     li(c, v0, 1536);
@@ -136,7 +136,7 @@ bool set_value_and_blocks_1536(Cpu &c) {
 
 // FUN_002B85D0: v0 = direccion del 0 final de la cadena a0 (a0 queda un byte despues). Punto de corte por byte.
 // Confianza: alta en lo que hace.
-bool find_string_end(Cpu &c) {
+bool find_string_end_002B85D0(Cpu &c) {
     for (;;) {
         c.r[v0].d[0] = ld8(c.r[a0].w[0]);
         cost(c, 7);
@@ -154,7 +154,7 @@ bool find_string_end(Cpu &c) {
 
 // FUN_001CC4C0: prepara la entrada a0 desde la fuente a1: copia las palabras +0 y +4 y el u16 +26, pone +20 en 7, +24 en 0,
 // las palabras +32 a +60 en 0, el byte +64 en 0 y el +65 en 1. v1 queda en 7. Confianza: alta en lo que hace.
-bool reset_entry_from_source(Cpu &c) {
+bool reset_entry_from_source_001CC4C0(Cpu &c) {
     const std::uint32_t entry = argument(c, 0);
     const std::uint32_t source = argument(c, 1);
     st8(entry + 65u, 1u);
@@ -428,7 +428,7 @@ static bool bytes_are_pair_11_119(Cpu &c, std::uint32_t at) {
 
 // FUN_002BAC40: devuelve 1 si los bytes +0/+1 o +16/+17 de a0 son el par {11, 119} en cualquier orden, si no 0.
 // Confianza: alta en lo que hace; que marcan esos valores no se conoce.
-bool has_pair_11_119(Cpu &c) {
+bool has_pair_11_119_002BAC40(Cpu &c) {
     const std::uint32_t self = argument(c, 0);
     cost(c, 5);
     if (bytes_are_pair_11_119(c, self)) {
@@ -447,7 +447,7 @@ bool has_pair_11_119(Cpu &c) {
 
 // FUN_002B9258: pone en cero a1 bytes desde a0: bloques de 32 bytes, luego uno de 16 si el bit 4 esta prendido y luego los
 // bytes que quedan (a1 & 15). a0 avanza y v0 termina en 0, como el original. Confianza: alta en lo que hace.
-bool clear_bytes_002b9258(Cpu &c) {
+bool clear_bytes_002B9258(Cpu &c) {
     li(c, v0, static_cast<std::uint32_t>(static_cast<std::int32_t>(c.r[a1].w[0]) >> 5));
     cost(c, 3);
     if (c.r[v0].d[0] != 0u) {

@@ -1,0 +1,120 @@
+diff --git a/runtime/src/gs/gpu/hwdraw.cpp b/runtime/src/gs/gpu/hwdraw.cpp
+--- a/runtime/src/gs/gpu/hwdraw.cpp
++++ b/runtime/src/gs/gpu/hwdraw.cpp
+@@ -3687,6 +3687,18 @@
+     LV.setups[word] = where[slot] = at;
+ }
+ 
++// The pixels a stretch of a run's vertices can touch, one more on each side, inside the run's scissor.
++Rect reach_of(const Run &r, std::uint32_t first, std::uint32_t vertices) {
++    float x0 = 1e9f, y0 = 1e9f, x1 = -1e9f, y1 = -1e9f;
++    for (std::uint32_t k = first; k < first + vertices; ++k) {
++        const Vtx &v = LV.vertices[k];
++        x0 = std::min(x0, v.x), y0 = std::min(y0, v.y), x1 = std::max(x1, v.x), y1 = std::max(y1, v.y);
++    }
++    const auto px = [](float v) { return static_cast<int>(std::clamp(v, -16.0f, 8192.0f)); };
++    const Rect cut{static_cast<int>(r.scissor[0]), static_cast<int>(r.scissor[1]), static_cast<int>(r.scissor[0] + r.scissor[2]) - 1, static_cast<int>(r.scissor[1] + r.scissor[3]) - 1};
++    return x1 < x0 ? Rect() : meet(Rect{px(std::floor(x0)) - 1, px(std::floor(y0)) - 1, px(std::ceil(x1)) + 1, px(std::ceil(y1)) + 1}, cut);
++}
++
+ bool batch(const LiveBatch &b) {
+     const std::uint32_t nset = b.setup_count;
+     static std::vector<Look> looks, alts;
+@@ -3699,7 +3711,10 @@
+         if (e.has_alt) alts[i] = e.alt, rngs[i] = e.rng;
+     }
+     const auto look_for = [&](const std::uint32_t *r) -> const Look & {  // the look of this shape: its setup's, or the setup's without the alpha test when the test is proved to pass
+-        if (has_alt[r[0]]) {
++        if (has_alt[r[0]] == 2) {  // the shapes of the setup whose alpha stays at 0x80 or below are the card's own blend
++            const std::uint32_t va = (r[1] & 3u) == 0 ? std::max({r[12] >> 24, r[13] >> 24, r[14] >> 24}) : std::max(r[12] >> 24, r[13] >> 24);
++            if (va <= 128u) return alts[r[0]];
++        } else if (has_alt[r[0]]) {
+             ++pal::n_shapes_tried;
+             if (shape_passes(b.setups + static_cast<std::size_t>(r[0]) * kSetupWords, r, rngs[r[0]])) {
+                 ++pal::n_shapes_pass;
+@@ -3730,12 +3745,13 @@
+             if (r[0] >= nset || !may[r[0]]) continue;
+             const std::uint32_t va = (r[1] & 3u) == 0 ? std::max({r[12] >> 24, r[13] >> 24, r[14] >> 24}) : std::max(r[12] >> 24, r[13] >> 24);
+             if (va <= 128u) continue;
++            alts[r[0]] = looks[r[0]];
+             looks[r[0]].over = over = true;
+             may[r[0]] = 0;
+         }
+         for (std::uint32_t i = 0; i < nset && over; ++i) {
+             if (!looks[i].over) continue;
+-            has_alt[i] = 0;
++            has_alt[i] = pipelines_ok(alts[i]) ? 2 : 0;
+             const bool can = over_on() && b.fpsm <= 1, ready = can && pipelines_ok(looks[i]);
+             if (ready) continue;
+             ++(can ? g_over_wait : g_over_alpha);
+@@ -3954,7 +3970,7 @@
+         const std::uint32_t kind = r[1] & 3u;
+         const Box &bx = boxes[r[0]];
+         if (!bx.ok) continue;
+-        if (!open || r[0] != last_set) {
++        if (!open || r[0] != last_set || has_alt[r[0]] == 2) {
+           last_set = r[0];
+           const std::uint32_t *rs = b.setups + static_cast<std::size_t>(r[0]) * kSetupWords + 10;
+           if (!open || !(cur.look == l) || cur.raw_scissor[0] != rs[0] || cur.raw_scissor[1] != rs[1]) {
+@@ -4051,8 +4067,14 @@
+             const bool da = reads_copy(LV.runs[at].look);
+             std::uint32_t to = at + 1;
+             while (to < end && reads_copy(LV.runs[to].look) == da) ++to;
++            Rect reach = B;  // what the stretch's shapes can touch
++            if (da && g_dsta_write) {
++                reach = Rect();
++                for (std::uint32_t k = at; k < to; ++k) reach = unite(reach, reach_of(LV.runs[k], LV.runs[k].first_vertex, LV.runs[k].vertices));
++                reach = meet(reach, B);
++            }
+             if (da) {  // the shapes before may have written the alpha: the copy is made now, and the stretch itself leaves the alpha alone
+-                const Rect c = clipped(G, B);
++                const Rect c = clipped(G, reach);
+                 if (!c.empty()) {
+                     LOp &cp = push_op(LOp::Copy, &G);
+                     cp.rect[0] = static_cast<std::uint32_t>(c.x0), cp.rect[1] = static_cast<std::uint32_t>(c.y0), cp.rect[2] = static_cast<std::uint32_t>(c.x1 - c.x0 + 1), cp.rect[3] = static_cast<std::uint32_t>(c.y1 - c.y0 + 1);
+@@ -4900,7 +4922,7 @@
+             WGPURenderPipeline cur_pipe = nullptr;
+             std::uint32_t cur_sc[4] = {~0u, ~0u, ~0u, ~0u};
+             double cur_bc = -1.0;
+-            bool shadow_old = false, shadow_rgb = false;  // the picture's alpha changed after its shadow copy was made; its colour did
++            Rect old_a, old_rgb;  // where the picture's alpha, and its colour, changed after its shadow copy was made
+             for (;;) {
+             for (std::uint32_t ri = cur_op->run_first; ri < cur_op->run_first + cur_op->run_count; ++ri) {
+                 Run &r = LV.runs[ri];
+@@ -4926,15 +4948,18 @@
+                     }
+                 };
+                 const auto piece = [&](std::uint32_t first, std::uint32_t vertices) {
+-                    if ((r.look.over ? shadow_old || shadow_rgb : shadow_old && r.look.dst_a) && cur_op->rect[2]) {  // the last segment wrote the alpha this one reads: its copy is made again, between two passes
++                    Rect own;  // the pixels this segment can touch
++                    if (cur_op->rect[2] && (r.look.over || r.look.dst_a || own_alpha(r.look))) own = meet(reach_of(r, first, vertices), Rect{static_cast<int>(cur_op->rect[0]), static_cast<int>(cur_op->rect[1]), static_cast<int>(cur_op->rect[0] + cur_op->rect[2]) - 1, static_cast<int>(cur_op->rect[1] + cur_op->rect[3]) - 1});
++                    const Rect again = r.look.over ? unite(meet(own, old_a), meet(own, old_rgb)) : r.look.dst_a ? meet(own, old_a) : Rect();
++                    if (!again.empty()) {  // an earlier segment wrote what this one reads: the part both touch is copied again, between two passes
+                         wgpuRenderPassEncoderEnd(rp);
+                         wgpuRenderPassEncoderRelease(rp);
+                         WGPUTexelCopyTextureInfo from = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT, to = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
+                         from.texture = g.color;
+-                        from.origin = {cur_op->rect[0], cur_op->rect[1], 0};
++                        from.origin = {static_cast<std::uint32_t>(again.x0), static_cast<std::uint32_t>(again.y0), 0};
+                         to.texture = g.shadow;
+                         to.origin = from.origin;
+-                        const WGPUExtent3D size = {cur_op->rect[2], cur_op->rect[3], 1};
++                        const WGPUExtent3D size = {static_cast<std::uint32_t>(again.x1 - again.x0 + 1), static_cast<std::uint32_t>(again.y1 - again.y0 + 1), 1};
+                         wgpuCommandEncoderCopyTextureToTexture(enc, &from, &to, &size);
+                         rp = memlog::begin_render(enc, &rd);
+                         wgpuRenderPassEncoderSetVertexBuffer(rp, 0, LV.vbuf, 0, WGPU_WHOLE_SIZE);
+@@ -4946,9 +4971,12 @@
+                         }
+                         cur_pipe = nullptr;
+                         ++LV.st.dsta_copies;
+-                        LV.st.copy_px += static_cast<std::uint64_t>(cur_op->rect[2]) * cur_op->rect[3];
++                        LV.st.copy_px += area(again);
++                        if (covers(again, old_a)) old_a = Rect();
++                        if (covers(again, old_rgb)) old_rgb = Rect();
+                     }
+-                    shadow_old = own_alpha(r.look), shadow_rgb = true;
++                    if (own_alpha(r.look)) old_a = unite(old_a, own);
++                    old_rgb = unite(old_rgb, own);
+                     if (r.look.alpha_two && !g_dual && !r.look.over) draw(false, true, first, vertices);  // the alpha channel first (it only tests depth), then colour (which writes it)
+                     draw(false, false, first, vertices);
+                     if (r.look.two_pass) draw(true, false, first, vertices);

@@ -28,7 +28,7 @@ bool set_u16_constant(Cpu &c, std::uint32_t offset, std::uint32_t value) {
 }
 
 // FUN_00142A40: copia el s16 apuntado por a1 al u16 a0+810 (v1 queda con el valor con signo). Confianza: alta.
-bool copy_s16_to_810(Cpu &c) {
+bool copy_s16_to_810_00142A40(Cpu &c) {
     c.r[v1].sd[0] = static_cast<std::int16_t>(ld16(argument(c, 1)));
     cost(c, 3);
     st16(argument(c, 0) + 810u, static_cast<std::uint16_t>(c.r[v1].w[0]));
@@ -36,7 +36,7 @@ bool copy_s16_to_810(Cpu &c) {
 }
 
 // FUN_00140920: guarda a1 en a0+512 (00140910 lo lee) y en la palabra apuntada por a0+508 (queda en v1). Confianza: alta.
-bool set_512_and_target_508(Cpu &c) {
+bool set_512_and_target_508_00140920(Cpu &c) {
     const std::uint32_t object = argument(c, 0);
     const std::uint32_t value = argument(c, 1);
     st32(object + 512u, value);
@@ -47,7 +47,7 @@ bool set_512_and_target_508(Cpu &c) {
 }
 
 // FUN_00142620: copia el byte apuntado por a1 al apuntado por a0 (queda en v1) y devuelve a0. Confianza: alta.
-bool copy_byte_return_self(Cpu &c) {
+bool copy_byte_return_self_00142620(Cpu &c) {
     c.r[v1].d[0] = ld8(argument(c, 1));
     cost(c, 4);
     st8(argument(c, 0), static_cast<std::uint8_t>(c.r[v1].w[0]));
@@ -78,7 +78,7 @@ bool set_word_constant(Cpu &c, std::uint32_t offset, std::uint32_t value) {
 }
 
 // FUN_001BED30 (u16 +12 y palabra +16) y FUN_001C1390 (palabras +0 y +12): dos campos en 0 y devuelve a0. Confianza: alta.
-bool clear_u16_12_word_16_return_self(Cpu &c) {
+bool clear_u16_12_word_16_return_self_001BED30(Cpu &c) {
     const std::uint32_t object = argument(c, 0);
     st16(object + 12u, 0u);
     cost(c, 4);
@@ -94,7 +94,7 @@ bool clear_words_0_12_return_self(Cpu &c) {
 }
 
 // FUN_001C01B0: u16 a0+382 = a1 y byte +380 = 1 (001C01A0 lo pone en 0; v1 queda en 1). Confianza: alta.
-bool set_382_and_flag_380(Cpu &c) {
+bool set_382_and_flag_380_001C01B0(Cpu &c) {
     const std::uint32_t object = argument(c, 0);
     st16(object + 382u, static_cast<std::uint16_t>(argument(c, 1)));
     li(c, v1, 1u);
@@ -104,7 +104,7 @@ bool set_382_and_flag_380(Cpu &c) {
 }
 
 // FUN_001897C0: u16 +808 = a1 en los dos objetos apuntados por a0+184 y a0+188 (v1 queda en el segundo). Confianza: alta.
-bool set_808_of_pair_184(Cpu &c) {
+bool set_808_of_pair_184_001897C0(Cpu &c) {
     const std::uint32_t object = argument(c, 0);
     const auto value = static_cast<std::uint16_t>(argument(c, 1));
     set32(c.r[v1], ld32(object + 184u));
@@ -116,7 +116,7 @@ bool set_808_of_pair_184(Cpu &c) {
 }
 
 // FUN_001C01C0: byte +384 = 1 y palabra +388 = 2 (v1 queda en 2). Confianza: alta.
-bool set_384_one_388_two(Cpu &c) {
+bool set_384_one_388_two_001C01C0(Cpu &c) {
     const std::uint32_t object = argument(c, 0);
     li(c, v1, 1u);
     st8(object + 384u, 1u);
@@ -127,7 +127,7 @@ bool set_384_one_388_two(Cpu &c) {
 }
 
 // FUN_001442C0: pone en 0 la palabra +416 y suma el decimal +436 al +420 (queda en f0). Confianza: alta.
-bool clear_416_add_436_to_420(Cpu &c) {
+bool clear_416_add_436_to_420_001442C0(Cpu &c) {
     const std::uint32_t object = argument(c, 0);
     st32(object + 416u, 0u);
     c.f[0] = fp::ee::add(c.fcr31, ld32(object + 420u), ld32(object + 436u));
@@ -138,7 +138,7 @@ bool clear_416_add_436_to_420(Cpu &c) {
 
 // FUN_0018A7A0: u16 +940 = 10 (ver set_u16_constant) y prende el bit 0 del byte +968 (v1 queda con el byte). Confianza:
 // alta.
-bool set_940_ten_and_flag_968(Cpu &c) {
+bool set_940_ten_and_flag_968_0018A7A0(Cpu &c) {
     const std::uint32_t object = argument(c, 0);
     li(c, v1, 10u);
     st16(object + 940u, 10u);
@@ -164,7 +164,7 @@ bool init_from_globals_32228(Cpu &c) {
 
 // FUN_001BFD90: arranca un tramo: +352 = el decimal +348 actual, +356 = f12, +360 = f13, +364 = f14 - f13 (queda en f0) y
 // byte +368 = 1 (v1 en 1). Confianza: alta en lo que hace.
-bool start_span_348(Cpu &c) {
+bool start_span_348_001BFD90(Cpu &c) {
     const std::uint32_t object = argument(c, 0);
     li(c, v1, 1u);
     c.f[0] = fp::ee::sub(c.fcr31, c.f[14], c.f[13]);
@@ -178,7 +178,7 @@ bool start_span_348(Cpu &c) {
 }
 
 // FUN_00142630: copia los 4 decimales apuntados por a1 a a0 (el primero queda en f0) y devuelve a0. Confianza: alta.
-bool copy_vec4_return_self(Cpu &c) {
+bool copy_vec4_return_self_00142630(Cpu &c) {
     const std::uint32_t out = argument(c, 0);
     const std::uint32_t in = argument(c, 1);
     std::uint32_t value[4];
@@ -191,7 +191,7 @@ bool copy_vec4_return_self(Cpu &c) {
 
 // FUN_00144420: f12 mas el decimal +432, o mas 0 si el bit 0 del byte +408 esta prendido (v0 queda con ese bit; la suma
 // es la del EE). Confianza: alta.
-bool add_432_unless_flag_408(Cpu &c) {
+bool add_432_unless_flag_408_00144420(Cpu &c) {
     const std::uint32_t object = argument(c, 0);
     const std::uint32_t flag = ld8(object + 408u) & 1u;
     c.r[v0].d[0] = flag;
@@ -213,7 +213,7 @@ bool set_34_if_within_36(Cpu &c) {
 }
 
 // FUN_001C5E10: bytes +4..+11 en 128 (v1 queda en 128) y devuelve a0. Confianza: alta.
-bool fill_bytes_4_to_11_128(Cpu &c) {
+bool fill_bytes_4_to_11_128_001C5E10(Cpu &c) {
     const std::uint32_t object = argument(c, 0);
     li(c, v1, 128u);
     for (std::uint32_t offset = 4u; offset <= 11u; ++offset) st8(object + offset, 128u);
@@ -224,7 +224,7 @@ bool fill_bytes_4_to_11_128(Cpu &c) {
 // FUN_00142400: pone el cursor de texto de ventana_texto en la linea a1: la tabla de lineas tiene en la entrada a1 (u16
 // +2 de cada par) el desplazamiento en u16 desde la tabla; el cursor guarda esa direccion en +0 y 0 en el u16 +4 (v1
 // queda en el cursor). Confianza: alta en lo que hace.
-bool text_window_set_line(Cpu &c) {
+bool text_window_set_line_00142400(Cpu &c) {
     const std::uint32_t window = argument(c, 0);
     const std::uint32_t lines = ld32(window + ventana_texto::tabla_lineas);
     const std::uint32_t line = argument(c, 1) & 0xFFFFu;
@@ -239,7 +239,7 @@ bool text_window_set_line(Cpu &c) {
 
 // FUN_00144220: 1 si +436 + (+420 + +440) pasa del decimal +168 (que queda en f0; la condicion queda en fcr31).
 // Confianza: alta en lo que hace.
-bool sum_420_440_436_exceeds_168(Cpu &c) {
+bool sum_420_440_436_exceeds_168_00144220(Cpu &c) {
     const std::uint32_t object = argument(c, 0);
     const std::uint32_t sum = fp::ee::add(c.fcr31, ld32(object + 436u),
                                           fp::ee::add(c.fcr31, ld32(object + 420u), ld32(object + 440u)));
@@ -293,7 +293,7 @@ bool construct_4baa38(Cpu &c) {
 
 // FUN_001D9040: lee el valor de un parámetro según su tipo (+0): 196 es entero en +12, 194 es
 // float en +12 que se trunca a entero; cualquier otro tipo devuelve 0. Confianza: alta.
-bool parameter_as_int(Cpu &c) {
+bool parameter_as_int_001D9040(Cpu &c) {
     const std::uint32_t self = argument(c, 0);
     const std::uint32_t kind = ld32(self);
     li(c, v1, 196);
@@ -408,7 +408,7 @@ bool construct_4bb040(Cpu &c) {
 
 // FUN_0016A130: con t = p+44 / p+40 (p = a2) guarda en a0 t^3 * p+64 - (p+0 - (p+20 - p+64)) y en a1 lo mismo con p+68,
 // p+24 y p+4 (f0 queda con lo de a1). Las cuentas van en el orden del original. Confianza: alta en lo que hace.
-bool cubic_pair(Cpu &c) {
+bool cubic_pair_0016A130(Cpu &c) {
     const std::uint32_t params = argument(c, 2);
     const std::uint32_t den = ld32(params + 40u);
     const std::uint32_t k0 = ld32(params + 64u);
@@ -436,7 +436,7 @@ bool cubic_pair(Cpu &c) {
 // FUN_001D9470: si el byte +116 no es 0 guarda 300.0 en el global 0x5116BC (con un punto de corte; a0 queda en 300.0); si no,
 // pone el global en 0 y suma a +112 el producto (1000/60) * +84. v1 queda en 0x510000 o 0x41855555. Confianza: alta en lo
 // que hace.
-bool advance_timer_112(Cpu &c) {
+bool advance_timer_112_001D9470(Cpu &c) {
     constexpr std::uint32_t kGlobal = 0x00510000u + 5820u;
     const std::uint32_t object = argument(c, 0);
     c.r[v1].d[0] = ld8(object + 116u);
@@ -466,10 +466,10 @@ bool advance_timer_112(Cpu &c) {
 
 // ---- lote 13 (2026-12-14) ----
 
-// FUN_0016A0C0: como cubic_pair pero con s = 1 - p+44 / p+40 (p = a2): guarda en a0 (p+20 - p+0) - s^3 * p+64 y en a1 lo
+// FUN_0016A0C0: como cubic_pair_0016A130 pero con s = 1 - p+44 / p+40 (p = a2): guarda en a0 (p+20 - p+0) - s^3 * p+64 y en a1 lo
 // mismo con p+24, p+4 y p+68 (f0 queda con lo de a1, v1 con 1.0). Las cuentas van en el orden del original. Confianza: alta
 // en lo que hace.
-bool inverse_cubic_pair(Cpu &c) {
+bool inverse_cubic_pair_0016A0C0(Cpu &c) {
     constexpr std::uint32_t kOne = 0x3F800000u;
     const std::uint32_t params = argument(c, 2);
     const std::uint32_t t = fp::ee::div(c.fcr31, ld32(params + 44u), ld32(params + 40u));
@@ -493,7 +493,7 @@ bool inverse_cubic_pair(Cpu &c) {
 // FUN_0016A1E0: mueve dos pares de puntos (x = f12, y = f13): en cada par, +12/+16 (y +32/+36) suman la diferencia entre
 // la posicion nueva y la anterior (+4/+8 y +24/+28), y la anterior pasa a ser la nueva. f0 queda con la ultima suma.
 // Confianza: alta en lo que hace.
-bool move_two_point_pairs(Cpu &c) {
+bool move_two_point_pairs_0016A1E0(Cpu &c) {
     const std::uint32_t object = argument(c, 0);
     const std::uint32_t x = c.f[12];
     const std::uint32_t y = c.f[13];
@@ -514,7 +514,7 @@ bool move_two_point_pairs(Cpu &c) {
 // FUN_001D8FD0: valor con tipo: si la palabra +0 es 196 devuelve en f0 la palabra +12 como entero sin signo pasado a
 // decimal; si es 193, como entero con signo; si no, 0. v1 queda con el tipo (o con la mitad del valor si es negativo) y v0
 // con 193, con el valor o con su bit 0, como el original. Confianza: alta en lo que hace.
-bool typed_value_as_float(Cpu &c) {
+bool typed_value_as_float_001D8FD0(Cpu &c) {
     const std::uint32_t record = argument(c, 0);
     const std::uint32_t type = ld32(record);
     li(c, v1, type);
@@ -595,7 +595,7 @@ static void store_typed_value(Cpu &c, std::uint32_t node, std::uint32_t to) {
     st32(to, c.f[0]);
     cost(c, 1);
 }
-bool copy_two_typed_values(Cpu &c) {
+bool copy_two_typed_values_001BEE90(Cpu &c) {
     const std::uint32_t self = argument(c, 0);
     li(c, v1, ld32(self + 16u));
     c.f[0] = 0u;
@@ -620,7 +620,7 @@ bool copy_two_typed_values(Cpu &c) {
 // FUN_001C0A40: inicializa el registro a0: dueno a1 en +0, en +4 [a1 + 140] si a2 no es cero (si no 0), a2 en el byte +378,
 // dos bloques de 8 floats {0, 0, 0, 1} x 2 en +224 y +288, -200.0 en +204 y +208, 1.0 en +276, +280 y +348, -1 en +12 y +396 y
 // el resto de los campos en cero. Devuelve a0. Confianza: alta en lo que hace; para que sirve el registro no se conoce.
-bool init_record_1c0a40(Cpu &c) {
+bool init_record_001C0A40(Cpu &c) {
     constexpr std::uint32_t kOne = 0x3F800000u;
     constexpr std::uint32_t kMinus200 = 0xC3480000u;
     constexpr std::uint32_t kNone = 0xFFFFFFFFu;
@@ -681,7 +681,7 @@ static void scale_by_1000_1c03c0(Cpu &c, std::uint32_t index) {
 // FUN_001C03C0: con n = a2 (u16) hasta 32, copia n floats de a1 a a0 + 40 multiplicados por 1000 (de a 8 mientras
 // queden mas de 8, despues de a uno), guarda n en +36 y pone en 1 el byte +379; devuelve 1. Con n mayor que 32 no
 // hace nada y devuelve 0. Registros de trabajo como el original. Confianza: alta en lo que hace.
-bool load_scaled_values_1c03c0(Cpu &c) {
+bool load_scaled_values_001C03C0(Cpu &c) {
     constexpr std::uint32_t kThousand = 0x447A0000u;
     c.r[t1].d[0] = c.r[a2].d[0] & 0xFFFFu;
     c.r[at].d[0] = c.r[t1].sd[0] < 33 ? 1u : 0u;

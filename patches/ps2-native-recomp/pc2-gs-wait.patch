@@ -1,0 +1,57 @@
+diff --git a/runtime/src/memory.cpp b/runtime/src/memory.cpp
+--- a/runtime/src/memory.cpp
++++ b/runtime/src/memory.cpp
+@@ -1,9 +1,11 @@
++#include "gs/gif.hpp"
+ #include "hw.hpp"
+ #include "ipu/ipu.hpp"
+ #include "vu_micro.hpp"
+ #include "ps2/memory.hpp"
+ #include "ps2/system.hpp"
+ 
++#include <algorithm>
+ #include <atomic>
+ #include <cstdio>
+ #include <cstdlib>
+@@ -351,14 +353,40 @@
+ 
+ std::uint8_t slow_ld8(std::uint32_t a) { return load_fast<std::uint8_t>(a); }
+ std::uint16_t slow_ld16(std::uint32_t a) { return load_fast<std::uint16_t>(a); }
++// Las dos esperas de la biblioteca grafica que siguen a la llamada que vuelve a 0x001055B4: 0x00105648 (mientras el canal 1 de
++// DMA tenga STR, bit 8 de 0x10009000) y 0x00105690 (mientras CSR, 0x12001000, no tenga FINISH, bit 1). Cada vuelta cuesta 7
++// ciclos, lee el registro y suma uno a s0, que corta la espera al pasar de 0x01000000; el valor solo lo puede cambiar un evento,
++// y los eventos corren cuando el presupuesto queda negativo. Se descuentan de una vez las vueltas que no lo dejan negativo, con
++// la misma cuenta en s0, y la ultima corre en el codigo traducido: mismos ciclos y mismos registros. Con PATH1 entregando
++// FINISH en vivo, cada lectura de CSR tiene efecto y no se saltea nada. PS2_NO_SPIN_SKIP=1 lo apaga.
++void skip_gs_wait(std::uint32_t a, bool waiting) {
++    Cpu &c = g_cpu;
++    static const bool off = std::getenv("PS2_NO_SPIN_SKIP") != nullptr;
++    if (!waiting || off || c.r[31].w[0] != 0x001055B4u || c.r[3].w[0] != a || c.r[4].d[0] != 0x01000000ull) return;
++    const std::uint32_t turn = c.r[16].w[0];  // s0, ya sumado en esta vuelta
++    if (c.budget < 4 || turn == 0 || turn > 0x01000000u) return;
++    const std::uint32_t turns = std::min((static_cast<std::uint32_t>(c.budget) - 4u) / 7u + 1u, 0x01000001u - turn);
++    c.budget -= static_cast<std::int32_t>(turns * 7u);
++    c.r[16].sd[0] = static_cast<std::int32_t>(turn + turns);
++}
++
++constexpr std::uint32_t kD1Chcr = 0x10009000u, kGsCsr = 0x12001000u;
++
+ std::uint32_t slow_ld32(std::uint32_t a) {
+     if (a - kIpuBase < 0x40u) return ipu_load32(a);
+     // INTC_STAT is read in a tight loop by every game that waits for the next picture (sceGsSyncV): a short way for it, same value
+     if (a == 0x1000F000u || a == 0xB000F000u) return hw::read_intc_stat();
+-    return load_fast<std::uint32_t>(a);
++    const std::uint32_t value = load_fast<std::uint32_t>(a);
++    if (a == kD1Chcr) skip_gs_wait(a, value & 0x100u);
++    return value;
+ }
+ std::uint64_t slow_ld64(std::uint32_t a) {
+     if (a - kIpuBase < 0x38u) return ipu_load64(a);
++    if (a == kGsCsr) {
++        const std::uint64_t value = load_fast<std::uint64_t>(a);
++        skip_gs_wait(a, !(value & 2u) && !gif::g_path1_live);
++        return value;
++    }
+     return load_fast<std::uint64_t>(a);
+ }
+ 

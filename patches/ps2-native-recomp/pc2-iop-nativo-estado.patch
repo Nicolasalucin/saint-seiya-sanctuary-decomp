@@ -1,0 +1,151 @@
+--- a/runtime/src/iop/kernel.cpp
++++ b/runtime/src/iop/kernel.cpp
+@@ -1004,6 +1004,7 @@
+     sio2::state(s);
+     spu2::state(s);
+     io::state(s);
++    native::state(s);
+ }
+ 
+ }
+--- a/runtime/src/iop/native.cpp
++++ b/runtime/src/iop/native.cpp
+@@ -1,9 +1,12 @@
+ #include "native.hpp"
++#include "ps2/state.hpp"
+ 
+ #include <cstdio>
+ #include <cstdlib>
+ #include <cstring>
++#include <stdexcept>
+ #include <string_view>
++#include <vector>
+ 
+ namespace ps2::iop::native {
+ 
+@@ -57,6 +60,33 @@
+     return nullptr;
+ }
+ 
++// El modulo m queda en `base`: `words` son sus palabras ya reubicadas y enlazadas, contra las que se compara cada bloque
++void place(const Module &m, std::uint32_t base, const void *words) {
++    Loaded *l = nullptr;
++    for (std::uint32_t j = 0; j < g_loaded_count; ++j)
++        if (g_loaded[j].module == &m) l = &g_loaded[j];
++    if (l) {
++        // cargado otra vez (el juego reinicia el IOP): la copia anterior deja de usarse
++        for (std::uint32_t b = 0; b < m.blocks; ++b) {
++            std::uint16_t &at = g_at[(*m.base + m.block[b].at) >> 2];
++            if (at == l->first + b) at = 0;
++        }
++    } else {
++        if (g_loaded_count == std::size(g_loaded) || g_target_count + m.blocks > std::size(g_targets)) return;
++        l = &g_loaded[g_loaded_count++];
++        *l = {&m, g_target_count};
++        g_target_count += m.blocks;
++    }
++    *m.base = base;
++    std::memcpy(m.words, words, m.size & ~3u);
++    std::memset(m.epoch, 0, m.blocks * sizeof *m.epoch);
++    for (std::uint32_t b = 0; b < m.blocks; ++b) {
++        g_targets[l->first + b] = {m.block[b].run, m.block[b].k, m.block[b].n};
++        g_at[(base + m.block[b].at) >> 2] = static_cast<std::uint16_t>(l->first + b);
++    }
++    std::fprintf(stderr, "[iop] %s: codigo nativo (%u bloques) en 0x%X\n", m.name, m.blocks, base);
++}
++
+ }
+ 
+ bool on() {
+@@ -89,31 +119,34 @@
+     for (std::uint32_t i = 0; i < kModuleCount; ++i) {
+         const Module &m = *kModules[i];
+         if (m.hash != hash || m.size != size || !listed(list, m.group)) continue;
+-        Loaded *l = nullptr;
+-        for (std::uint32_t j = 0; j < g_loaded_count; ++j)
+-            if (g_loaded[j].module == &m) l = &g_loaded[j];
+-        if (l) {
+-            // cargado otra vez (el juego reinicia el IOP): la copia anterior deja de usarse
+-            for (std::uint32_t b = 0; b < m.blocks; ++b) {
+-                std::uint16_t &at = g_at[(*m.base + m.block[b].at) >> 2];
+-                if (at == l->first + b) at = 0;
+-            }
+-        } else {
+-            if (g_loaded_count == std::size(g_loaded) || g_target_count + m.blocks > std::size(g_targets)) return;
+-            l = &g_loaded[g_loaded_count++];
+-            *l = {&m, g_target_count};
+-            g_target_count += m.blocks;
+-        }
+-        *m.base = base;
+-        std::memcpy(m.words, ram_cptr(base), size & ~3u);
+-        std::memset(m.epoch, 0, m.blocks * sizeof *m.epoch);
+-        for (std::uint32_t b = 0; b < m.blocks; ++b) {
+-            g_targets[l->first + b] = {m.block[b].run, m.block[b].k, m.block[b].n};
+-            g_at[(base + m.block[b].at) >> 2] = static_cast<std::uint16_t>(l->first + b);
+-        }
+-        std::fprintf(stderr, "[iop] %s: codigo nativo (%u bloques) en 0x%X\n", m.name, m.blocks, base);
++        place(m, base, ram_cptr(base));
+         return;
+     }
+ }
+ 
++void state(ps2::state::Stream &s) {
++    if (s.version() < 11 || s.partial()) return;
++    s.tag("iopnat");
++    const std::uint32_t count = s.count(g_loaded_count);
++    const char *list = wanted();
++    for (std::uint32_t i = 0; i < count; ++i) {
++        const Module *m = s.saving() ? g_loaded[i].module : nullptr;
++        std::uint64_t hash = m ? m->hash : 0;
++        std::uint32_t size = m ? m->size : 0, base = m ? *m->base : 0;
++        s.pod(hash);
++        s.pod(size);
++        s.pod(base);
++        if (size > kRamSize || base > kRamSize - size) throw std::runtime_error("a native IOP module of the state lies outside the IOP's memory");
++        std::vector<std::uint32_t> words(size / 4);
++        if (m) std::memcpy(words.data(), m->words, size & ~3u);
++        s.bytes(words.data(), size & ~3u);
++        if (s.saving() || !list) continue;
++        for (std::uint32_t j = 0; j < kModuleCount; ++j)
++            if (kModules[j]->hash == hash && kModules[j]->size == size && listed(list, kModules[j]->group)) {
++                place(*kModules[j], base, words.data());
++                break;
++            }
++    }
++}
++
+ }
+--- a/runtime/src/iop/native.hpp
++++ b/runtime/src/iop/native.hpp
+@@ -59,4 +59,8 @@
+ // un modulo recien enlazado en `base`; `data` es lo que el archivo carga, `size` sus bytes
+ void attach(const std::uint8_t *data, std::uint32_t size, std::uint32_t base);
+ 
++// Donde esta cada modulo nativo y sus palabras: al cargar un estado el juego no vuelve a enlazar sus modulos, y sin esto un proceso que
++// empieza por un estado los interpretaba todos. Va detras de la memoria del IOP; una partida en linea (partial) no lo lleva.
++void state(ps2::state::Stream &s);
++
+ }
+--- a/runtime/src/system.cpp
++++ b/runtime/src/system.cpp
+@@ -605,7 +605,7 @@
+ namespace {
+ 
+ constexpr char kStateMagic[8] = {'P', 'S', '2', 'S', 'T', 'A', 'T', 'E'};
+-constexpr std::uint32_t kStateVersion = 10;
++constexpr std::uint32_t kStateVersion = 11;
+ 
+ std::function<void()> event_action(int id, std::uint64_t at) {
+     if (id == hw::kEventVblank) return vblank;
+@@ -693,8 +693,9 @@
+     // 7 adds the SIF RPC endpoints kept per server (guest servers, their order) and the IOP-to-EE request packet ring (SIF RPC rework, PR #27);
+     // 8 adds the IOP's low-level hardware timers (AllocHardTimer, SetTimerCompare, SetTimerMode) that raise an interrupt;
+     // 9 adds the count of GS FINISH events that wait until the game has cleared CSR.FINISH;
+-    // 10 adds the picture pace's last picture and a hold that is due (kernel.cpp, ps2/pace.hpp).
+-    if (version != kStateVersion && !(s.loading() && (version >= 4 && version <= 9))) throw std::runtime_error("state file from another version");
++    // 10 adds the picture pace's last picture and a hold that is due (kernel.cpp, ps2/pace.hpp);
++    // 11 adds where the IOP's native modules lie (iop/native.hpp): a process that starts from a state interpreted all of them.
++    if (version != kStateVersion && !(s.loading() && (version >= 4 && version <= 10))) throw std::runtime_error("state file from another version");
+     s.set_version(version);
+     s.tag("ee");
+     s.pod(g_cpu);

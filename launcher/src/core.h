@@ -40,9 +40,13 @@ struct Options {
     bool sixty = true;         // 60 FPS (imágenes intermedias); si no, 50 como el original
     bool fps_counter = false;
     bool audio_hd = false;
+    bool light_particles = false;  // efectos_ligeros: polvo y escombros mas livianos
     bool textures = true;  // usar mods/textures
     bool mods = true;      // usar las demás carpetas de mods/ (audio, subtítulos)
     bool keyboard_p2 = false;
+    // Mod de graficos: tres interruptores independientes (brillo_armaduras, danio_armaduras, sangre) y la intensidad del brillo
+    bool armor_sheen = false, armor_damage = false, blood = false;
+    int sheen_percent = 100;  // brillo_intensidad, de 0 a 100
     std::string renderer = "auto";  // auto, vulkan, dx12 u opengl (graficos en el ini)
     std::map<std::string, std::string> keys;  // botón -> tecla de SDL, solo las que no son las de fábrica
     bool operator==(const Options &o) const;

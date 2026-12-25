@@ -409,18 +409,40 @@ void tab_video(App &app, float right) {
     row_label("Velocidad");
     ImGui::SameLine(cx);
     if (segmented("velocidad", speed, {"50 FPS Original", "60 FPS"}, cw)) o.sixty = speed == 1;
-    static const char *const kRenderers[] = {"auto", "vulkan", "dx12", "opengl"};
+    static const char *const kRenderers[] = {"auto", "vulkan", "dx12", "opengl", "gdi", "gl1"};
     int renderer = 0;
-    for (int i = 0; i < 4; ++i)
+    for (int i = 0; i < 6; ++i)
         if (o.renderer == kRenderers[i]) renderer = i;
     row_label("Renderizador");
     ImGui::SameLine(cx);
-    if (segmented("graficos", renderer, {"Auto", "Vulkan", "Direct3D 12", "OpenGL 3.3"}, cw)) o.renderer = kRenderers[renderer];
+    if (segmented("graficos", renderer, {"Auto", "Vulkan", "DX12", "GL 3.3", "GDI", "GL 1.1"}, cw)) o.renderer = kRenderers[renderer];
     ImGui::Separator();
     toggle_row("Mostrar contador de FPS", nullptr, o.fps_counter, right);
+    toggle_row("Particulas livianas", "Menos polvo y escombros en pantalla (--light-particles): mas imagenes por segundo en placas de video viejas.", o.light_particles, right);
     ImGui::Dummy(ImVec2(0, 4));
     ImGui::TextColored(kDim, "La resolución alta pide una placa de video más potente. En el juego: F11 pantalla completa, F10 aspecto.");
-    ImGui::TextColored(kDim, "Renderizador Auto: Direct3D 12 o Vulkan y, si la placa no sirve, OpenGL 3.3 (dibujo por software, más lento).");
+    ImGui::TextColored(kDim, "Renderizador Auto: Direct3D 12 o Vulkan y, si la placa no sirve, OpenGL 3.3 (dibujo por software, más lento). GDI: dibujo por software mostrado con Windows GDI, para placas sin OpenGL 3.3. OpenGL 1.1: experimental, para placas muy viejas.");
+}
+
+void tab_mod(App &app, float right) {
+    Options &o = app.options;
+    const float cw = 380, cx = right - cw;
+    const bool by_card = o.renderer == "auto" || o.renderer == "vulkan" || o.renderer == "dx12";
+    ImGui::BeginDisabled(!by_card);
+    toggle_row("Brillo de las armaduras", by_card ? "Reflejo metálico, solo sobre las armaduras." : "Necesita Vulkan o Direct3D 12.", o.armor_sheen, right);
+    ImGui::BeginDisabled(!o.armor_sheen);
+    row_label("Intensidad del brillo");
+    ImGui::SameLine(cx);
+    ImGui::SetNextItemWidth(cw);
+    ImGui::SliderInt("##brillo", &o.sheen_percent, 0, 100, "%d %%", ImGuiSliderFlags_AlwaysClamp);
+    ImGui::EndDisabled();
+    toggle_row("Daño de las armaduras", "Grietas, marcas de los golpes y pedazos que se sueltan.", o.armor_damage, right);
+    toggle_row("Sangre", "En los ataques que hacen sangrar.", o.blood, right);
+    ImGui::EndDisabled();
+    ImGui::Dummy(ImVec2(0, 4));
+    ImGui::TextColored(kDim, "Cada opción va por separado y vale al volver a abrir el juego.");
+    // El motor dibuja las armaduras en la placa solo a 1x (F-0262).
+    ImGui::TextColored(kDim, "Con cualquiera encendida, la resolución interna queda en 1x.");
 }
 
 void tab_audio(App &app, float right) {
@@ -514,10 +536,15 @@ void draw_main(App &app) {
     const float body_h = size.y - ImGui::GetCursorPosY() - play_h - st.WindowPadding.y - st.ItemSpacing.y * 2;
     if (ImGui::BeginChild("cuerpo", ImVec2(inner, body_h), ImGuiChildFlags_None, ImGuiWindowFlags_NoBackground)) {
         if (ImGui::BeginTabBar("pestanas")) {
-            const float right = inner - 8;
+            const float right = inner - 8 - st.ScrollbarSize;  // lugar para la barra: sin esto tapa los botones
             if (ImGui::BeginTabItem("  Video  ")) {
                 ImGui::Dummy(ImVec2(0, 4));
                 tab_video(app, right);
+                ImGui::EndTabItem();
+            }
+            if (ImGui::BeginTabItem("  Mod de gráficos  ")) {
+                ImGui::Dummy(ImVec2(0, 4));
+                tab_mod(app, right);
                 ImGui::EndTabItem();
             }
             if (ImGui::BeginTabItem("  Audio y Mods  ")) {

@@ -1,0 +1,383 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -112,6 +112,7 @@
+         runtime/src/iop/cdvd.cpp
+         runtime/src/iop/sif.cpp
+         runtime/src/iop/romdir.cpp
++        runtime/src/iop/trace.cpp
+         runtime/src/iop/cdvdfsv.cpp)
+     target_compile_options(ps2runtime PRIVATE -Wall -Wextra)
+     # Profile of the runtime (runtime/pgo/runtime.proftext, llvm-profdata's text form: no paths of the PC it was taken on): the compiler
+diff --git a/runtime/src/iop/trace.hpp b/runtime/src/iop/trace.hpp
+new file mode 100644
+--- /dev/null
++++ b/runtime/src/iop/trace.hpp
+@@ -0,0 +1,54 @@
++#pragma once
++// PS2_IOP_TRACE=<carpeta>: medicion opcional del lado IOP (modulo que corre, funciones HLE de las bibliotecas, llamadas RPC del juego),
++// de las llamadas al sistema del EE y de las combinaciones de registros GS con las que se arma un dibujo. Escribe <carpeta>/iop_trace.csv
++// (acumulados cada PS2_IOP_TRACE_EVERY cuadros, 100 si falta) y <carpeta>/rpc900.csv (cada llamada al servidor 0x900, en orden).
++// Sin la variable no se cuenta ni se escribe nada: cada gancho cuesta leer una marca, y las funciones HLE se registran sin envolver.
++// Con la variable los ciclos de la consola son los mismos: la tanda del interprete se parte en trozos que suman lo mismo.
++#include "iop.hpp"
++
++#include <cstdint>
++#include <string>
++#include <utility>
++
++namespace ps2::iop {
++
++void execute(Cpu &c, std::int64_t &budget);
++
++namespace trace {
++
++bool load();
++inline bool on() {
++    static const bool value = load();
++    return value;
++}
++
++void run_chunks(Cpu &c, std::int64_t &budget);
++HleFunction wrap(const std::string &library, std::uint32_t index, HleFunction function);
++void note_rpc(std::uint32_t sid, std::uint32_t fno, std::uint32_t size, const std::uint8_t *data);
++void note_syscall(std::uint32_t n);
++void note_gs(std::uint64_t attr, std::uint64_t alpha, std::uint64_t test, std::uint64_t zbuf, std::uint64_t clamp, std::uint64_t tex0);
++void note_frame(std::uint64_t frame);
++
++// el interprete durante una tanda, partida en trozos si se mide
++inline void slice(Cpu &c, std::int64_t &budget) {
++    if (on()) [[unlikely]] run_chunks(c, budget);
++    else execute(c, budget);
++}
++inline HleFunction hle(const std::string &library, std::uint32_t index, HleFunction function) {
++    return on() ? wrap(library, index, std::move(function)) : std::move(function);
++}
++inline void rpc(std::uint32_t sid, std::uint32_t fno, std::uint32_t size, const std::uint8_t *data) {
++    if (on()) [[unlikely]] note_rpc(sid, fno, size, data);
++}
++inline void syscall(std::uint32_t n) {
++    if (on()) [[unlikely]] note_syscall(n);
++}
++inline void gs(std::uint64_t attr, std::uint64_t alpha, std::uint64_t test, std::uint64_t zbuf, std::uint64_t clamp, std::uint64_t tex0) {
++    if (on()) [[unlikely]] note_gs(attr, alpha, test, zbuf, clamp, tex0);
++}
++inline void frame(std::uint64_t n) {
++    if (on()) [[unlikely]] note_frame(n);
++}
++
++}
++}
+diff --git a/runtime/src/iop/trace.cpp b/runtime/src/iop/trace.cpp
+new file mode 100644
+--- /dev/null
++++ b/runtime/src/iop/trace.cpp
+@@ -0,0 +1,187 @@
++#include "trace.hpp"
++
++#include "kernel.hpp"
++
++#include "ps2/os.hpp"
++#include "ps2/system.hpp"
++
++#include <algorithm>
++#include <array>
++#include <cstdio>
++#include <cstdlib>
++#include <map>
++#include <mutex>
++#include <tuple>
++
++#if defined(__x86_64__) || defined(_M_X64)
++#include <x86intrin.h>
++#else
++#include <chrono>
++#endif
++
++namespace ps2::iop::trace {
++
++namespace {
++
++struct Cost {
++    std::uint64_t ticks = 0, count = 0, cycles = 0;
++};
++std::string g_dir;
++std::uint64_t g_every = 100;
++std::int64_t g_step = 64;  // ciclos del IOP por trozo
++std::map<std::pair<std::string, std::string>, Cost> g_exec;                // (modulo duenio del hilo, modulo del codigo que corre)
++std::map<std::tuple<std::string, std::string, std::uint32_t>, Cost> g_hle;  // (modulo que llama, biblioteca, indice)
++std::map<std::pair<std::uint32_t, std::uint32_t>, Cost> g_rpc;              // (servidor, metodo); cycles = bytes enviados
++std::array<std::uint64_t, 256> g_sys{};
++using GsKey = std::array<std::uint64_t, 6>;
++std::map<GsKey, std::uint64_t> g_gs;
++std::mutex g_gs_mutex;
++std::uint64_t g_child = 0;  // marcas de reloj ya cobradas por lo que corrio adentro
++std::FILE *g_seq = nullptr;
++
++std::uint64_t ticks() {
++#if defined(__x86_64__) || defined(_M_X64)
++    return __rdtsc();
++#else
++    return static_cast<std::uint64_t>(std::chrono::steady_clock::now().time_since_epoch().count());
++#endif
++}
++
++const std::string &module_at(std::uint32_t address) {
++    static const std::string none = "(ninguno)";
++    static int last = -1;
++    const auto &all = kernel::modules();
++    address &= 0x1FFFFFFFu;
++    const auto holds = [&](const kernel::Module &m) { return address >= m.base && address - m.base < m.size; };
++    if (const auto it = all.find(last); it != all.end() && holds(it->second)) return it->second.name;
++    for (const auto &[id, m] : all)
++        if (holds(m)) {
++            last = id;
++            return m.name;
++        }
++    return none;
++}
++
++// cobra a un renglon el tiempo propio: el total menos lo que cobraron los de adentro
++class Own {
++public:
++    Own() : outer_(g_child), start_(ticks()) { g_child = 0; }
++    std::uint64_t stop() {
++        const std::uint64_t all = ticks() - start_, own = all - std::min(all, g_child);
++        g_child = outer_ + all;
++        return own;
++    }
++
++private:
++    std::uint64_t outer_, start_;
++};
++
++void dump(std::uint64_t frame) {
++    static std::FILE *out = nullptr;
++    if (!out) {
++        out = os::open(g_dir + "/iop_trace.csv", "w");
++        if (!out) return;
++        std::fputs("cuadro,tipo,a,b,c,marcas,cuenta,ciclos\n", out);
++    }
++    const auto f = static_cast<unsigned long long>(frame);
++    const auto row = [&](const char *kind, const std::string &a, const std::string &b, const std::string &c, const Cost &v) {
++        std::fprintf(out, "%llu,%s,%s,%s,%s,%llu,%llu,%llu\n", f, kind, a.c_str(), b.c_str(), c.c_str(), static_cast<unsigned long long>(v.ticks),
++                     static_cast<unsigned long long>(v.count), static_cast<unsigned long long>(v.cycles));
++    };
++    const auto hex = [](std::uint64_t v) {
++        char text[20];
++        std::snprintf(text, sizeof text, "%llX", static_cast<unsigned long long>(v));
++        return std::string(text);
++    };
++    row("reloj", "", "", "", Cost{ticks(), 0, 0});
++    for (const auto &[k, v] : g_exec) row("exec", k.first, k.second, "", v);
++    for (const auto &[k, v] : g_hle) row("hle", std::get<0>(k), std::get<1>(k), std::to_string(std::get<2>(k)), v);
++    for (const auto &[k, v] : g_rpc) row("rpc", hex(k.first), std::to_string(k.second), "", v);
++    for (std::size_t n = 0; n < g_sys.size(); ++n)
++        if (g_sys[n]) row("sys", hex(n), "", "", Cost{0, g_sys[n], 0});
++    std::fflush(out);
++    if (g_seq) std::fflush(g_seq);
++    std::FILE *gs = os::open(g_dir + "/gs_estados.csv", "w");
++    if (!gs) return;
++    std::fputs("abe,alpha,test,zbuf,clamp,tex0,armados\n", gs);
++    const std::lock_guard lock(g_gs_mutex);
++    for (const auto &[k, n] : g_gs)
++        std::fprintf(gs, "%llu,%llX,%llX,%llX,%llX,%llX,%llu\n", static_cast<unsigned long long>(k[0]), static_cast<unsigned long long>(k[1]),
++                     static_cast<unsigned long long>(k[2]), static_cast<unsigned long long>(k[3]), static_cast<unsigned long long>(k[4]),
++                     static_cast<unsigned long long>(k[5]), static_cast<unsigned long long>(n));
++    std::fclose(gs);
++}
++
++}
++
++bool load() {
++    g_dir = os::env("PS2_IOP_TRACE");
++    if (g_dir.empty() || g_dir == "0") return false;
++    if (const std::string every = os::env("PS2_IOP_TRACE_EVERY"); !every.empty()) g_every = std::max(1ull, std::strtoull(every.c_str(), nullptr, 10));
++    if (const std::string step = os::env("PS2_IOP_TRACE_STEP"); !step.empty()) g_step = std::max(1ll, std::strtoll(step.c_str(), nullptr, 10));
++    g_seq = os::open(g_dir + "/rpc900.csv", "w");
++    if (!g_seq) std::fprintf(stderr, "[iop-trace] cannot write in %s\n", g_dir.c_str());
++    else std::fputs("cuadro,metodo,bytes,datos\n", g_seq);
++    return g_seq != nullptr;
++}
++
++// El interprete devuelve un resto negativo cuando corto por haber gastado la tanda, y cero o mas cuando corto antes (cambio de hilo,
++// instruccion invalida): solo en el primer caso la tanda sigue con el trozo que viene.
++void run_chunks(Cpu &c, std::int64_t &budget) {
++    const kernel::Thread *t = kernel::g_nesting ? nullptr : kernel::current();
++    const std::string owner = module_at(t ? t->entry : c.pc);
++    while (true) {
++        const std::string &code = module_at(c.pc);
++        const std::int64_t given = std::min(budget, g_step);
++        std::int64_t left = given;
++        Own own;
++        execute(c, left);
++        Cost &cost = g_exec[{owner, code}];
++        cost.ticks += own.stop();
++        ++cost.count;
++        cost.cycles += static_cast<std::uint64_t>(given - std::max<std::int64_t>(0, left));
++        const std::int64_t rest = budget - given;
++        if (left >= 0 || rest <= 0) {
++            budget = left >= 0 ? rest + left : left;
++            return;
++        }
++        budget = rest;
++    }
++}
++
++HleFunction wrap(const std::string &library, std::uint32_t index, HleFunction function) {
++    return [library, index, function = std::move(function)](Cpu &c) {
++        const std::string caller = module_at(c.r[31]);
++        Own own;
++        function(c);
++        Cost &cost = g_hle[{caller, library, index}];
++        cost.ticks += own.stop();
++        ++cost.count;
++    };
++}
++
++void note_rpc(std::uint32_t sid, std::uint32_t fno, std::uint32_t size, const std::uint8_t *data) {
++    Cost &cost = g_rpc[{sid, fno}];
++    ++cost.count;
++    cost.cycles += size;
++    if (sid != 0x900u || !g_seq) return;
++    std::fprintf(g_seq, "%llu,%u,%u,", static_cast<unsigned long long>(ps2::frames_run()), fno, size);
++    for (std::uint32_t i = 0; data && i < std::min(size, 64u); ++i) std::fprintf(g_seq, "%02X", data[i]);
++    std::fputc('\n', g_seq);
++}
++
++void note_syscall(std::uint32_t n) { ++g_sys[n & 0xFFu]; }
++
++// De TEX0 quedan el formato, el tamano, la funcion y el formato de la paleta: las direcciones harian una combinacion por textura.
++void note_gs(std::uint64_t attr, std::uint64_t alpha, std::uint64_t test, std::uint64_t zbuf, std::uint64_t clamp, std::uint64_t tex0) {
++    const std::uint64_t abe = (attr >> 6) & 1u, tme = (attr >> 4) & 1u;
++    const std::uint64_t kept = tme ? (tex0 & ((0x3Full << 20) | (7ull << 34) | (0xFull << 51))) | (1ull << 63) : 0;
++    const std::lock_guard lock(g_gs_mutex);
++    ++g_gs[GsKey{abe, abe ? alpha & 0xFF000000FFull : 0, test & 0x7FFFFull, zbuf & 0x10F0001FFull, tme ? clamp & 0xFull : 0, kept}];
++}
++
++void note_frame(std::uint64_t frame) {
++    if (frame % g_every == 0) dump(frame);
++}
++
++}
+diff --git a/runtime/src/iop/kernel.cpp b/runtime/src/iop/kernel.cpp
+--- a/runtime/src/iop/kernel.cpp
++++ b/runtime/src/iop/kernel.cpp
+@@ -4,6 +4,7 @@
+ #include "io.hpp"
+ #include "sio2.hpp"
+ #include "spu2.hpp"
++#include "trace.hpp"
+ #include "../load_stats.hpp"
+ #include "../cost_diag.hpp"
+ 
+@@ -421,7 +422,7 @@
+     g_switch = false;
+     while (!g_nested_done && guard > 0) {
+         std::int64_t budget = kSlice;
+-        execute(g_cpu, budget);
++        trace::slice(g_cpu, budget);
+         guard -= kSlice - budget;
+         switch_wanted |= g_switch;
+         g_switch = false;
+@@ -614,6 +615,7 @@
+ }
+ 
+ std::uint32_t register_hle(const std::string &library, std::uint32_t index, HleFunction function) {
++    function = trace::hle(library, index, std::move(function));
+     auto key = std::make_pair(library, index);
+     auto it = kernel::g_hle_ids.find(key);
+     if (it != kernel::g_hle_ids.end()) {
+@@ -701,7 +703,7 @@
+         const std::int64_t given = budget;
+         {
+             const cost::Timer exec_time(cost::kIopExec);
+-            execute(g_cpu, budget);
++            trace::slice(g_cpu, budget);
+         }
+         PS2_DIAG(costdiag::g_icnt.cycles += static_cast<std::uint64_t>(given - std::max<std::int64_t>(0, budget)));
+         if (cost::on()) cost::g_exec_cycles += static_cast<std::uint64_t>(given - std::max<std::int64_t>(0, budget));
+diff --git a/runtime/src/iop/sif.cpp b/runtime/src/iop/sif.cpp
+--- a/runtime/src/iop/sif.cpp
++++ b/runtime/src/iop/sif.cpp
+@@ -4,6 +4,7 @@
+ #include "iop.hpp"
+ #include "io.hpp"
+ #include "kernel.hpp"
++#include "trace.hpp"
+ #include "romdir.hpp"
+ #include "ps2/disc.hpp"
+ #include "ps2/memory.hpp"
+@@ -526,6 +527,7 @@
+             return;
+         }
+         ++g_ee_calls[sid];
++        iop::trace::rpc(sid, c.rpc_number, c.send_size, nullptr);
+         // The IOP runs behind the EE by up to a slice; catch it up so the reply
+         // latency counts from the moment of the call.
+         sync_iop();
+@@ -560,6 +562,7 @@
+         const std::uint8_t *source = iop::ram_cptr(s.buf);
+         request.data.assign(source, source + size);
+     }
++    iop::trace::rpc(s.sid, c.rpc_number, static_cast<std::uint32_t>(request.data.size()), request.data.data());
+     g_requests[s.queue].push_back(std::move(request));
+     deliver_request(s.queue);
+ }
+diff --git a/runtime/src/kernel.cpp b/runtime/src/kernel.cpp
+--- a/runtime/src/kernel.cpp
++++ b/runtime/src/kernel.cpp
+@@ -4,6 +4,7 @@
+ 
+ #include "hw.hpp"
+ #include "iop/sif.hpp"
++#include "iop/trace.hpp"
+ #include "ps2/generated.hpp"
+ #include "ps2/memory.hpp"
+ #include "ps2/system.hpp"
+@@ -1060,6 +1061,7 @@
+     std::uint32_t n = c.r[3].w[0];
+     const bool interrupt_variant = (n & 0x80000000u) != 0;
+     if (interrupt_variant) n = 0u - n;
++    iop::trace::syscall(n);
+     crash::note_syscall(n, pc);  // a crash report names the game's last system call (one relaxed store)
+     if (n < 0x100u) {
+         const std::uint32_t custom = ld32(kSyscallTable + n * 4u);
+diff --git a/runtime/src/system.cpp b/runtime/src/system.cpp
+--- a/runtime/src/system.cpp
++++ b/runtime/src/system.cpp
+@@ -15,6 +15,7 @@
+ #include "iop/sif.hpp"
+ #include "iop/sio2.hpp"
+ #include "iop/spu2.hpp"
++#include "iop/trace.hpp"
+ #include "ipu/ipu.hpp"
+ #include "ps2/crash.hpp"
+ #include "ps2/disc.hpp"
+@@ -474,6 +475,7 @@
+         }
+     }
+     report_load();
++    iop::trace::frame(g_frames);
+     time_frames();
+     apply_presses();
+     latch_pads();
+diff --git a/runtime/src/gs/gpu/gpu.cpp b/runtime/src/gs/gpu/gpu.cpp
+--- a/runtime/src/gs/gpu/gpu.cpp
++++ b/runtime/src/gs/gpu/gpu.cpp
+@@ -46,6 +46,7 @@
+ #include "trusted.hpp"
+ #include "dual_source.hpp"
+ #include "hwcache.hpp"
++#include "../../iop/trace.hpp"
+ #include "hwstat.hpp"
+ 
+ extern const char kGsShader[];
+@@ -5681,6 +5682,7 @@
+         cache.serial = ++g_setup_serials;
+         const std::uint32_t *w = cache.setup;
+         cache.flags = make_setup(st, attr, cache.setup);
++        iop::trace::gs(attr, c.alpha, c.test, c.zbuf, c.clamp, c.tex0);
+         cache.route = g_live ? hw::live_route(cache.setup) : 0;
+         cache.look = g_live ? hw::live_look() : -1;
+         cache.waits = g_live && cache.route == 0 && hw::live_waits();

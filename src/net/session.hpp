@@ -28,7 +28,7 @@ struct Terms {
 };
 
 enum class Phase { waiting, joining, playing, ended };
-enum class End { none, left, lost, no_room, other_build, other_state, full, desync };
+enum class End { none, left, lost, no_room, other_build, other_state, full, desync, other_characters };
 
 class Session {
 public:

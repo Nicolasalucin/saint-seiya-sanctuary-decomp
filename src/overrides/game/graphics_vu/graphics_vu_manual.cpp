@@ -2740,7 +2740,7 @@ bool vec4_get_from_child_224(Cpu &c, std::uint32_t) {
 }
 
 // FUN_0014DA30: *(*(a0 + 4) + 224) = *a1 (pasa por a1).
-bool set_child_vec4_224(Cpu &c, std::uint32_t) {
+bool set_child_vec4_224_0014DA30(Cpu &c, std::uint32_t) {
     ld128(reg(c, a1) & ~15u, c.r[a1]);
     li(c, v1, ld32(reg(c, a0) + 4u));
     c.budget -= 4;
@@ -9088,7 +9088,7 @@ bool interrupts_unlock_global(Cpu &c, std::uint32_t) {
 }
 
 // FUN_0031F240: pone a 0 el byte +4 del objeto a0 y habilita las interrupciones. Evidencia: traduccion. Confianza: media.
-bool object_clear_flag_4_and_enable_interrupts(Cpu &c, std::uint32_t) {
+bool object_clear_flag_4_and_enable_interrupts_0031F240(Cpu &c, std::uint32_t) {
     st8(reg(c, a0) + 4u, 0);
     c.budget -= 4;
     const std::uint32_t back = reg(c, ra);
@@ -9332,7 +9332,7 @@ bool object_flush_commands(Cpu &c, std::uint32_t depth) {
 // FUN_00324790: guarda en el u16 de +110 del objeto a0 la diferencia entre el contador 0x10000000 y el u16 de +108; v0 = 0.
 // 0x10000000 es el registro COUNT del temporizador 0 de la PS2 (hardware, ps2-hardware); que se use como "tiempo transcurrido
 // desde +108" es inferencia. Evidencia: traduccion de 0x324790. Confianza: media (hardware), baja (uso).
-bool object_store_timer0_elapsed(Cpu &c, std::uint32_t) {
+bool object_store_timer0_elapsed_00324790(Cpu &c, std::uint32_t) {
     c.r[v1].sd[0] = static_cast<std::int32_t>(0x10000000u);
     c.r[a1].d[0] = ld16(reg(c, a0) + 108u);
     li(c, v1, ld32(reg(c, v1)));

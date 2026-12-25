@@ -1,0 +1,401 @@
+diff --git a/runtime/src/vu_micro.cpp b/runtime/src/vu_micro.cpp
+--- a/runtime/src/vu_micro.cpp
++++ b/runtime/src/vu_micro.cpp
+@@ -1104,6 +1104,7 @@
+ }
+ 
+ std::uint32_t top() { return g_top; }
++std::uint64_t entry_key() { return g_entries[(g_trace_vu1_pc & 16383u) >> 3].key; }
+ std::uint32_t itop() { return g_itop; }
+ std::uint32_t itop(int unit) { return unit == 0 ? vif::itop(0) : g_itop; }
+ std::uint32_t entry() { return g_vu1_entry; }
+@@ -1180,14 +1181,16 @@
+     // what run_entry and lookup would do for it, without their set-up. Anything else (a new program, a changed code memory, a program
+     // that is not compiled) takes the long way.
+     static const bool plain = std::getenv("PS2_VU_INTERPRET") == nullptr && std::getenv("PS2_VU_COUNT") == nullptr && std::getenv("PS2_VU_CHECK") == nullptr &&
+-                              std::getenv("PS2_VU_TIME") == nullptr && std::getenv("PS2_TRACE_VU1RUN") == nullptr && jit::mode() == 0;
++                              std::getenv("PS2_VU_TIME") == nullptr && std::getenv("PS2_TRACE_VU1RUN") == nullptr && jit::mode() == 0 &&
++                              !native::checking();
++    static const bool direct = native::on();  // PS2_NATIVE_VIF: asked here too, or only the long way would have it
+     for (;;) {
+         if (plain && !live::ready()) {
+             const EntryCache &e = g_entries[(pc & 16383u) >> 3];
+             if (e.generation == g_generation[1] && e.function) {
+                 g_trace_vu1_pc = pc;
+                 g_vu1_entry = pc & 16383u;
+-                e.function(g_vu1, g_vu1_mem);
++                if (!direct || !native::known(e.key) || harness::active() || !native::run(e.key, g_vu1, g_vu1_mem, g_top, pc & 16383u)) e.function(g_vu1, g_vu1_mem);
+             } else {
+                 run_entry(1, pc);
+             }
+diff --git a/runtime/src/vu_native.cpp b/runtime/src/vu_native.cpp
+--- a/runtime/src/vu_native.cpp
++++ b/runtime/src/vu_native.cpp
+@@ -2,10 +2,12 @@
+ 
+ #include "gs/gif.hpp"
+ #include "gs/gs.hpp"
++#include "hw.hpp"
+ #include "ps2/vu_ops.hpp"
+ 
+ #include <immintrin.h>
+ 
++#include <cmath>
+ #include <cstdio>
+ #include <cstdlib>
+ #include <cstring>
+@@ -423,6 +425,63 @@
+ 
+ }  // namespace
+ 
++void normals(gs::Vertex *vertices, std::uint32_t n) {
++    // The game draws its armours twice: over the lit and textured mesh goes a second one whose texture is a reflection, placed by the
++    // normal. Only the armours have it, so these two programs say what is metal. Where each finds, for the vertex k, the normal and the
++    // matrix of the bone, in qwords from TOP; with two bones, two normals already multiplied by their weights.
++    struct Layout {
++        std::uint64_t key;
++        std::uint32_t normal, step, bones;  // bones: a list of both offsets. 0: one bone, in w of the qword before the normal
++    };
++    static constexpr Layout kLayouts[] = {{0x58C69C99B194DBB5ull, 2, 2, 0}, {0xC18DAD1B6B5464ECull, 3, 4, 225}};
++    const std::uint64_t key = vu::entry_key();
++    const Layout *l = key == kLayouts[0].key ? &kLayouts[0] : key == kLayouts[1].key ? &kLayouts[1] : nullptr;
++    if (!l) return;
++    const std::uint32_t top = vu::top();
++    const auto at = [](std::uint32_t q) { return reinterpret_cast<const float *>(qw(g_vu1_mem, q)); };
++    const auto bone = [](std::uint32_t q, int word) {
++        std::uint16_t offset;
++        std::memcpy(&offset, qw(g_vu1_mem, q) + word * 4, 2);
++        return offset & 0x7FFFu;
++    };
++    const auto turn = [&](std::uint32_t matrix, const float *v) {
++        const __m128 a = _mm_mul_ps(_mm_loadu_ps(at(matrix + 35)), _mm_set1_ps(v[0])), b = _mm_mul_ps(_mm_loadu_ps(at(matrix + 36)), _mm_set1_ps(v[1]));
++        return _mm_add_ps(_mm_add_ps(a, b), _mm_mul_ps(_mm_loadu_ps(at(matrix + 37)), _mm_set1_ps(v[2])));
++    };
++    // The camera, out of the matrix from the world to the screen (qwords 92 to 95): w grows ahead, and what is left of x and y without
++    // their part along it points to the right and down.
++    float ahead[3], axis[2][3];
++    const auto unit = [](float *v) {
++        const float length = std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
++        for (int i = 0; i < 3; ++i) v[i] /= length;
++        return length > 1e-12f && length < 1e12f;
++    };
++    for (int i = 0; i < 3; ++i) ahead[i] = at(92 + i)[3], axis[0][i] = at(92 + i)[0], axis[1][i] = at(92 + i)[1];
++    if (!unit(ahead)) return;
++    for (float *a : {axis[0], axis[1]}) {
++        const float along = a[0] * ahead[0] + a[1] * ahead[1] + a[2] * ahead[2];
++        for (int i = 0; i < 3; ++i) a[i] -= along * ahead[i];
++        if (!unit(a)) return;
++    }
++    for (std::uint32_t k = 0; k < n; ++k) {
++        const std::uint32_t q = top + l->normal + k * l->step;
++        alignas(16) float w[4];
++        if (l->bones)
++            _mm_store_ps(w, _mm_add_ps(turn(bone(top + l->bones + k, 3), at(q)), turn(bone(top + l->bones + k, 2), at(q + 1))));
++        else
++            _mm_store_ps(w, turn(bone(q - 1, 3), at(q)));
++        float x = w[0] * axis[0][0] + w[1] * axis[0][1] + w[2] * axis[0][2], y = w[0] * axis[1][0] + w[1] * axis[1][1] + w[2] * axis[1][2];
++        const float z = w[0] * ahead[0] + w[1] * ahead[1] + w[2] * ahead[2], sum = std::fabs(x) + std::fabs(y) + std::fabs(z);
++        if (!(sum > 1e-6f && sum < 1e12f)) continue;
++        x /= sum, y /= sum;
++        if (z < 0) {
++            const float fold = std::copysign(1.0f - std::fabs(y), x);
++            y = std::copysign(1.0f - std::fabs(x), y), x = fold;
++        }
++        vertices[k].v = 0x80000000u | static_cast<std::uint32_t>(x * 127.0f + 128.5f) | static_cast<std::uint32_t>(y * 127.0f + 128.5f) << 8;
++    }
++}
++
+ bool on() {
+     static const bool value = level("PS2_NATIVE_VIF") != 0;
+     return value;
+diff --git a/runtime/src/vu_native.hpp b/runtime/src/vu_native.hpp
+--- a/runtime/src/vu_native.hpp
++++ b/runtime/src/vu_native.hpp
+@@ -4,8 +4,14 @@
+ 
+ #include "ps2/vu.hpp"
+ 
++namespace ps2::gs { struct Vertex; }
++
+ // PS2_NATIVE_VIF=1: the hottest VU1 programs of the 3D models done straight from the vertices VIF unpacked to a finished vertex list
+ // (gs::Vertex), with no VU1 registers, no pipeline flags, no output packet in VU1 memory, no XGKICK and no GIF reader.
++namespace ps2::vu {
++std::uint64_t entry_key();  // of the program VU1 runs, or ran last (vu_micro.cpp)
++}
++
+ namespace ps2::vu::native {
+ 
+ bool on();
+@@ -19,5 +25,9 @@
+ void check(std::uint64_t key, Vu0Regs &r, std::uint8_t *mem, std::uint32_t top, void (*fn)(Vu0Regs &, std::uint8_t *));
+ bool checking();
+ void report();
++// PS2_ARMOR_SHEEN: when the program VU1 runs is one of the two that draw the reflection of an armour, puts the normals of the packet it
++// was given, turned by their bones and seen from the camera, in `v` of its `n` vertices: two bytes of an octahedral map under the top
++// bit (every other vertex has 0 or a UV of 14 bits there).
++void normals(gs::Vertex *vertices, std::uint32_t n);
+ 
+ }
+diff --git a/runtime/src/gs/sheen.hpp b/runtime/src/gs/sheen.hpp
+new file mode 100644
+--- /dev/null
++++ b/runtime/src/gs/sheen.hpp
+@@ -0,0 +1,15 @@
++#pragma once
++
++#include <cstdlib>
++
++namespace ps2::gs {
++// PS2_ARMOR_SHEEN=1 (off by default, needs PS2_GPU_HW=1): the normals of the armours go with their triangles to the card's shader, which adds a
++// dark metallic shine (material() in hwdraw.wgsl). 2 and 3 are measuring aids with a wrong picture: 2 paints the normal, 3 paints where it acts.
++inline int armor_sheen() {
++    static const int value = [] {
++        const char *on = std::getenv("PS2_ARMOR_SHEEN"), *card = std::getenv("PS2_GPU_HW");
++        return on && card && card[0] == '1' ? std::atoi(on) : 0;
++    }();
++    return value;
++}
++}  // namespace ps2::gs
+diff --git a/runtime/src/gs/gif.cpp b/runtime/src/gs/gif.cpp
+--- a/runtime/src/gs/gif.cpp
++++ b/runtime/src/gs/gif.cpp
+@@ -2,8 +2,10 @@
+ 
+ #include "gs.hpp"
+ #include "queue.hpp"
++#include "sheen.hpp"
+ #include "../vif.hpp"
+ #include "../vu_micro.hpp"
++#include "../vu_native.hpp"
+ 
+ #include "ps2/state.hpp"
+ #include "ps2/system.hpp"
+@@ -517,7 +519,7 @@
+     static const bool on = [] {  // PS2_NATIVE_VIF (vu_native.cpp) draws through the same lists, so it turns them on for the other programs too
+         for (const char *name : {"PS2_NATIVE_MALLAS", "PS2_NATIVE_VIF"})
+             if (const char *e = std::getenv(name); e && e[0] == '1') return true;
+-        return false;
++        return gs::armor_sheen() != 0;
+     }();
+     return on;
+ }
+@@ -582,6 +584,7 @@
+     }
+     if (!fits) return false;
+     mesh_build(data, n, t_mesh);
++    if (gs::armor_sheen()) vu::native::normals(reinterpret_cast<gs::Vertex *>(t_mesh + 16), n);
+     mesh_send(n);
+     return true;
+ }
+diff --git a/runtime/src/gs/gpu/gpu.cpp b/runtime/src/gs/gpu/gpu.cpp
+--- a/runtime/src/gs/gpu/gpu.cpp
++++ b/runtime/src/gs/gpu/gpu.cpp
+@@ -2,6 +2,7 @@
+ #include "hwdraw.hpp"
+ #include "overlay.hpp"
+ #include "setup.hpp"
++#include "../sheen.hpp"
+ #include "light.hpp"
+ #include "tiles.hpp"
+ #include "ps2/aspect.hpp"
+@@ -525,6 +526,7 @@
+     Shapes &prims = g_shapes;
+     std::vector<std::uint32_t> setups;
+     std::vector<std::uint32_t> mips;  // kMipWords per setup, the same index as `setups` (make_mip)
++    std::vector<std::uint32_t> normals;  // PS2_ARMOR_SHEEN: two words per shape (hw::LiveBatch)
+     bool any_mip = false;             // a setup of the batch has mipmap words that are not zero: the table goes to the chip
+     std::uint32_t setup_serial = 0;  // the cache serial of the setup that is the last one of `setups`; 0: none (see draw)
+     std::uint64_t key = ~0ull;
+@@ -3576,6 +3578,7 @@
+     b.prims.clear();
+     b.setups.clear();
+     b.mips.clear();
++    b.normals.clear();
+     b.any_mip = false;
+     b.setup_serial = 0;
+     g_batch_reads.clear();
+@@ -3760,7 +3763,8 @@
+             for (std::size_t i = 0; i + kSetupWords <= b.setups.size(); i += kSetupWords) nativetex::resolve(b.setups.data() + i);
+         hw::live_position(static_cast<std::uint32_t>(g_commands.size()));
+         const hw::LiveBatch lb{b.prims.data(), prims, b.setups.data(), static_cast<std::uint32_t>(b.setups.size() / kSetupWords), b.fbp, b.fbw, b.fpsm, b.zbp, b.zpsm, b.zte, b.zwrite,
+-                               b.minx, b.miny, b.maxx, b.maxy, reinterpret_cast<const std::uint64_t *>(g_batch_reads.data()), static_cast<std::uint32_t>(g_batch_reads.size()), frame_count()};
++                               b.minx, b.miny, b.maxx, b.maxy, reinterpret_cast<const std::uint64_t *>(g_batch_reads.data()), static_cast<std::uint32_t>(g_batch_reads.size()), frame_count(),
++                               b.normals.empty() ? nullptr : b.normals.data()};
+         hw::pal_write(b.fbp, b.fbw, b.fpsm, b.minx, b.miny, b.maxx, b.maxy);  // the palette record sees what this batch overwrites
+         if (b.zwrite) hw::pal_write(b.zbp, b.fbw, b.zpsm, b.minx, b.miny, b.maxx, b.maxy);
+         if (b.route == 1 && hw::live_batch(lb)) {
+@@ -6359,6 +6363,11 @@
+     rec[3] = static_cast<std::uint32_t>(maxx) | (static_cast<std::uint32_t>(maxy) << 16);
+     const bool fresh_batch = b.prims.empty();
+     b.prims.append(rec, kPrimWords);
++    if (g_live && gs::armor_sheen()) {  // the corners' normals go beside the records; only a strip's triangles have them (vu_native.cpp)
++        const bool strip = count == 3 && !fst && (v[0].v & v[1].v & v[2].v) >> 31;
++        b.normals.push_back(strip ? (v[0].v & 0xFFFFu) | v[1].v << 16 : 0u);
++        b.normals.push_back(strip ? v[2].v & 0xFFFFu : 0u);
++    }
+     // Every kStreamStep shapes of a big batch go to the tile helper at once (tiles.hpp), so its lists are mostly built when the batch ends.
+     if (const std::size_t words = b.prims.size(); words % (kPrimWords * tiles::kStreamStep) == 0) {
+         const std::uint32_t shapes = static_cast<std::uint32_t>(words / kPrimWords);
+diff --git a/runtime/src/gs/gpu/hwdraw.cpp b/runtime/src/gs/gpu/hwdraw.cpp
+--- a/runtime/src/gs/gpu/hwdraw.cpp
++++ b/runtime/src/gs/gpu/hwdraw.cpp
+@@ -49,6 +49,7 @@
+ 
+ #include "ps2/os.hpp"
+ #include "../gs.hpp"
++#include "../sheen.hpp"
+ #include "hwcache.hpp"
+ 
+ #include <webgpu/wgpu.h>
+@@ -2037,7 +2038,7 @@
+     ds.format = WGPUTextureFormat_Depth32Float;
+     ds.depthWriteEnabled = (depth_only ? true : alpha_only ? false : (l.zwrite && !l.two_pass)) ? WGPUOptionalBool_True : WGPUOptionalBool_False;
+     ds.depthCompare = l.ztest == 0 ? WGPUCompareFunction_Always : l.ztest == 1 ? WGPUCompareFunction_GreaterEqual : WGPUCompareFunction_Greater;
+-    WGPUConstantEntry k[10];
++    WGPUConstantEntry k[11];
+     for (auto &e : k) e = WGPU_CONSTANT_ENTRY_INIT;
+     k[0].key = sv("DEPTH_ONLY");
+     k[0].value = depth_only ? 1.0 : 0.0;
+@@ -2065,10 +2066,12 @@
+     k[8].value = l.dst_a && !depth_only && !alpha_only ? 1.0 : 0.0;
+     k[9].key = sv("PICTURES");
+     k[9].value = g_gpu.ctx && g_gpu.ctx->pictures ? 1.0 : 0.0;
++    k[10].key = sv("SHEEN");
++    k[10].value = depth_only || alpha_only ? 0.0 : static_cast<double>(gs::armor_sheen());
+     WGPUFragmentState fs = WGPU_FRAGMENT_STATE_INIT;
+     fs.module = g_gpu.render_module;
+     fs.entryPoint = sv(dual ? "fs_dual" : "fs");
+-    fs.constantCount = 10;
++    fs.constantCount = gs::armor_sheen() ? 11 : 10;  // the last one is only in the text with the sheen
+     fs.constants = k;
+     fs.targetCount = 1;
+     fs.targets = &ct;
+@@ -2255,6 +2258,9 @@
+     std::string hw_source = kHwShader;  // the dual-source entry point needs the device feature: without it that block is cut out
+     if (g_dual) hw_source = "enable dual_source_blending;\n" + hw_source;
+     else if (const auto b = hw_source.find("//DUAL_BEGIN"), e = hw_source.find("//DUAL_END"); b != std::string::npos && e != std::string::npos) hw_source.erase(b, e - b);
++    // Without the sheen its lines are cut out too: even unused, one more output in the vertex shader moved the depths the card gives between pipelines.
++    if (!gs::armor_sheen())
++        for (std::size_t b; (b = hw_source.find("//SHEEN_BEGIN")) != std::string::npos;) hw_source.erase(b, hw_source.find("//SHEEN_END", b) + 11 - b);
+     rs.code = WGPUStringView{hw_source.data(), hw_source.size()};
+     WGPUShaderModuleDescriptor rmd = WGPU_SHADER_MODULE_DESCRIPTOR_INIT;
+     rmd.nextInChain = &rs.chain;
+@@ -3898,9 +3904,11 @@
+         const std::uint32_t si = base + r[0];
+         const std::size_t before = LV.vertices.size();
+         if (kind == 0) {
++            const std::uint32_t *const normals = b.normals ? b.normals + static_cast<std::size_t>(i) * 2 : nullptr;  // over the fog byte of the vertex (vs in hwdraw.wgsl)
+             for (int k = 0; k < 3; ++k) {
+                 const double dz = k == 0 ? 0.0 : f(r[24 + k]);
+-                corner(LV.vertices, f(r[4 + 2 * k]), f(r[5 + 2 * k]), static_cast<double>(r[24]) + dz, r[12 + k], f(r[15 + 3 * k]), f(r[16 + 3 * k]), f(r[17 + 3 * k]), static_cast<float>((r[11] >> (8 * k)) & 0xFFu), si);
++                const std::uint32_t over = normals ? (normals[k >> 1] >> (16 * (k & 1)) & 0xFFFFu) << 8 : 0u;
++                corner(LV.vertices, f(r[4 + 2 * k]), f(r[5 + 2 * k]), static_cast<double>(r[24]) + dz, r[12 + k], f(r[15 + 3 * k]), f(r[16 + 3 * k]), f(r[17 + 3 * k]), static_cast<float>((r[11] >> (8 * k) & 0xFFu) | over), si);
+             }
+         } else {
+             const float x0 = f(r[4]), y0 = f(r[5]), x1 = x0 + f(r[6]), y1 = y0 + f(r[7]);
+diff --git a/runtime/src/gs/gpu/hwdraw.hpp b/runtime/src/gs/gpu/hwdraw.hpp
+--- a/runtime/src/gs/gpu/hwdraw.hpp
++++ b/runtime/src/gs/gpu/hwdraw.hpp
+@@ -78,6 +78,7 @@
+     const std::uint64_t *reads;    // byte ranges (low, high) of the textures the batch reads
+     std::uint32_t read_count;
+     std::uint64_t frame;
++    const std::uint32_t *normals = nullptr;  // PS2_ARMOR_SHEEN: two words per shape, 16 bits per corner (vu_native.cpp, pack_normal)
+ };
+ struct LiveDisplay {
+     std::uint32_t fbp, fbw, psm, dbx, dby, width, height, scratch_at;
+diff --git a/runtime/src/gs/gpu/hwdraw.wgsl b/runtime/src/gs/gpu/hwdraw.wgsl
+--- a/runtime/src/gs/gpu/hwdraw.wgsl
++++ b/runtime/src/gs/gpu/hwdraw.wgsl
+@@ -17,11 +17,17 @@
+ }
+ 
+ struct VOut {
++//SHEEN_BEGIN
++    @invariant  // the reflection is drawn over the armour at its very depth, by another pipeline
++//SHEEN_END
+     @builtin(position) pos: vec4<f32>,
+     @location(0) col: vec4<f32>,
+     @location(1) st: vec3<f32>,
+     @location(2) fog: f32,
+     @location(3) @interpolate(flat) si: u32,
++//SHEEN_BEGIN
++    @location(4) normal: vec3<f32>,  // seen from the camera, x right, y down, z away; 0 without one
++//SHEEN_END
+ }
+ 
+ @group(0) @binding(0) var<storage, read> setups: array<u32>;
+@@ -41,6 +47,9 @@
+ override BINV: bool = false;  // BMODE 1: the card's factor for the colour is one minus the blend factor
+ override RND: f32 = 0.0;  // BMODE 1: the shift, in levels of the result (PS2_GPU_HW_ROUND, 0 = off)
+ override PICTURES: bool = false;  // setup word 24 may point to a whole picture in `decoded` (bits 28..30: how many times its side is doubled)
++//SHEEN_BEGIN
++override SHEEN: u32 = 0u;  // PS2_ARMOR_SHEEN: 1 the shine, 2 the normal as a colour, 3 where it acts
++//SHEEN_END
+ override DEPTH_ONLY: bool = false;  // the second draw of a shape whose depth write depends on its alpha test: depth only, discards what failed
+ 
+ const STRIDE: u32 = 48u;
+@@ -61,6 +70,18 @@
+     o.col = v.col;
+     o.st = v.st;
+     o.fog = v.fog;
++//SHEEN_BEGIN
++    let packed = u32(v.fog);  // the fog byte, and over it the normal (live path only)
++    o.fog = f32(packed & 255u);
++    if (packed > 255u) {
++        let e = (vec2<f32>(f32((packed >> 8u) & 255u), f32(packed >> 16u)) - 128.0) / 127.0;
++        var n = vec3<f32>(e, 1.0 - abs(e.x) - abs(e.y));
++        let t = max(-n.z, 0.0);
++        n.x += select(t, -t, n.x >= 0.0);
++        n.y += select(t, -t, n.y >= 0.0);
++        o.normal = normalize(n);
++    }
++//SHEEN_END
+     o.si = v.si;
+     return o;
+ }
+@@ -273,8 +294,30 @@
+ }
+ 
+ // The material stage of the native renderer (docs/CAPA3_RENDER_NATIVO.md): the textured and lit colour of a pixel, 0 to 255 a channel, before fog.
+-// It gives the colour back as it came. Specular and Fresnel terms go here; they need a normal, which the vertex does not carry yet.
++// It gives the colour back as it came, unless PS2_ARMOR_SHEEN is on and the triangle brings normals: those are the reflection the game adds over
++// its armours (nothing else has one), and here it gets the shape of the metal: darker away from the light, a narrow shine and a dim edge.
+ fn material(in: VOut, colour: vec3<i32>) -> vec3<i32> {
++//SHEEN_BEGIN
++    if (dot(in.normal, in.normal) < 0.01) {
++        return colour;
++    }
++    let n = normalize(in.normal);  // x right, y down, z ahead
++    if (SHEEN == 2u) {
++        return vec3<i32>(n * 127.0 + 128.0);
++    }
++    if (SHEEN == 3u) {
++        return vec3<i32>(255, 0, 255);
++    }
++    let c = vec3<f32>(colour) / 255.0;
++    let light = clamp(max(in.col.x, max(in.col.y, in.col.z)) / 128.0, 0.0, 1.0);  // the light of the scene on this vertex
++    // The light comes from above, the left and the viewer's side; half way between it and the viewer.
++    let along = max(dot(n, vec3<f32>(-0.195, -0.362, -0.911)), 0.0);
++    let shine = 0.60 * pow(along, 40.0) + 0.16 * pow(along, 10.0);
++    let rim = 0.22 * pow(1.0 - min(abs(n.z), 1.0), 3.0);
++    let tone = mix(c / max(max(c.x, max(c.y, c.z)), 0.05), vec3<f32>(0.80, 0.90, 1.0), 0.6);
++    let lit = c * (0.50 + 0.50 * along * along) + light * tone * (shine + rim);
++    return vec3<i32>(clamp(lit, vec3<f32>(0.0), vec3<f32>(1.0)) * 255.0 + 0.5);
++//SHEEN_END
+     return colour;
+ }
+ 
+@@ -441,7 +484,11 @@
+             }
+         }
+     }
+-    if (PICTURES) {  // the native renderer's material stage: after the texture function, before fog and the tests
++    if (PICTURES
++//SHEEN_BEGIN
++        || SHEEN != 0u
++//SHEEN_END
++    ) {  // the native renderer's material stage: after the texture function, before fog and the tests
+         let lit = material(in, vec3<i32>(r, g, bl));
+         r = lit.x;
+         g = lit.y;

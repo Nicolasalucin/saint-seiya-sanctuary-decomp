@@ -1,0 +1,282 @@
+--- a/runtime/src/vu_native.cpp
++++ b/runtime/src/vu_native.cpp
+@@ -1,4 +1,5 @@
+ #include "vu_native.hpp"
++#include "vu_normal.hpp"
+ 
+ #include "gs/gif.hpp"
+ #include "gs/gs.hpp"
+@@ -11,6 +12,7 @@
+ #include <immintrin.h>
+ 
+ #include <algorithm>
++#include <array>
+ #include <atomic>
+ #include <cmath>
+ #include <cstdio>
+@@ -449,43 +451,37 @@
+         std::memcpy(&offset, qw(g_vu1_mem, q) + word * 4, 2);
+         return offset & 0x7FFFu;
+     };
+-    const auto turn = [&](std::uint32_t matrix, const float *v) {
+-        const __m128 a = _mm_mul_ps(_mm_loadu_ps(at(matrix + 35)), _mm_set1_ps(v[0])), b = _mm_mul_ps(_mm_loadu_ps(at(matrix + 36)), _mm_set1_ps(v[1]));
+-        return _mm_add_ps(_mm_add_ps(a, b), _mm_mul_ps(_mm_loadu_ps(at(matrix + 37)), _mm_set1_ps(v[2])));
++    View view;
++    const float *const camera[3] = {at(92), at(93), at(94)};
++    if (!view_of(camera, view)) return;
++    // The vertices of a mesh share a few bones, and come together: the last two are kept
++    struct Known {
++        std::uint32_t matrix = ~0u;
++        Turn turn;
++    } known[2];
++    const auto turned = [&](std::uint32_t matrix, const float *v, int which) {
++        Known &k = known[which];
++        if (k.matrix != matrix) {
++            const float *const columns[3] = {at(matrix + 35), at(matrix + 36), at(matrix + 37)};
++            k.matrix = matrix, k.turn = turn_of(columns);
++        }
++        std::array<float, 3> w;
++        for (int i = 0; i < 3; ++i) w[i] = k.turn.c[0][i] * v[0] + k.turn.c[1][i] * v[1] + k.turn.c[2][i] * v[2];
++        return w;
+     };
+-    // The camera, out of the matrix from the world to the screen (qwords 92 to 95): w grows ahead, and what is left of x and y without
+-    // their part along it points to the right and down.
+-    float ahead[3], axis[2][3];
+-    const auto unit = [](float *v) {
+-        const float length = std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+-        for (int i = 0; i < 3; ++i) v[i] /= length;
+-        return length > 1e-12f && length < 1e12f;
+-    };
+-    for (int i = 0; i < 3; ++i) ahead[i] = at(92 + i)[3], axis[0][i] = at(92 + i)[0], axis[1][i] = at(92 + i)[1];
+-    if (!unit(ahead)) return;
+-    for (float *a : {axis[0], axis[1]}) {
+-        const float along = a[0] * ahead[0] + a[1] * ahead[1] + a[2] * ahead[2];
+-        for (int i = 0; i < 3; ++i) a[i] -= along * ahead[i];
+-        if (!unit(a)) return;
+-    }
+     for (std::uint32_t k = 0; k < n; ++k) {
+         const std::uint32_t q = top + l->normal + k * l->step;
+-        alignas(16) float w[4];
+-        if (l->bones)
+-            _mm_store_ps(w, _mm_add_ps(turn(bone(top + l->bones + k, 3), at(q)), turn(bone(top + l->bones + k, 2), at(q + 1))));
+-        else
+-            _mm_store_ps(w, turn(bone(q - 1, 3), at(q)));
+-        float x = w[0] * axis[0][0] + w[1] * axis[0][1] + w[2] * axis[0][2], y = w[0] * axis[1][0] + w[1] * axis[1][1] + w[2] * axis[1][2];
+-        const float z = w[0] * ahead[0] + w[1] * ahead[1] + w[2] * ahead[2], sum = std::fabs(x) + std::fabs(y) + std::fabs(z);
+-        if (!(sum > 1e-6f && sum < 1e12f)) continue;
+-        x /= sum, y /= sum;
+-        if (z < 0) {
+-            const float fold = std::copysign(1.0f - std::fabs(y), x);
+-            y = std::copysign(1.0f - std::fabs(x), y), x = fold;
+-        }
+-        vertices[k].v = 0x80000000u | static_cast<std::uint32_t>(x * 127.0f + 128.5f) | static_cast<std::uint32_t>(y * 127.0f + 128.5f) << 8;
+-    }
+-    if (gs::armor_damage() || gs::bba_blood()) wounds(vertices, n, l->bones != 0, top, axis, ahead);
++        std::array<float, 3> w;
++        if (l->bones) {
++            w = turned(bone(top + l->bones + k, 3), at(q), 0);
++            const std::array<float, 3> other = turned(bone(top + l->bones + k, 2), at(q + 1), 1);
++            for (int i = 0; i < 3; ++i) w[i] += other[i];
++        } else {
++            w = turned(bone(q - 1, 3), at(q), 0);
++        }
++        if (const std::uint32_t packed = pack_normal(w.data(), view)) vertices[k].v = packed;
++    }
++    if (gs::armor_damage() || gs::bba_blood()) wounds(vertices, n, l->bones != 0, top, view.axis, view.ahead);
+ }
+ 
+ bool on() {
+diff --git a/runtime/src/vu_normal.hpp b/runtime/src/vu_normal.hpp
+new file mode 100644
+--- /dev/null
++++ b/runtime/src/vu_normal.hpp
+@@ -0,0 +1,65 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++// The normal of an armour's vertex on its way from VU1 memory to the card (PS2_ARMOR_SHEEN): seen from the camera, and packed in 16 bits.
++#pragma once
++
++#include <algorithm>
++#include <cmath>
++#include <cstdint>
++
++namespace ps2::vu::native {
++
++struct View {  // where the camera looks, in the world: x to the right, y down, z ahead, each of length 1
++    float axis[2][3], ahead[3];
++};
++
++// Out of the four columns of the matrix from the world to the screen (qwords 92 to 95 of VU1): w grows ahead, and what is left of x and y
++// without their part along it points to the right and down. False: the matrix has no direction to take.
++inline bool view_of(const float *const columns[3], View &v) {
++    const auto unit = [](float *a) {
++        const float length = std::sqrt(a[0] * a[0] + a[1] * a[1] + a[2] * a[2]);
++        for (int i = 0; i < 3; ++i) a[i] /= length;
++        return length > 1e-12f && length < 1e12f;
++    };
++    for (int i = 0; i < 3; ++i) v.ahead[i] = columns[i][3], v.axis[0][i] = columns[i][0], v.axis[1][i] = columns[i][1];
++    if (!unit(v.ahead)) return false;
++    for (float *a : {v.axis[0], v.axis[1]}) {
++        const float along = a[0] * v.ahead[0] + a[1] * v.ahead[1] + a[2] * v.ahead[2];
++        for (int i = 0; i < 3; ++i) a[i] -= along * v.ahead[i];
++        if (!unit(a)) return false;
++    }
++    return true;
++}
++
++// The columns a normal goes through, out of the columns of its bone's matrix: the cofactors, which are the inverse transposed but for the size.
++// With a bone that is only turned (and one scaled the same in all directions) this is the bone's own matrix; with one that is
++// stretched along a direction the normal leans the other way, as it has to, and with a mirrored one it still points out of the metal.
++struct Turn {
++    float c[3][3];
++};
++inline Turn turn_of(const float *const m[3]) {
++    Turn t;
++    for (int k = 0; k < 3; ++k) {
++        const float *a = m[(k + 1) % 3], *b = m[(k + 2) % 3];
++        t.c[k][0] = a[1] * b[2] - a[2] * b[1], t.c[k][1] = a[2] * b[0] - a[0] * b[2], t.c[k][2] = a[0] * b[1] - a[1] * b[0];
++    }
++    // The size of the first column comes back to that of the bone's, so that two bones weigh what the game gave them; a mirrored bone turns the sign
++    const float det = m[0][0] * t.c[0][0] + m[0][1] * t.c[0][1] + m[0][2] * t.c[0][2];
++    const float scale = std::fabs(det) > 1e-12f ? std::copysign(1.0f / std::cbrt(std::fabs(det)), det) : 0.0f;
++    for (auto &column : t.c) for (float &x : column) x *= scale;
++    return t;
++}
++
++// 0x80000000 | x | y << 8: the direction seen from the camera on an octahedron, 8 bits each. 0: a normal without direction (zero, or not a number).
++inline std::uint32_t pack_normal(const float *w, const View &v) {
++    float x = w[0] * v.axis[0][0] + w[1] * v.axis[0][1] + w[2] * v.axis[0][2], y = w[0] * v.axis[1][0] + w[1] * v.axis[1][1] + w[2] * v.axis[1][2];
++    const float z = w[0] * v.ahead[0] + w[1] * v.ahead[1] + w[2] * v.ahead[2], sum = std::fabs(x) + std::fabs(y) + std::fabs(z);
++    if (!(sum > 1e-6f && sum < 1e12f)) return 0;
++    x /= sum, y /= sum;
++    if (z < 0) {
++        const float fold = std::copysign(1.0f - std::fabs(y), x);
++        y = std::copysign(1.0f - std::fabs(x), y), x = fold;
++    }
++    return 0x80000000u | static_cast<std::uint32_t>(x * 127.0f + 128.5f) | static_cast<std::uint32_t>(y * 127.0f + 128.5f) << 8;
++}
++
++}  // namespace ps2::vu::native
+diff --git a/tests/normal.cpp b/tests/normal.cpp
+new file mode 100644
+--- /dev/null
++++ b/tests/normal.cpp
+@@ -0,0 +1,107 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++// ps2normal: the normals of the armours (runtime/src/vu_normal.hpp) against what geometry says: the normal of a plane after its two edges went
++// through the bone, for bones that turn, shrink, stretch, lean and mirror, one or two at a time; and what must give no normal at all.
++#include "../runtime/src/vu_normal.hpp"
++
++#include <cstdio>
++#include <limits>
++#include <random>
++
++using namespace ps2::vu::native;
++
++namespace {
++struct V { float x, y, z; };
++V operator*(V a, float k) { return {a.x * k, a.y * k, a.z * k}; }
++V operator+(V a, V b) { return {a.x + b.x, a.y + b.y, a.z + b.z}; }
++V cross(V a, V b) { return {a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x}; }
++float dot(V a, V b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
++V unit(V a) { return a * (1.0f / std::sqrt(dot(a, a))); }
++struct Bone { float c[3][3]; };  // columns, as in VU1's memory
++V through(const Bone &m, V v) {
++    const auto at = [&](int i) { return m.c[0][i] * v.x + m.c[1][i] * v.y + m.c[2][i] * v.z; };
++    return {at(0), at(1), at(2)};
++}
++V normal(const Bone &m, V v) {
++    const float *const columns[3] = {m.c[0], m.c[1], m.c[2]};
++    const Turn t = turn_of(columns);
++    Bone b;
++    for (int k = 0; k < 9; ++k) b.c[k / 3][k % 3] = t.c[k / 3][k % 3];
++    return through(b, v);
++}
++int bad = 0;
++void near(const char *what, float got, float want, float most) {
++    if (std::fabs(got - want) <= most) return;
++    if (++bad <= 20) std::fprintf(stderr, "%s: %f instead of %f\n", what, got, want);
++}
++V unpack(std::uint32_t p) {  // as the shader does (hwdraw.wgsl)
++    float x = (static_cast<float>(p & 255u) - 128.0f) / 127.0f, y = (static_cast<float>(p >> 8 & 255u) - 128.0f) / 127.0f;
++    const float z = 1.0f - std::fabs(x) - std::fabs(y), t = std::max(-z, 0.0f);
++    x += x >= 0 ? -t : t, y += y >= 0 ? -t : t;
++    return unit({x, y, z});
++}
++}
++
++int main() {
++    std::mt19937 rnd(7);
++    std::normal_distribution<float> g;
++    const auto any = [&] { return unit({g(rnd), g(rnd), g(rnd)}); };
++    const auto turned = [&](V scale) {  // a turn of any angle after a stretch along the bone's axes
++        const V a = any(), b = unit(cross(a, any())), c = cross(a, b);
++        return Bone{{{a.x * scale.x, a.y * scale.x, a.z * scale.x}, {b.x * scale.y, b.y * scale.y, b.z * scale.y}, {c.x * scale.z, c.y * scale.z, c.z * scale.z}}};
++    };
++    constexpr View kFront{{{1, 0, 0}, {0, 1, 0}}, {0, 0, 1}};
++    for (int i = 0; i < 20000; ++i) {
++        const V n = any(), e = unit(cross(n, any())), f = cross(n, e);  // e, f: two edges of the plate, n = e x f
++        // Only turned: the bone's own matrix, to the last digits, and the weights of two bones are kept
++        const Bone turn = turned({1, 1, 1});
++        const V plain = through(turn, n), ours = normal(turn, n);
++        near("a turn", dot(plain, ours), 1.0f, 2e-6f), near("its length", std::sqrt(dot(ours, ours)), 1.0f, 2e-6f);
++        const float big = std::exp(g(rnd));
++        const V sized = normal(turned({big, big, big}), n);
++        near("the size of an even bone", std::sqrt(dot(sized, sized)) / big, 1.0f, 1e-5f);
++        // Stretched, leaning (two stretches in a row) and mirrored: across the plate its edges make
++        const float mirror = i & 1 ? -1.0f : 1.0f;
++        const Bone one = turned({mirror * std::exp(0.5f * g(rnd)), std::exp(0.5f * g(rnd)), std::exp(0.5f * g(rnd))}), two = turned({1.0f, 0.6f, 1.5f});
++        Bone both;
++        for (int k = 0; k < 3; ++k) {
++            const V v = through(two, {one.c[k][0], one.c[k][1], one.c[k][2]});
++            both.c[k][0] = v.x, both.c[k][1] = v.y, both.c[k][2] = v.z;
++        }
++        const V out = unit(normal(both, n)), e2 = through(both, e), f2 = through(both, f);
++        near("along the first edge", dot(out, unit(e2)), 0.0f, 2e-4f), near("along the second", dot(out, unit(f2)), 0.0f, 2e-4f);
++        near("out of the metal", dot(out, unit(cross(e2, f2) * mirror)), 1.0f, 1e-4f);
++        // Two bones: normals that come multiplied by their weights (the game's), and the sum packed as the shader reads it
++        const float w = 0.5f + 0.4f * std::sin(static_cast<float>(i));
++        const Bone other = turned({1, 1, 1});
++        const V skin = normal(turn, n * w) + normal(other, n * (1 - w)), want = through(turn, n * w) + through(other, n * (1 - w));
++        if (dot(want, want) < 1e-2f) continue;
++        near("two bones", dot(unit(skin), unit(want)), 1.0f, 1e-5f);
++        const float raw[3] = {skin.x, skin.y, skin.z};
++        const std::uint32_t packed = pack_normal(raw, kFront);
++        near("marked", static_cast<float>(packed >> 31), 1.0f, 0.0f), near("nothing in between", static_cast<float>(packed >> 16 & 0x7FFFu), 0.0f, 0.0f);
++        near("packed", std::acos(std::min(dot(unpack(packed), unit(want)), 1.0f)), 0.0f, 0.0175f);  // a degree
++    }
++    const float nan = std::numeric_limits<float>::quiet_NaN(), inf = std::numeric_limits<float>::infinity();
++    for (const V v : {V{0, 0, 0}, V{1e-9f, 0, 0}, V{nan, 0, 1}, V{0, inf, 0}}) {
++        const float raw[3] = {v.x, v.y, v.z};
++        near("no direction", static_cast<float>(pack_normal(raw, kFront)), 0.0f, 0.0f);
++    }
++    const Bone flat{{{1, 0, 0}, {0, 1, 0}, {0, 0, 0}}};
++    const V none = normal(flat, {0.6f, 0.0f, 0.8f});
++    near("a flattened bone", std::fabs(none.x) + std::fabs(none.y) + std::fabs(none.z), 0.0f, 0.0f);
++    // The camera: out of a projection with its own scales, y turned over and any place
++    for (int i = 0; i < 1000; ++i) {
++        const V z = any(), x = unit(cross(z, any())), y = cross(z, x);
++        const float sx = 300.0f + 50.0f * g(rnd), sy = 200.0f + 20.0f * g(rnd);
++        float m[3][4];
++        const float zs[3] = {z.x, z.y, z.z}, xs[3] = {x.x, x.y, x.z}, ys[3] = {y.x, y.y, y.z};
++        for (int k = 0; k < 3; ++k) m[k][0] = sx * xs[k] + 2048.0f * zs[k], m[k][1] = sy * ys[k] + 2048.0f * zs[k], m[k][2] = 0.5f * zs[k], m[k][3] = zs[k];
++        const float *const columns[3] = {m[0], m[1], m[2]};
++        View v;
++        near("a camera", view_of(columns, v), 1.0f, 0.0f);
++        near("ahead", dot({v.ahead[0], v.ahead[1], v.ahead[2]}, z), 1.0f, 1e-5f), near("right", dot({v.axis[0][0], v.axis[0][1], v.axis[0][2]}, x), 1.0f, 2e-4f);
++        near("down", dot({v.axis[1][0], v.axis[1][1], v.axis[1][2]}, y), 1.0f, 2e-4f);
++    }
++    std::printf(bad ? "ps2normal: %d checks failed\n" : "ps2normal: the normals are right\n", bad);
++    return bad != 0;
++}
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -357,6 +357,9 @@
+     endif()
+ endif()
+ 
++# The normals of the armours against plain geometry: ninja ps2normal
++add_executable(ps2normal EXCLUDE_FROM_ALL tests/normal.cpp)
++
+ # The live card path against the painter, for the states the shader blends by itself: ninja ps2hwlive
+ if(NOT EMSCRIPTEN AND EXISTS "${PS2_WGPU_DIR}/lib/libwgpu_native.a")
+     add_executable(ps2hwlive EXCLUDE_FROM_ALL tests/hwlive.cpp)

@@ -1,0 +1,21 @@
+diff --git a/runtime/src/gs/gpu/gpu.cpp b/runtime/src/gs/gpu/gpu.cpp
+--- a/runtime/src/gs/gpu/gpu.cpp
++++ b/runtime/src/gs/gpu/gpu.cpp
+@@ -4065,7 +4065,16 @@
+     finish_tiles(true);  // the helper's lists go into the arena before it is measured, copied or uploaded
+     place_shapes();
+     if (g_bench.capturing) bench_capture();
+-    if (g_profile_out && g_timestamps && frame_count() >= g_profile_from && frame_count() < g_profile_to) {
++    // profile_submit() runs the painter's commands only. The card's draws waiting for this submit (PS2_GPU_HW=1) would stay queued until the first submit
++    // after the profile, all of them at once ("Not enough memory left"), and would be missing from the picture: such a submit goes the normal way, untimed.
++    const bool profiled = g_profile_out && g_timestamps && frame_count() >= g_profile_from && frame_count() < g_profile_to;
++    const bool card_waits = g_live && hw::live_pending();
++    if (profiled && card_waits) {
++        static bool told = false;
++        if (!told) std::fprintf(stderr, "[gpu] PS2_GPU_PROFILE with PS2_GPU_HW=1: submits with card draws are not timed (use PS2_GPU_HW_TIME=1)\n");
++        told = true;
++    }
++    if (profiled && !card_waits) {
+         write_blit();
+         post::g_presented_async = false;
+         profile_submit(present_view);

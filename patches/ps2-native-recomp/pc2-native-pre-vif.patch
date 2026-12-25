@@ -1,0 +1,425 @@
+diff --git a/runtime/src/dmac.cpp b/runtime/src/dmac.cpp
+--- a/runtime/src/dmac.cpp
++++ b/runtime/src/dmac.cpp
+@@ -252,6 +252,7 @@
+ 
+ void run_chain(int ch) {
+     PS2_COST_SCOPE(kDmac);
++    const vif::PreVif pre(ch);
+     Channel &c = g_ch[ch];
+     const bool mfifo = ch == 1 && mfifo_vif1();
+     if (c.qwc) {
+diff --git a/runtime/src/gs/gif.cpp b/runtime/src/gs/gif.cpp
+--- a/runtime/src/gs/gif.cpp
++++ b/runtime/src/gs/gif.cpp
+@@ -657,7 +657,9 @@
+ // Everything the emulation thread sent before this point has been read for PATH1 writes: with the vector thread on, an empty queue
+ // means it has (a message is taken off after its work); otherwise it is let finish first.
+ void read_all_sent() {
+-    if (gs::queue::vu_active() && gs::queue::role() == gs::queue::Role::Emulation && !gs::queue::vu().empty()) {
++    if (!gs::queue::vu_active() || gs::queue::role() != gs::queue::Role::Emulation) return;
++    vif::pre_vif_flush();
++    if (!gs::queue::vu().empty()) {
+         ++g_path1_waits;
+         drain_vu_thread();
+     }
+diff --git a/runtime/src/gs/queue.cpp b/runtime/src/gs/queue.cpp
+--- a/runtime/src/gs/queue.cpp
++++ b/runtime/src/gs/queue.cpp
+@@ -171,6 +171,7 @@
+     capacity_ = capacity;
+     mask_ = capacity - 1;
+     spill_above_ = capacity / 4;
++    spill_now_ = spill_above_;
+     // PS2_HANDOVER_WAKE_KB=<n>: how much a held batch publishes before it wakes a sleeping consumer (default 256 KiB, 0 = at every publish)
+     const char *wake = std::getenv("PS2_HANDOVER_WAKE_KB");
+     wake_bytes_ = wake ? std::strtoull(wake, nullptr, 10) << 10 : kWakeBytes;
+@@ -186,7 +187,7 @@
+         static_cast<const std::uint8_t *>(data) + bytes <= lender_->window_hi_) {
+         post_lent(type, arg0, arg1, data, bytes);
+         if (qs_on()) g_qs[0].lent.fetch_add(bytes, std::memory_order_relaxed);
+-    } else if (sizeof(Header) + align16(bytes) > spill_above_) [[unlikely]] post_spilled(type, arg0, arg1, data, bytes);
++    } else if (sizeof(Header) + align16(bytes) > spill_now_) [[unlikely]] post_spilled(type, arg0, arg1, data, bytes);
+     else put(Header{type, bytes, arg0, arg1}, data, bytes);
+     if (wait_stats() && g_role == Role::Emulation && g_tl.armed && !g_tl.have_first_draw && (type == kGif || type == kVif1 || type == kVif1Write)) {
+         g_tl.first_draw = now_ns();
+@@ -253,7 +254,7 @@
+ void Ring::post_parts(Type type, std::uint32_t arg0, std::uint32_t arg1, const Part *parts, int count) {
+     std::uint32_t bytes = 0;
+     for (int i = 0; i < count; ++i) bytes += parts[i].bytes;
+-    if (lender_ || sizeof(Header) + align16(bytes) > spill_above_) [[unlikely]] {   // lent or spilled: what post() does, from one gathered copy
++    if (lender_ || sizeof(Header) + align16(bytes) > spill_now_) [[unlikely]] {   // lent or spilled: what post() does, from one gathered copy
+         std::vector<std::uint8_t> gathered(bytes);
+         std::uint8_t *at = gathered.data();
+         for (int i = 0; i < count; ++i) {
+@@ -281,6 +282,13 @@
+ // A message too big for the ring: its data goes to a heap copy, the ring carries the header (type marked kSpilled, the real size) and the
+ // pointer. Never seen in the games measured; it is here so no size can hang or overwrite the ring.
+ void Ring::post_spilled(Type type, std::uint32_t arg0, std::uint32_t arg1, const void *data, std::uint32_t bytes) {
++    if (mesh_.base) {   // PS2_NATIVE_PRE_VIF: the open message goes first, then this one as always
++        mesh_close();
++        if (sizeof(Header) + align16(bytes) <= spill_above_) {
++            put(Header{type, bytes, arg0, arg1}, data, bytes);
++            return;
++        }
++    }
+     auto *copy = static_cast<std::uint8_t *>(std::malloc(bytes));
+     if (!copy) {
+         std::fprintf(stderr, "[queue] out of memory for a message of %u bytes\n", bytes);
+@@ -290,6 +298,44 @@
+     put(Header{static_cast<std::uint32_t>(type) | kSpilled, bytes, arg0, arg1}, &copy, sizeof copy);
+ }
+ 
++// PS2_NATIVE_PRE_VIF: room for one message of up to `reserve` bytes of data (put()'s steps without the data and without publishing).
++void Ring::mesh_open(Type type, std::uint32_t arg0, std::uint32_t reserve) {
++    const std::uint64_t need = sizeof(Header) + align16(reserve);
++    std::uint64_t head = write_;
++    const std::uint64_t pos = head & mask_;
++    const std::uint64_t pad = pos + need > capacity_ ? capacity_ - pos : 0;
++    if (head + pad + need - tail_seen_ > capacity_) [[unlikely]] {
++        tail_seen_ = space_end(std::memory_order_acquire);
++        if (head + pad + need - tail_seen_ > capacity_) wait_for_space(head + pad + need - capacity_);
++    }
++    if (pad) {
++        const Header wrap{kWrap, 0, 0, 0};
++        std::memcpy(buffer_.get() + pos, &wrap, sizeof wrap);
++        head += pad;
++        write_ = head;
++    }
++    mesh_.base = mesh_.at = buffer_.get() + (head & mask_) + sizeof(Header);
++    mesh_.end = mesh_.base + reserve;
++    ++mesh_.serial;
++    mesh_type_ = type;
++    mesh_arg0_ = arg0;
++    spill_now_ = 0;
++}
++
++void Ring::mesh_close() {
++    if (!mesh_.base) return;
++    const std::uint32_t bytes = static_cast<std::uint32_t>(mesh_.at - mesh_.base);
++    std::uint8_t *at = mesh_.base - sizeof(Header);
++    mesh_.base = mesh_.at = mesh_.end = nullptr;
++    spill_now_ = spill_above_;
++    if (!bytes) return;
++    const Header header{mesh_type_, bytes, mesh_arg0_, 0};
++    std::memcpy(at, &header, sizeof header);
++    write_ += sizeof(Header) + align16(bytes);
++    if (!holding_ || write_ - published_ >= kBatchBytes) publish();
++    if (qs_on()) { QStats &q = g_qs[this == &g_render ? 0 : 1]; q.posts.fetch_add(1, std::memory_order_relaxed); q.bytes.fetch_add(sizeof(Header) + align16(bytes), std::memory_order_relaxed); }
++}
++
+ // Lending. The vector-unit thread passes PATH3 textures and VIF1 DIRECT data on to the drawing thread as they lie in the
+ // vu ring, which the emulation thread wrote; copying them into the drawing ring was most of that thread's hand-over copy (Silent Hill 2:
+ // 70 % of the bytes it hands on). The drawing thread reads the same bytes, in the same order, from the other place.
+diff --git a/runtime/src/gs/queue.hpp b/runtime/src/gs/queue.hpp
+--- a/runtime/src/gs/queue.hpp
++++ b/runtime/src/gs/queue.hpp
+@@ -43,6 +43,18 @@
+     // While holding, a sleeping consumer is woken only once wake_bytes_ (kWakeBytes) have been published since it was found asleep;
+     // flush() and a wait for space always wake it, so the producer must flush before it sleeps or stops.
+     void hold() { holding_ = true; }
++    // PS2_NATIVE_PRE_VIF (vif.cpp): one message whose data the producer writes in place, piece by piece, at mesh.at (up to mesh.end).
++    // mesh_open() makes the room and writes nothing the consumer sees; mesh_close() writes the header and publishes. While it is open
++    // spill_now_ is 0, so any other post of the producer takes its unlikely branch (post_spilled), which closes it first: the order of
++    // the messages is the order of the calls. The producer must close it before it looks at empty() or waits for the consumer.
++    struct Mesh {
++        std::uint8_t *base = nullptr, *at = nullptr, *end = nullptr;
++        std::uint32_t serial = 0;
++    };
++    const Mesh &mesh() const { return mesh_; }
++    void mesh_at(std::uint8_t *at) { mesh_.at = at; }
++    void mesh_open(Type type, std::uint32_t arg0, std::uint32_t reserve);
++    void mesh_close();
+     void flush();
+     bool peek(Header &header, const std::uint8_t *&payload);
+     void pop(const Header &header);
+@@ -85,6 +97,9 @@
+     bool holding_ = false, wake_owed_ = false;
+     std::uint64_t owed_from_ = 0;   // the published position when a held batch first found the consumer asleep and did not wake it
+     Ring *lender_ = nullptr;        // lending: the ring whose current message a post may point into (read by every post: on this line)
++    std::uint64_t spill_now_ = 0;   // the producer's copy of spill_above_; 0 while a mesh message is open
++    alignas(64) Mesh mesh_;         // the producer's: the message being written in place (base is null when there is none)
++    std::uint32_t mesh_type_ = 0, mesh_arg0_ = 0;
+     // the consumer's own line: where it reads next, the head it last read
+     alignas(64) std::uint64_t read_ = 0, head_seen_ = 0;
+     std::uint8_t *spilled_ = nullptr;   // the heap copy of the message peek() returned last, freed by pop()
+diff --git a/runtime/src/system.cpp b/runtime/src/system.cpp
+--- a/runtime/src/system.cpp
++++ b/runtime/src/system.cpp
+@@ -1122,7 +1122,9 @@
+ void start_vu_thread() { gs::queue::vu().start(32u << 20); }
+ 
+ void drain_vu_thread() {
+-    if (gs::queue::role() != gs::queue::Role::Emulation || !gs::queue::vu_active() || gs::queue::vu().empty()) return;
++    if (gs::queue::role() != gs::queue::Role::Emulation || !gs::queue::vu_active()) return;
++    vif::pre_vif_flush();
++    if (gs::queue::vu().empty()) return;
+     sync_vu_thread();
+ }
+ 
+diff --git a/runtime/src/vif.cpp b/runtime/src/vif.cpp
+--- a/runtime/src/vif.cpp
++++ b/runtime/src/vif.cpp
+@@ -198,7 +198,7 @@
+     return on;
+ }
+ bool split(int unit) { return unit == 1 && split_enabled() && shadow(1); }
+-enum ActKind : std::uint32_t { kActCmd = 1, kActStart = 2, kActPath3 = 3 };
++enum ActKind : std::uint32_t { kActCmd = 1, kActStart = 2, kActPath3 = 3, kActMesh = 4 };
+ constexpr std::uint32_t kActTpc = 0xFFFFFFFFu;  // a start at the program counter the vector unit holds when it gets there (MSCNT)
+ struct ActState {
+     std::uint32_t cycle, mode, mask, tops, row[4], col[4];
+@@ -207,7 +207,95 @@
+ struct ActStart {
+     std::uint32_t top, itop;
+ };
++
++// PS2_NATIVE_PRE_VIF=1 (off by default; only with PS2_VIF_SPLIT): the actions of a whole DMA chain are written one after the other into one
++// message of the vector thread's ring. Each takes 8 bytes (the command, and its data words with the flags below) and its data, padded to
++// 8 bytes; CYCLE, MODE, MASK and TOPS go only when they differ from what this message said last, and ROW and COL only with an UNPACK that
++// reads them. One action used to be a message of its own: a 16-byte header, 72 bytes of state and a publish (a locked store).
++constexpr std::uint32_t kMeshWords = 0x00FFFFFFu, kMeshState = 1u << 24, kMeshRowCol = 1u << 25, kMeshStart = 1u << 26, kMeshPath3 = 1u << 27;
++struct MeshState {
++    std::uint32_t cycle, mode, mask, tops;
++};
++struct PreCount {
++    std::uint64_t records = 0, states = 0, rowcols = 0, messages = 0, bytes = 0, apart = 0;
++};
++bool g_pre_on = false;            // a chain is being walked on the emulation thread
++MeshState g_pre_state;            // what the open message said last
++PreCount g_pre_count;
++std::uint32_t pre_vif_bytes() {   // the room of a message: PS2_NATIVE_PRE_VIF=1 gives 32 KiB, another number that many KiB (4 to 1024)
++    static const std::uint32_t bytes = [] {
++        const char *e = std::getenv("PS2_NATIVE_PRE_VIF");
++        const std::uint32_t n = e ? static_cast<std::uint32_t>(std::strtoul(e, nullptr, 10)) : 0u;
++        return n == 0 ? 0u : n == 1 ? 32u << 10 : std::clamp(n, 4u, 1024u) << 10;
++    }();
++    return bytes;
++}
++// Room for one record of at most `data` bytes of data; `fresh` when the message has just been opened.
++std::uint8_t *mesh_room(std::size_t data, bool &fresh) {
++    gs::queue::Ring &q = gs::queue::vu();
++    const std::size_t most = 8 + sizeof(MeshState) + 32 + data + 8;
++    fresh = !q.mesh().base;
++    if (!fresh && static_cast<std::size_t>(q.mesh().end - q.mesh().at) < most) {
++        pre_vif_flush();
++        fresh = true;
++    }
++    if (fresh) q.mesh_open(gs::queue::kVif1Act, kActMesh, pre_vif_bytes());
++    ++g_pre_count.records;
++    return q.mesh().at;
++}
++std::uint8_t *mesh_word2(std::uint8_t *p, std::uint32_t a, std::uint32_t b) {
++    std::memcpy(p, &a, 4);
++    std::memcpy(p + 4, &b, 4);
++    return p + 8;
++}
++void act_mesh(std::uint32_t cmd, const std::uint32_t *data, std::size_t words, const Unit &u) {
++    bool fresh;
++    std::uint8_t *const head = mesh_room(words * 4, fresh);
++    std::uint8_t *p = head + 8;
++    std::uint32_t info = static_cast<std::uint32_t>(words);
++    if (((cmd >> 24) & 0x60u) == 0x60u) {
++        const MeshState now{u.cycle, u.mode, u.mask, u.tops};
++        if (fresh || std::memcmp(&now, &g_pre_state, sizeof now) != 0) {
++            std::memcpy(p, &now, sizeof now);
++            p += sizeof now;
++            g_pre_state = now;
++            info |= kMeshState;
++            ++g_pre_count.states;
++        }
++        if (u.mode || (cmd & 0x10000000u) || write_length(u) > (u.cycle & 0xFFu)) {
++            std::memcpy(p, u.row, 16);
++            std::memcpy(p + 16, u.col, 16);
++            p += 32;
++            info |= kMeshRowCol;
++            ++g_pre_count.rowcols;
++        }
++    } else if (fresh) {
++        g_pre_state = MeshState{~u.cycle, 0, 0, 0};   // nothing said yet: the next UNPACK sends its state
++    }
++    mesh_word2(head, cmd, info);
++    if (words) std::memcpy(p, data, words * 4);
++    p += (words * 4 + 7) & ~std::size_t{7};
++    gs::queue::vu().mesh_at(p);
++}
++void mesh_start(std::uint32_t address, std::uint32_t top, std::uint32_t itop) {
++    bool fresh;
++    std::uint8_t *p = mesh_room(0, fresh);
++    if (fresh) g_pre_state = MeshState{0xFFFFFFFFu, 0, 0, 0};
++    p = mesh_word2(p, address, kMeshStart);
++    gs::queue::vu().mesh_at(mesh_word2(p, top, itop));
++}
++void mesh_path3(std::uint32_t masked) {
++    bool fresh;
++    std::uint8_t *p = mesh_room(0, fresh);
++    if (fresh) g_pre_state = MeshState{0xFFFFFFFFu, 0, 0, 0};
++    gs::queue::vu().mesh_at(mesh_word2(p, masked, kMeshPath3));
++}
++
+ void act_start(std::uint32_t address, std::uint32_t top, std::uint32_t itop) {
++    if (g_pre_on) {
++        mesh_start(address, top, itop);
++        return;
++    }
+     const ActStart s{top, itop};
+     gs::queue::vu().post(gs::queue::kVif1Act, kActStart, address, &s, sizeof s);
+ }
+@@ -706,6 +794,24 @@
+     gs::queue::vu().post(gs::queue::kVif1Act, kActCmd, cmd, buf.data(), static_cast<std::uint32_t>(buf.size()));
+ }
+ 
++// Where the split's commands go: into the open chain's message (PS2_NATIVE_PRE_VIF), or a message each. A DIRECT that would take half of
++// that message, or one whose end is a ticket or lies apart, goes alone.
++void act_out(std::uint32_t cmd, const std::uint32_t *data, std::size_t words, const Unit &u, const Tail *tail) {
++    if (g_pre_on && !tail && words * 4 <= pre_vif_bytes() / 2) {
++        act_mesh(cmd, data, words, u);
++        return;
++    }
++    if (g_pre_on) {
++        ++g_pre_count.apart;
++        pre_vif_flush();
++    }
++    act_cmd(cmd, data, words, u, tail);
++}
++void act_path3(std::uint32_t masked) {
++    if (g_pre_on) mesh_path3(masked);
++    else gs::queue::vu().post(gs::queue::kVif1Act, kActPath3, masked, nullptr, 0);
++}
++
+ constexpr std::uint32_t kNoNeed = 0xFFFFFFFFu;  // execute(): the caller has not worked out data_words()
+ 
+ // `need` is data_words(cmd, u) as run() worked it out before this call (nothing between the two changes the write cycle it reads).
+@@ -725,7 +831,7 @@
+     if (c.split && (op == 0x4A || op == 0x50 || op == 0x51 || (op & 0x60u) == 0x60u)) {
+         std::size_t words = need != kNoNeed ? need : data_words(cmd, u);
+         if (op == 0x50 || op == 0x51) words = static_cast<std::size_t>((imm ? imm : 0x10000u) - (tail ? tail->qwc : 0u)) * 4;
+-        act_cmd(cmd, data, words, u, tail);
++        act_out(cmd, data, words, u, tail);
+     }
+     switch (op) {
+     case 0x00: break;
+@@ -739,7 +845,7 @@
+     case 0x05: u.mode = imm & 3u; break;
+     case 0x06:
+         gif::set_path3_masked((imm >> 15) & 1u);
+-        if (c.split) gs::queue::vu().post(gs::queue::kVif1Act, kActPath3, (imm >> 15) & 1u, nullptr, 0);
++        if (c.split) act_path3((imm >> 15) & 1u);
+         break;
+     case 0x07: u.mark = imm; u.stat |= kStatMrk; break;
+     case 0x10: case 0x11: case 0x13: break;
+@@ -891,6 +997,22 @@
+ 
+ std::uint32_t itop(int unit) { return g_units[unit].itop; }
+ 
++PreVif::PreVif(int ch) {
++    if (ch == 1 && pre_vif_bytes() && !g_pre_on && !on_vu_thread() && split(1)) g_pre_on = on_ = true;
++}
++PreVif::~PreVif() {
++    if (!on_) return;
++    g_pre_on = false;
++    pre_vif_flush();
++}
++void pre_vif_flush() {
++    gs::queue::Ring &q = gs::queue::vu();
++    if (!q.mesh().base) return;
++    g_pre_count.messages = q.mesh().serial;
++    g_pre_count.bytes += static_cast<std::uint64_t>(q.mesh().at - q.mesh().base);
++    q.mesh_close();
++}
++
+ void stats() {
+     for (int u = 0; u < 2; ++u) {
+         std::fprintf(stderr, "[vif%d]", u);
+@@ -901,6 +1023,10 @@
+     if (const std::uint64_t held = g_vu_held.load(std::memory_order_relaxed))
+         std::fprintf(stderr, "[vif1] %llu programs started on VU1, %llu held back until the UNPACKs behind their MSCAL were done\n", static_cast<unsigned long long>(g_vu_starts.load(std::memory_order_relaxed)),
+                      static_cast<unsigned long long>(held));
++    if (g_pre_count.records)
++        std::fprintf(stderr, "[previf] %llu acciones en %llu mensajes (%llu bytes), estado %llu veces, ROW/COL %llu, %llu aparte\n", static_cast<unsigned long long>(g_pre_count.records),
++                     static_cast<unsigned long long>(g_pre_count.messages), static_cast<unsigned long long>(g_pre_count.bytes), static_cast<unsigned long long>(g_pre_count.states),
++                     static_cast<unsigned long long>(g_pre_count.rowcols), static_cast<unsigned long long>(g_pre_count.apart));
+     for (int i = 0; i < 3; ++i)
+         if (g_hist[i].unknown) std::fprintf(stderr, "[%s] %llu unknown commands in this run\n", kLabel[i], static_cast<unsigned long long>(g_hist[i].unknown));
+ }
+@@ -1088,6 +1214,48 @@
+     if (split(1)) flush_vu(1);
+ }
+ 
++// The vector thread's side of a chain's message (act_mesh): the records in order, each as apply_action would do it alone.
++static void apply_mesh(const std::uint8_t *p, std::uint32_t bytes) {
++    const std::uint8_t *const end = p + bytes;
++    Unit u;
++    const Ctx c{u, true, false};
++    while (p < end) {
++        std::uint32_t cmd, info;
++        std::memcpy(&cmd, p, 4);
++        std::memcpy(&info, p + 4, 4);
++        p += 8;
++        if (info & kMeshStart) {
++            ActStart s;
++            std::memcpy(&s, p, sizeof s);
++            p += sizeof s;
++            vu::set_tops(s.top, s.itop);
++            vu::run(1, cmd == kActTpc ? vu::tpc(1) : cmd);
++            continue;
++        }
++        if (info & kMeshPath3) {
++            gif::set_path3_masked(cmd != 0);
++            continue;
++        }
++        if (info & kMeshState) {
++            MeshState s;
++            std::memcpy(&s, p, sizeof s);
++            p += sizeof s;
++            u.cycle = s.cycle;
++            u.mode = s.mode;
++            u.mask = s.mask;
++            u.tops = s.tops;
++        }
++        if (info & kMeshRowCol) {
++            std::memcpy(u.row, p, 16);
++            std::memcpy(u.col, p + 16, 16);
++            p += 32;
++        }
++        u.err = u.stat = 0;
++        execute(1, cmd, reinterpret_cast<const std::uint32_t *>(p), c);
++        p += (static_cast<std::size_t>(info & kMeshWords) * 4 + 7) & ~std::size_t{7};
++    }
++}
++
+ void apply_action(std::uint32_t kind, std::uint32_t arg, const std::uint8_t *payload, std::uint32_t bytes) {
+     switch (kind) {
+     case kActStart: {
+@@ -1122,7 +1290,7 @@
+         execute(1, arg, reinterpret_cast<const std::uint32_t *>(p), Ctx{u, true, false}, tp);
+         break;
+     }
+-    default: break;
++    default: apply_mesh(payload, bytes); break;
+     }
+ }
+ 
+diff --git a/runtime/src/vif.hpp b/runtime/src/vif.hpp
+--- a/runtime/src/vif.hpp
++++ b/runtime/src/vif.hpp
+@@ -34,6 +34,19 @@
+ // PS2_VIF_SPLIT=1: the vector thread's side of an action the emulation thread decoded from the VIF1 stream (vif.cpp, act_*).
+ // PS2_VIF_SPLIT=1: VIF1 went idle (gif::vif1_idle on the emulation thread): a held program start goes out before the idle message.
+ void idle_split();
++// PS2_NATIVE_PRE_VIF=1: while one of these lives (the walk of a VIF1 DMA chain, dmac.cpp), what the split sends to the vector thread is
++// written in place into one message (the mesh) instead of one message per VIF command (vif.cpp, act_mesh).
++struct PreVif {
++    explicit PreVif(int ch);
++    ~PreVif();
++    PreVif(const PreVif &) = delete;
++    PreVif &operator=(const PreVif &) = delete;
++
++private:
++    bool on_ = false;
++};
++// The emulation thread is about to wait for the vector thread or to ask if it is done: the open message, if any, goes out.
++void pre_vif_flush();
+ void apply_action(std::uint32_t kind, std::uint32_t arg, const std::uint8_t *payload, std::uint32_t bytes);
+ 
+ }

@@ -34,7 +34,7 @@ bool copy_u16_16818(Cpu &c) {
 }
 
 // FUN_0037BE00: 1 si el u16 a0+0 es distinto de 100. Confianza: alta.
-bool u16_not_100(Cpu &c) {
+bool u16_not_100_0037BE00(Cpu &c) {
     const std::uint32_t value = ld16(argument(c, 0));
     cost(c, 4);
     return return_unsigned(c, value != 100u ? 1u : 0u);
@@ -77,7 +77,7 @@ bool copy_three_bytes_return_self(Cpu &c) {
 }
 
 // FUN_00379760: pone en 0 los bytes a0+14 a a0+19 y devuelve a0. Confianza: alta.
-bool clear_bytes_14_to_19_return_self(Cpu &c) {
+bool clear_bytes_14_to_19_return_self_00379760(Cpu &c) {
     const std::uint32_t at = argument(c, 0);
     st8(at + 14u, 0u);
     st8(at + 15u, 0u);
@@ -90,7 +90,7 @@ bool clear_bytes_14_to_19_return_self(Cpu &c) {
 }
 
 // FUN_0037BE10: float a0+340 = f12, u16 a0+336 = a1 y u16 a0+0 = 200 (v1 queda en 200). Confianza: alta.
-bool set_340_336_and_200(Cpu &c) {
+bool set_340_336_and_200_0037BE10(Cpu &c) {
     const std::uint32_t object = argument(c, 0);
     st32(object + 340u, c.f[12]);
     set32(c.r[v1], 200u);
@@ -131,7 +131,7 @@ bool screen_reset_step(Cpu &c, bool clear_124) {
 
 // FUN_00379B20: direccion de la entrada (a1 & 0xFFFF) de una tabla de registros de 272 bytes que empieza en la palabra
 // +148 del hijo a0+60 (v1 queda con el desplazamiento). Confianza: alta.
-bool child_60_entry_272(Cpu &c) {
+bool child_60_entry_272_00379B20(Cpu &c) {
     const std::uint32_t child = ld32(argument(c, 0) + 60u);
     set32(c.r[v1], (argument(c, 1) & 0xFFFFu) * 272u);
     cost(c, 8);
@@ -140,7 +140,7 @@ bool child_60_entry_272(Cpu &c) {
 
 // FUN_00376F40: float a0+92 = min(f12, 200.0) (f0 y v1 quedan con 200.0; c.lt.s f12 <= 200 fija la condicion).
 // Confianza: alta.
-bool set_float_92_at_most_200(Cpu &c) {
+bool set_float_92_at_most_200_00376F40(Cpu &c) {
     constexpr std::uint32_t kLimit = 0x43480000u;  // 200.0
     std::uint32_t value = c.f[12];
     c.r[v1].sd[0] = static_cast<std::int32_t>(kLimit);
@@ -157,7 +157,7 @@ bool set_float_92_at_most_200(Cpu &c) {
 }
 
 // FUN_00334350: u16 +0 = 0xFFFF, +2 = 99, +4 = 255, +6 = 0xFFFF y palabra +8 = 0 (v1 queda en -1). Confianza: alta.
-bool reset_99_255_record(Cpu &c) {
+bool reset_99_255_record_00334350(Cpu &c) {
     const std::uint32_t object = argument(c, 0);
     st16(object, 0xFFFFu);
     st16(object + 2u, 99u);
@@ -200,7 +200,7 @@ bool reset_record_20(Cpu &c) {
 
 // FUN_003794E0: copia el registro de 20 bytes de a1 a a0 (mitades +0 +2 +12, palabras +4 +8, bytes +14 a +19) en el orden del
 // original; devuelve a0. f0 queda con la palabra +8 y v1 con el byte +19. Confianza: alta.
-bool copy_record_20_return_self(Cpu &c) {
+bool copy_record_20_return_self_003794E0(Cpu &c) {
     const std::uint32_t from = argument(c, 1);
     const std::uint32_t to = argument(c, 0);
     const std::uint16_t id = static_cast<std::uint16_t>(ld16(from));
@@ -231,7 +231,7 @@ bool copy_record_20_return_self(Cpu &c) {
 
 // FUN_0038FDD0: con la tabla de mitades t = palabra a0+68, guarda en la entrada (a1 & 0xFFFF) de la tabla de palabras a0+80 la
 // direccion t + 2 * (mitad t + 2*(a2 & 0xFFFF) + 2). v1 queda con la direccion de la entrada. Confianza: alta en lo que hace.
-bool set_pointer_from_half_table(Cpu &c) {
+bool set_pointer_from_half_table_0038FDD0(Cpu &c) {
     const std::uint32_t object = argument(c, 0);
     const std::uint32_t halves = ld32(object + 68u);
     const std::uint32_t slot = (argument(c, 1) & 0xFFFFu) << 2;
@@ -297,7 +297,7 @@ bool rank_in_thresholds_47a760(Cpu &c) {
 
 // FUN_00379210: prende el bit (a1 & 0xFFFF) del mapa de bits que empieza en a0 (byte n/8, bit n%8). v1 queda con el byte
 // nuevo. Confianza: alta.
-bool set_bitmap_bit_u16(Cpu &c) {
+bool set_bitmap_bit_u16_00379210(Cpu &c) {
     const std::uint32_t bit = argument(c, 1) & 0xFFFFu;
     const std::uint32_t at = argument(c, 0) + (bit >> 3);
     c.r[v1].d[0] = ld8(at) | ((1u << (bit & 7u)) & 0xFFu);
@@ -308,7 +308,7 @@ bool set_bitmap_bit_u16(Cpu &c) {
 
 // FUN_003797C0: pone en 0 los bytes +14 a +16 del registro de 20 bytes, la palabra +8 en 100.0 y baja la +4 a 100.0 si era
 // mayor (con un punto de corte). v1 y f1 quedan en 100.0, f0 en la +4 vieja. Confianza: alta en lo que hace.
-bool cap_record_float_at_100(Cpu &c) {
+bool cap_record_float_at_100_003797C0(Cpu &c) {
     constexpr std::uint32_t kHundred = 0x42C80000u;  // 100.0
     const std::uint32_t record = argument(c, 0);
     st8(record + 14u, 0u);
@@ -331,7 +331,7 @@ bool cap_record_float_at_100(Cpu &c) {
 
 // FUN_0039C490: guarda a1 en la mitad a0+256 y en a0+64 la palabra global gp-28600 + 120 (si es 0) o + 140; despues pone en 0
 // las palabras +144 +152 +100 +104 y las mitades +258 +96, y +108 = 1.0 (v1 queda en 1.0). Confianza: alta en lo que hace.
-bool screen_reset_256(Cpu &c) {
+bool screen_reset_256_0039C490(Cpu &c) {
     const std::uint32_t object = argument(c, 0);
     st16(object + 256u, static_cast<std::uint16_t>(argument(c, 1)));
     const bool zero = ld16(object + 256u) == 0u;
@@ -372,7 +372,7 @@ bool set_two_float_quads(Cpu &c, std::uint32_t at, std::uint32_t x, std::uint32_
 // FUN_003AACE0: mira dos bits de la palabra a0 (la guarda en la pila, sp-4, y lee sus bytes): con el bit 15 devuelve 1.5, si
 // no con el bit 19 devuelve 2.0 y si no 1.0 (v0 queda con el mismo decimal y v1 con el byte 2 de a0). Confianza: alta en lo
 // que hace; media en el sentido (escala por banderas).
-bool scale_from_flag_bits(Cpu &c) {
+bool scale_from_flag_bits_003AACE0(Cpu &c) {
     const std::uint32_t word = argument(c, 0);
     st32(c.r[sp].w[0] - 4u, word);
     const std::uint32_t byte1 = (word >> 8) & 0xFFu;
@@ -469,7 +469,7 @@ bool clear_record_mark_24(Cpu &c) {
     return return_self(c);
 }
 
-// Escala por banderas como scale_from_flag_bits: guarda la palabra a0 en la pila (sp-4), deja v1 con su byte 0 y devuelve en
+// Escala por banderas como scale_from_flag_bits_003AACE0: guarda la palabra a0 en la pila (sp-4), deja v1 con su byte 0 y devuelve en
 // f0 y v0 el decimal elegido, sumando los ciclos del camino.
 static bool return_flag_scale(Cpu &c, std::uint32_t scale, int cycles) {
     const std::uint32_t word = argument(c, 0);
@@ -483,7 +483,7 @@ static bool return_flag_scale(Cpu &c, std::uint32_t scale, int cycles) {
 
 // FUN_003B3C70: con el bit 6 de a0 devuelve 0.75; si no, con el bit 7 0.5; si no, con el bit 8 0.25; si no 1.0.
 // Confianza: alta en lo que hace; media en el sentido (escala por banderas).
-bool slow_scale_from_flags(Cpu &c) {
+bool slow_scale_from_flags_003B3C70(Cpu &c) {
     const std::uint32_t word = argument(c, 0);
     if ((word & 0x40u) != 0u) return return_flag_scale(c, 0x3F400000u, 14);
     if ((word & 0x80u) != 0u) return return_flag_scale(c, 0x3F000000u, 16);
@@ -493,7 +493,7 @@ bool slow_scale_from_flags(Cpu &c) {
 
 // FUN_003B3D00: con el bit 3 de a0 devuelve 1.5; si no, con el bit 4 2.0; si no, con el bit 5 3.0; si no 1.0.
 // Confianza: alta en lo que hace; media en el sentido (escala por banderas).
-bool fast_scale_from_flags(Cpu &c) {
+bool fast_scale_from_flags_003B3D00(Cpu &c) {
     const std::uint32_t word = argument(c, 0);
     if ((word & 0x08u) != 0u) return return_flag_scale(c, 0x3FC00000u, 14);
     if ((word & 0x10u) != 0u) return return_flag_scale(c, 0x40000000u, 16);
@@ -531,7 +531,7 @@ bool flag_scale_byte_1_2(Cpu &c) {
 // FUN_0038FF30: guarda a1 en el u16 +76 y a2 en el u16 +86, y pone en 0 las 17 palabras del bufer [a0 + 80] (relee el
 // puntero antes de cada escritura, como el original). Quedan a1 = 64, a2 = 64, a3 = 16 y v1 = bufer + 64. Confianza: alta
 // en lo que hace.
-bool clear_buffer_80_17_words(Cpu &c) {
+bool clear_buffer_80_17_words_0038FF30(Cpu &c) {
     const std::uint32_t self = argument(c, 0);
     st16(self + 76u, static_cast<std::uint16_t>(c.r[a1].w[0]));
     c.r[a3].d[0] = 0u;
@@ -653,7 +653,7 @@ bool twelve_marked_ids_47a748(Cpu &c) {
 // FUN_00379800: copia los bytes 0 a 2 de a1 (guardado en un marco de pila de 16 bytes) a +14, +15 y +16 y escala los floats +8 y +4
 // por 1.0, o 1.25 / 1.5 / 2.0 segun los bits 0, 1 y 2 del byte 0 (gana el ultimo prendido); despues limita +4 a lo sumo
 // +8. Registros de trabajo como el original. Confianza: alta en lo que hace.
-bool scale_pair_by_flags(Cpu &c) {
+bool scale_pair_by_flags_00379800(Cpu &c) {
     const std::uint32_t self = argument(c, 0);
     const std::uint32_t flags = c.r[a1].w[0];
     li(c, sp, c.r[sp].w[0] - 16u);
@@ -744,7 +744,7 @@ bool entry_in_range_3780d0(Cpu &c) {
 // FUN_00379130: reinicia un registro: tabla de 29 u16 en +76 a 0xFFFF (bucle de 3 filas de 8 y 5 sueltos), dos bloques
 // en +32 y +52 (u16 0xFFFF en +36/+56, el resto en cero), algunos u16/bytes sueltos en cero, +28 = 0xFFFF y
 // +12 = [+16]. Registros de trabajo como el original. Confianza: alta en lo que hace.
-bool reset_record_379130(Cpu &c) {
+bool reset_record_00379130(Cpu &c) {
     const std::uint32_t base = c.r[a0].w[0];
     st16(base + 22u, 0u);
     li(c, v1, 0xFFFFFFFFu);
@@ -800,7 +800,7 @@ static void apply_variant_flag_3783d0(Cpu &c, std::uint32_t n) {
 // FUN_003783D0: lee el u16 de la tabla 0x47A910 en el indice (s16) [a0]. Con a1 distinto de cero, un valor n de 0 a 4
 // se cambia por 24 + n si el bit (8 << n) del byte 0x527EBF esta puesto. Devuelve el valor en v0.
 // Confianza: alta en lo que hace.
-bool table_value_3783d0(Cpu &c) {
+bool table_value_003783D0(Cpu &c) {
     constexpr std::uint32_t kTable = 0x00480000u - 22256u;
     const std::int16_t index = static_cast<std::int16_t>(ld16(c.r[a0].w[0]));
     li(c, v1, static_cast<std::uint32_t>(static_cast<std::int32_t>(index)) << 1);
@@ -838,7 +838,7 @@ static void advance_sequence_index_3c28f0(Cpu &c) {
 // FUN_003C28F0: compara a1 y a2 (u16) con la secuencia de pares u16 en [a0 + 4]
 // (indice u16 en +0). Si coincide avanza el indice; si no, lo vuelve a cero. Al llegar a una entrada cero marca el
 // byte +8 con 1. Confianza: alta en lo que hace.
-bool match_sequence_3c28f0(Cpu &c) {
+bool match_sequence_003C28F0(Cpu &c) {
     c.r[v1].d[0] = ld8(c.r[a0].w[0] + 8u);
     cost(c, 3);
     if (c.r[v1].d[0] == 0u) {

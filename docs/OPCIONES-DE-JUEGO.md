@@ -35,6 +35,12 @@ en ventana y con entrada automática, en el mapa de Tauro (940MX en la primera r
 No mejora menús ni selección (en la HD 620 siguen en unos 17). No se probó en otras PC ni se miró la imagen en movimiento. Para la 940MX,
 `--mode fast` (arriba) rindió más en las rupturas.
 
+**Placa integrada Intel: probar `PS2_GPU_HW=1` (F-0201).** Es una variable de entorno, no una opción, y sigue apagada por defecto. En una HD 620
+(driver 24.20.100.6292), en la pelea de Tauro y sin tope, dio 74 a 77 cuadros por segundo; el camino por defecto no terminó la misma prueba en 180 s.
+Si `PS2_GPU_HW=1` falla, `gl1` (OpenGL 1.1) dio 66, con una imagen menos fiel. `gdi`, unos 6: solo como último recurso. En la 940MX con ventana
+el camino por defecto fue algo más rápido (82 contra 77): ahí no hace falta cambiar nada. Con Vulkan y un driver Intel viejo el programa apaga solo una función
+de la placa que se relacionó con una caída; el log lo dice (`dual-source blending off`).
+
 ## Niveles de `--fps`
 
 | Valor | Qué hace | Variable que fija |
@@ -74,9 +80,28 @@ Todas están **apagadas por defecto en `ps2run`**: sin ellas, el juego es idént
 | `--widescreen` | (sin valor) | | Pantalla ancha 16:9 de verdad: se ve más arena a los lados y los modelos, el marcador y los menús conservan su proporción (F-0159). Hasta el 2026-12-10 solo estiraba la imagen. La pelea es la misma que en 4:3. |
 | `--res-scale` | `1`, `2`, `3`, `4` | `PS2_SCALE` | Resolución interna: 1x es la de la PS2. Más alto da bordes más finos y cuesta mucha GPU. **En la GeForce 940MX de pruebas, 2x y 3x perdieron el dispositivo gráfico en la pelea de Hyoga (fotograma ~6380 y ~6840) y la imagen se quedó negra**: pensado para una GPU potente. |
 | `--audio-hd` | (sin valor) | `PS2_AUDIO_HD=1` | Audio HD: lo que llega al altavoz se mezcla en `float32` con interpolación Catmull-Rom (en vez de la línea recta del chip) y un limitador suave en lugar del recorte de 16 bits. El chip de sonido de la consola (voces, envolventes, reverb, memoria de sonido, avisos al juego) no se toca: el juego ve lo mismo. **No es idéntico a la PS2.** |
+| `--light-particles` | (sin valor) | `PS2_LIGHT_PARTICLES=1` | Partículas livianas: filtra parte del polvo y los escombros que dibuja el juego (menos relleno de pantalla). Mejora los f/s en placas de video viejas (F-0110: GeForce 940MX 31.1 a 34.4, Intel HD 620 12.5 a 14.0 en el pilar de Tauro). En `saintseiya.ini`: `efectos_ligeros = si`; en el launcher: Gráficos > Efectos ligeros. Cambia lo que se ve: es opcional. |
 | `--fps-counter` | (sin valor) | `PS2_FPS_COUNTER=1` | Contador de cuadros por segundo arriba a la izquierda de la ventana, una vez por segundo. Por lectura del código (no probado en pantalla), se esconde mientras el menú rápido (F1) o un aviso están abiertos. |
 
 **El launcher** (v0.8) guarda en `saintseiya.ini` el contador de FPS (apagado por defecto; `contador_fps`), la resolución interna 1x-4x, 50/60 FPS y el audio HD; no tiene perfiles. Con el contador encendido la imagen no es idéntica en píxeles a la referencia.
+
+## Mod de gráficos: brillo, daño y sangre (`saintseiya.exe`, F-0261)
+
+Tres interruptores independientes, **apagados de fábrica**. Están en el launcher (pestaña **Mod de gráficos**), en `saves/saintseiya.ini` y en la línea
+de órdenes. Valen al volver a abrir el juego, no a mitad de una pelea.
+
+| Launcher | `saintseiya.ini` | Línea de órdenes | Qué hace |
+|---|---|---|---|
+| Brillo de las armaduras | `brillo_armaduras = si` | `--brillo on` | Reflejo metálico. Solo toca las armaduras: ni el marcador ni el escenario. |
+| Intensidad del brillo | `brillo_intensidad = 0..100` | `--brillo 0..100` | Cuánto de ese reflejo se pone sobre el del juego. 100 es el brillo completo; 0 lo apaga. |
+| Daño de las armaduras | `danio_armaduras = si` | `--danio on` | Grietas según la vida perdida, la marca de cada golpe fuerte y pedazos que se sueltan. |
+| Sangre | `sangre = si` | `--sangre on` | Gotas y manchas en los ataques que hacen sangrar. |
+
+- Necesitan Vulkan o Direct3D 12. Con OpenGL 3.3, GDI u OpenGL 1.1 quedan apagados y el registro lo dice.
+- Con cualquiera de los tres encendido el juego se dibuja con `PS2_GPU_HW=1`, `PS2_NATIVE_RENDER=1`, `PS2_NATIVE_VIF=1` y
+  `PS2_NATIVE_MALLAS=1`. Con los tres apagados no se toca ninguna de esas variables. Una que ya venga puesta en el entorno manda.
+- **La resolución interna queda en 1x** mientras alguno esté encendido, aunque se elija 2x o más: la placa dibuja así las armaduras.
+- Son solo dibujo: no cambian la pelea ni la memoria del juego.
 
 ## Texturas HD y vista nítida (F-0099)
 
@@ -107,7 +132,7 @@ demostrada con las voces.
 
 | Opción | Variable | Qué hace |
 |---|---|---|
-| `--custom-audio <carpeta>` | `PS2_CUSTOM_AUDIO=<carpeta>` | Cada archivo `<id>.wav`, `<id>.ogg` o `<id>.adx` de la carpeta reemplaza a la entrada `<id>` de `DATA/AFSDATA.AFS`. Apagada por defecto. |
+| `--custom-audio <carpeta>` | `PS2_CUSTOM_AUDIO=<carpeta>` | Cada archivo `<id>.wav`, `<id>.ogg`, `<id>.flac` o `<id>.adx` de la carpeta reemplaza a la entrada `<id>` de `DATA/AFSDATA.AFS`. Apagada por defecto. |
 | — | `PS2_AFS_LOG=<archivo>` | Anota el id de cada entrada que el juego lee del disco (una línea cada vez que cambia). Sirve para saber qué audio reemplazar. |
 
 En el launcher: casilla «Audio propio»; la carpeta es `audio` junto a la memory card.
@@ -118,7 +143,10 @@ En el launcher: casilla «Audio propio»; la carpeta es `audio` junto a la memor
   sin él solo sirven `.wav` y `.adx`. `.adx`: se usa tal cual y debe tener los mismos canales que el original.
 - `.wav` y `.ogg` se convierten a ADX con los canales y la frecuencia del original (la conversión de frecuencia es lineal, sin filtro).
   ADX comprime con pérdida. En un `.adx` propio la frecuencia y el bucle son los del archivo.
-- Si dos archivos nombran el mismo id se usa uno (primero `.adx`, después `.wav`, después `.ogg`) y se avisa; si ese falla, no se
+- `.flac`: 8 a 24 bits, se trata igual que un `.wav`. Lo aceptan `ps2run --custom-audio` (F-0208), el ejecutable nativo
+  (`saintseiya.exe`, con `PS2_CUSTOM_AUDIO` o la carpeta `mods/audio` junto a los datos) y la cascada de mods. En `ps2run` hay que usar
+  la opción: con la variable sola, el `.flac` no se lee.
+- Si dos archivos nombran el mismo id se usa uno (primero `.adx`, después `.wav`, después `.ogg`, después `.flac`) y se avisa; si ese falla, no se
   prueba con el otro.
 - Puede ser más largo o más corto que el original. No comprobamos que las escenas esperen al final de una voz más larga: conviene
   respetar la duración original.
@@ -145,3 +173,9 @@ Sin esta opción, `--fps 60` (o más) **acelera el juego**: cada cuadro emulado 
 - **QTE:** en el de resurrección de Atena (pelea Hyoga contra Hyoga), con entrada scriptada, el juego responde igual con y sin la opción (RAM idéntica). No mide la reacción de una persona. No se probaron otros QTE.
 - **Bajones que esta opción no arregla** (pasan igual en nativo en la PC de pruebas, GeForce 940MX; mejora pendiente, ver el roadmap del README): pilar destruido 27–35 f/s (con cuadros de hasta ~80–100 ms), menú principal 35–42, selección de personaje 40–42, título 36–38.
 - **No verificado:** topes de 120 Hz o más en pantalla (el monitor de pruebas es de 60 Hz) y la combinación con `--res-scale 2` o más.
+
+## `PS2_DISC_RAM`: los archivos de los luchadores en memoria (`saintseiya.exe`, F-0236)
+
+Variable de entorno, apagada por defecto. `1` = tope de 256 MB; un número mayor = ese tope en MB (hasta 1024). Guarda en RAM los archivos chicos
+que el juego lee y, en 3V3, trae los de los seis luchadores en otro hilo apenas se conocen los equipos. En ONLINE la puede usar un lado solo.
+`PS2_DISC_STATS=1` escribe una línea `[disco] tanda:` por cada grupo de lecturas; `2`, además, una por lectura del disco.

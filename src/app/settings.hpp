@@ -8,6 +8,7 @@
 #include <map>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace app {
@@ -41,7 +42,13 @@ struct Settings {
     std::vector<std::string> mods;                   // carpetas activas de mods/, la de más prioridad primero
     bool fps_counter = false;  // contador de imágenes por segundo arriba a la izquierda
     bool audio_hd = false;     // mezcla en coma flotante con limitador suave (PS2_AUDIO_HD); el estado del chip de sonido no cambia
+    bool light_particles = false;  // como --light-particles: polvo y escombros mas livianos (PS2_LIGHT_PARTICLES)
     bool keyboard_p2 = false;  // como --teclado-2p
+    // Mod de graficos: tres interruptores independientes, apagados de fabrica (F-0261). Necesitan dibujar por la placa: no andan con opengl, gdi ni gl1.
+    bool armor_sheen = false;                   // brillo metalico de las armaduras
+    std::uint32_t armor_sheen_percent = 100;    // su intensidad, de 0 a 100
+    bool armor_damage = false;                  // grietas, marcas de los golpes y pedazos que se sueltan
+    bool blood = false;                         // sangre de los ataques que hacen sangrar
     std::map<std::string, std::string> keys;  // teclas del jugador 1 cambiadas: botón (platform::kKeyButtons) -> nombre de la tecla en SDL
     friend bool operator==(const Settings &, const Settings &) = default;
 };
@@ -71,6 +78,10 @@ std::optional<Look> parse_look(const std::string &text);  // "nitida", "pixeles"
 const char *look_name(Look look);
 Look next_look(Look look);
 std::uint32_t look_code(Look look);  // lo que espera ps2::set_video_options
+
+std::optional<std::uint32_t> parse_percent(const std::string &text);  // de 0 a 100
+// Las variables del runtime que encienden el mod de graficos segun las opciones; vacia con los tres apagados.
+std::vector<std::pair<std::string, std::string>> armor_switches(const Settings &s);
 
 // La proporción a la que se dibuja: en 4:3, 4/3; en 16:9, la de la ventana entre 4/3 y 21/9 (fuera de eso quedan bandas negras).
 float picture_aspect(Aspect aspect, std::uint32_t width, std::uint32_t height);

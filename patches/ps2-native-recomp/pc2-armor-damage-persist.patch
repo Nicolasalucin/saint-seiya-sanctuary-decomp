@@ -1,0 +1,118 @@
+diff --git a/runtime/src/vu_native.cpp b/runtime/src/vu_native.cpp
+--- a/runtime/src/vu_native.cpp
++++ b/runtime/src/vu_native.cpp
+@@ -430,6 +430,7 @@
+ // PS2_ARMOR_DAMAGE and PS2_BBA_BLOOD (gs/sheen.hpp). They read the fight in the game's memory as VU1 draws, so with more than one thread
+ // the picture can change by a frame from run to run; with one, it is the same every time.
+ std::atomic<std::uint32_t> g_frames{0};  // V-blanks: the age of the blood
++std::atomic<bool> g_fresh{false};  // the fight was thrown away or made anew since VU1 last looked at it
+ 
+ struct Mark {  // where a blow fell, in the space of the bone that carries that vertex: 16 bytes, 15 of them for each fighter
+     float p[3];
+@@ -440,7 +441,8 @@
+ 
+ struct Fighter {
+     std::uint32_t base = 0, id = 0, bba = 0, hits = 0;  // hits: the Big Bang Attacks it took
+-    float hp = 100.0f, last = -1.0f, root[3]{}, toward[3]{}, height = 0.0f, top = 0.0f;
++    float hp = 100.0f, worst = 100.0f, last = -1.0f;  // worst: the least life it has had in this fight; coming back to life repairs nothing
++    float root[3]{}, toward[3]{}, height = 0.0f, top = 0.0f;
+     float aim = 0.0f, lift = 0.6f;  // where on the trunk the pending blow lands: across, and how far up
+     std::uint32_t topframe = 0;
+     float slide[20][2]{};  // where it was, by V-blank, since it began to bleed  // toward: the rival, flat; height: the mean of its vertices
+@@ -450,6 +452,7 @@
+     std::uint32_t count = 0, next = 0, blood = 0, seed = 0, drawn = ~0u, armed = 0;  // blood: the frame of the last Big Bang Attack it
+     // took, + 1; armed: the V-blank + 1 when one began
+     int pending = 0;  // packets left to find the vertex nearest the blow
++    bool settled = false;  // its life has moved since the fight began: until then it can be what the last one left
+     bool spill = false;  // the blow that is pending also bleeds
+     float best = -1e30f, at[3]{}, local[3]{}, spot[3]{}, down[3]{};  // spot: where the blood flies from
+     std::uint16_t bone = 0;
+@@ -473,17 +476,41 @@
+ 
+ // The fight: its two fighters (combat+276, a team every 132 bytes, the first one at +64), their life (+16316, 0 to 100), who they are
+ // (+1078), where they stand (the matrix at +480) and the Big Bang Attacks they took (+16996).
++//
++// The marks and the cracks last the whole fight: a K.O., getting up again and the next round leave them. A side starts clean when
++// another character takes its place, and both do in a new fight; but a fighter who goes on against another rival with the life it had
++// left (fights in a row) is still the same one, and keeps them.
+ bool fight() {
+     const std::uint32_t combat = ram<std::uint32_t>(0x4EE0C8);
+     if (!combat) return false;
++    std::uint32_t bases[2], ids[2];
++    for (int t = 0; t < 2; ++t) {
++        bases[t] = ram<std::uint32_t>(combat + 276 + 132 * t + 64);
++        if (!bases[t]) return false;
++        ids[t] = ram<std::uint16_t>(bases[t] + 1078);
++    }
++    const bool fresh = g_fresh.exchange(false);
++    bool keep[2];
++    for (int t = 0; t < 2; ++t)
++        keep[t] = ids[t] == g_fighters[t].id && (!fresh || (ids[t ^ 1] != g_fighters[t ^ 1].id && ram<float>(bases[t] + 16316) < 99.9f));
++    for (int t = 0; t < 2; ++t) {
++        Fighter &f = g_fighters[t];
++        if (keep[t] && bases[t] == f.base && !fresh) continue;
++        static const bool log = std::getenv("PS2_ARMOR_DAMAGE_LOG") != nullptr;
++        if (log)
++            std::fprintf(stderr, "[limpia] cuadro %u luchador %d %s: id %u -> %u, base %08X -> %08X, pelea nueva %d, marcas %u, peor vida %.1f\n", g_frames.load(), t,
++                         keep[t] ? "sigue" : "limpio", f.id, ids[t], f.base, bases[t], fresh, f.count, f.worst);
++        if (!keep[t]) f = Fighter{};
++        f.base = bases[t], f.id = ids[t], f.last = -1.0f;  // learn its life and its count of attacks again
++    }
+     static const char *const forced = std::getenv("PS2_ARMOR_DAMAGE_HP");  // a fixed life for both, to look at a stage
+     for (int t = 0; t < 2; ++t) {
+         Fighter &f = g_fighters[t];
+-        const std::uint32_t base = ram<std::uint32_t>(combat + 276 + 132 * t + 64);
+-        if (base != f.base) f = Fighter{}, f.base = base;
+-        if (!base) return false;
++        const std::uint32_t base = f.base;
+         f.hp = forced ? static_cast<float>(std::atof(forced)) : ram<float>(base + 16316);
+-        f.id = ram<std::uint16_t>(base + 1078);
++        if (forced || f.last < 0.0f || f.hp == f.last) f.settled |= forced != nullptr;
++        else if (!f.settled) f.settled = true, f.worst = f.hp;  // a rematch opens with the life the last fight ended with, and then fills it
++        if (f.settled) f.worst = std::min(f.worst, f.hp);
+         for (int i = 0; i < 3; ++i) f.root[i] = ram<float>(base + 480 + 48 + 4 * i);
+     }
+     for (int t = 0; t < 2; ++t) {
+@@ -491,7 +518,6 @@
+         float x = rival.root[0] - f.root[0], z = rival.root[2] - f.root[2];
+         const float length = std::sqrt(x * x + z * z);
+         if (length > 1e-4f) f.toward[0] = x / length, f.toward[1] = 0.0f, f.toward[2] = z / length;
+-        if (f.hp >= 99.9f && f.last >= 0.0f && f.last < 99.9f) f.count = f.next = f.hits = 0, f.blood = f.armed = 0;  // a new round
+         const std::uint32_t bba = ram<std::uint32_t>(f.base + 16996);
+         const bool big = bba != f.bba && bba != 0 && f.last >= 0.0f;  // the first look only learns the value
+         f.bba = bba;
+@@ -513,7 +539,16 @@
+ 
+ }  // namespace
+ 
+-void tick() { g_frames.fetch_add(1, std::memory_order_relaxed); }
++void tick() {
++    g_frames.fetch_add(1, std::memory_order_relaxed);
++    if (!gs::armor_damage() && !gs::bba_blood()) return;
++    // Leaving for the menu puts the fight's pointer at 0 until the next is made. A rematch keeps the same one: it comes after phase 4, the
++    // pose of who won and the menu under it. A K.O. and getting up again are phases 1 and 3, so they are the same fight.
++    static std::uint32_t seen = 0, before = 0;
++    const std::uint32_t combat = ram<std::uint32_t>(0x4EE0C8), phase = combat ? ram<std::uint32_t>(combat) : 0;
++    if (combat != seen || (before == 4 && phase != 4)) g_fresh = true;
++    seen = combat, before = phase;
++}
+ 
+ namespace {
+ 
+@@ -546,13 +581,13 @@
+     Fighter &f = g_fighters[d[1] < d[0] ? 1 : 0];
+     static const bool log = std::getenv("PS2_ARMOR_DAMAGE_LOG") != nullptr;
+     if (log && (g_shown++ % 401) == 0)
+-        std::fprintf(stderr, "[dano] cuadro %u luchador %d d=%.2f/%.2f v0=%.2f,%.2f,%.2f raiz=%.2f,%.2f,%.2f vida=%.1f id=%u bba=%u marcas=%u golpes=%u "
++        std::fprintf(stderr, "[dano] cuadro %u luchador %d d=%.2f/%.2f v0=%.2f,%.2f,%.2f raiz=%.2f,%.2f,%.2f vida=%.1f peor=%.1f id=%u bba=%u marcas=%u golpes=%u "
+                      "local=%.2f fase=%u accion=%04X base=%08X\n",
+                      g_frames.load(), d[1] < d[0], std::sqrt(d[0]), std::sqrt(d[1]), world[0], world[1], world[2], f.root[0], f.root[1], f.root[2],
+-                     f.hp, f.id, f.bba, f.count, f.hits, g_widest, ram<std::uint32_t>(ram<std::uint32_t>(0x4EE0C8)), ram<std::uint16_t>(f.base + 16818), f.base);
++                     f.hp, f.worst, f.id, f.bba, f.count, f.hits, g_widest, ram<std::uint32_t>(ram<std::uint32_t>(0x4EE0C8)), ram<std::uint16_t>(f.base + 16818), f.base);
+     f.height += 0.05f * (world[1] - f.height);
+     if (f.topframe != g_frames.load()) f.topframe = g_frames.load(), f.top *= 0.98f;  // the highest point seen of late, over the feet (y down), let go slowly when it crouches
+-    const std::uint32_t stage = std::min<std::uint32_t>(3u, (f.hp < 25.0f ? 3u : f.hp < 50.0f ? 2u : f.hp < 75.0f ? 1u : 0u) + f.hits);
++    const std::uint32_t stage = std::min<std::uint32_t>(3u, (f.worst < 25.0f ? 3u : f.worst < 50.0f ? 2u : f.worst < 75.0f ? 1u : 0u) + f.hits);
+     const bool damage = gs::armor_damage() != 0;
+     for (std::uint32_t k = 0; k < n; ++k) {
+         const std::uint16_t b = place(k, local, world);

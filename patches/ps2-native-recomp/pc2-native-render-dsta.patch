@@ -1,0 +1,162 @@
+diff --git a/runtime/src/gs/gpu/hwdraw.cpp b/runtime/src/gs/gpu/hwdraw.cpp
+--- a/runtime/src/gs/gpu/hwdraw.cpp
++++ b/runtime/src/gs/gpu/hwdraw.cpp
+@@ -571,6 +571,11 @@
+     return true;
+ }
+ 
++// PS2_NATIVE_RENDER=1 on the live path: shapes whose blend factor is the alpha already in the picture may also write that alpha. They are drawn in segments in which no
++// two shapes touch the same pixel, and the picture's shadow copy (where the shader reads the factor) is made again between one segment and the next.
++bool g_dsta_write = false;
++inline bool own_alpha(const Look &l) { return g_dsta_write && l.dst_a && (l.alpha_two || (l.mask & 8u)); }
++
+ Look classify(const std::uint32_t *s, bool decodable) {
+     Look l;
+     const std::uint32_t flags = s[0], modes = s[7], fpsm = s[3];
+@@ -620,7 +625,7 @@
+             return l;
+         }
+         if (!blend_of(s, l)) return l;
+-        if (l.dst_a && (!g_direct || fpsm > 1 || (l.mask & 8u))) {  // the draw would change the factor of the shapes after it, or the picture does not hold it
++        if (l.dst_a && (!g_direct || fpsm > 1 || ((l.mask & 8u) && !g_dsta_write))) {  // the draw would change the factor of the shapes after it, or the picture does not hold it
+             l.why = "blend factor is destination alpha";
+             return l;
+         }
+@@ -782,7 +787,7 @@
+             const std::size_t at = static_cast<std::size_t>(y) * 2048u + static_cast<std::size_t>(x);
+             std::uint32_t &st = g_stampw[at];
+             if ((st >> 1) == serial) {
+-                if (!g_indep_depth) return false;
++                if (!g_indep_depth || zt == 3) return false;  // 3: any shared pixel is a conflict (own_alpha)
+                 ++g_ov_pixels;
+                 if (zp == g_stampz[at]) ++g_tie_pixels;
+                 else if (zp < g_stampz[at]) ++g_behind_pixels;
+@@ -846,6 +851,7 @@
+             __m256 newz = zp;
+             __m256i newg = _mm256_castps_si256(_mm256_and_ps(vsloped, _mm256_castsi256_ps(ones_i)));  // 1 where the new depth is sloped
+             if (_mm256_movemask_ps(hit) != 0) {
++                if (zt == 3) return false;  // any shared pixel is a conflict (own_alpha)
+                 const __m256 gold = _mm256_castsi256_ps(_mm256_cmpeq_epi32(_mm256_and_si256(word, ones_i), ones_i));
+                 if (zt != 0) {
+                     const __m256 margin = _mm256_and_ps(_mm256_or_ps(vsloped, gold), one);
+@@ -1012,7 +1018,7 @@
+     j->shapes.reset(new Stamp[j->capacity]);
+     std::memcpy(j->shapes.get(), buffered.data(), buffered.size() * sizeof(Stamp));
+     j->count.store(static_cast<std::uint32_t>(buffered.size()), std::memory_order_release);
+-    j->ztest = run.look.ztest;
++    j->ztest = own_alpha(run.look) ? 3u : run.look.ztest;
+     buffered.clear();
+     run.job = j;
+     run.job_first.push_back(first);
+@@ -1097,15 +1103,16 @@
+ // The check's part of one shape of a run, the same for the shapes of draw() and the shapes batch() walks itself. `room` = the size the next chunk may have.
+ inline void feed_check(Run &run, std::vector<Stamp> &buffered, const std::uint32_t *r, std::uint32_t room) {
+     const Look &l = run.look;
+-    if (!(split_draws(l) && g_indep)) return;
++    const bool own = own_alpha(l);  // a shape reads the alpha an earlier one wrote: any overlap counts, whatever the depth
++    if (!((split_draws(l) || own) && g_indep)) return;
+     const float z = static_cast<float>(r[24]);  // the exact check is made when the run closes, and not at all for a flat run
+     if (run.shapes == 1) run.flat_z = z;
+     if (z != run.flat_z || ((r[1] & 3u) == 0 && (f(r[25]) != 0.0f || f(r[26]) != 0.0f))) run.flat = false;
+-    if (l.ztest != 0) {  // the test "always" never depends on an earlier shape
++    if (l.ztest != 0 || own) {  // the test "always" never depends on an earlier shape
+         if (run.job) add_check(run, stamp_of(r), room);
+         else {
+             buffered.push_back(stamp_of(r));
+-            if (!(run.flat && l.ztest <= 1)) start_check(run, buffered, room);  // not flat any more: the check starts and runs beside the walk
++            if (own || !(run.flat && l.ztest <= 1)) start_check(run, buffered, room);  // not flat any more: the check starts and runs beside the walk
+         }
+     }
+ }
+@@ -2957,7 +2964,7 @@
+     std::uint64_t loads = 0, load_px = 0, stores = 0, store_px = 0, store_zs = 0, load_zs = 0, clear_loads = 0, clear_stores = 0, growths = 0, evictions = 0, display_card = 0, display_memory = 0, state_drops = 0;
+     std::uint64_t by_reader = 0, by_writer = 0, by_overlap = 0, by_read = 0, by_load = 0, by_grow = 0, by_painter = 0, by_eager = 0, by_other = 0;
+     std::uint64_t fallbacks = 0;
+-    std::uint64_t fed_other = 0, fed_self = 0, copy_px = 0, fed_refused = 0, top_byte_kept = 0;  // batches that sampled another picture, or a copy of their own, instead of a write-back; refused: a picture was there but a rule said no
++    std::uint64_t fed_other = 0, fed_self = 0, copy_px = 0, fed_refused = 0, top_byte_kept = 0, dsta_copies = 0;  // batches that sampled another picture, or a copy of their own, instead of a write-back; refused: a picture was there but a rule said no
+     std::map<std::string, std::uint64_t> refused;
+     std::map<std::string, std::pair<std::uint64_t, std::uint64_t>> kinds;  // PS2_GPU_HW_LOG=1: what the card draws (target, depth use, texture, blend), batches and shapes
+ };
+@@ -3388,7 +3395,7 @@
+     std::uint32_t sc0 = 0, sc1 = 0, shapes = 0;
+     std::uint64_t pix = 0;  // the pixels of the boxes of the run's shapes, what the check costs (about a nanosecond for each)
+     float flat_z = 0;
+-    const auto heavy = [&] { return open && shapes > g_indep_max && pix > g_indep_pix && split_draws(cl) && cl.ztest != 0 && !(flat && cl.ztest <= 1); };
++    const auto heavy = [&] { return open && shapes > g_indep_max && pix > g_indep_pix && (own_alpha(cl) || (split_draws(cl) && cl.ztest != 0 && !(flat && cl.ztest <= 1))); };
+     for (std::uint32_t i = 0; i < b.prim_count; ++i) {
+         const std::uint32_t *r = b.prims + static_cast<std::size_t>(i) * kPrimWords;
+         if (r[0] >= nset) return false;  // the main loop refuses the batch
+@@ -3403,7 +3410,7 @@
+         if (++shapes == 1) flat_z = z;
+         pix += static_cast<std::uint64_t>((r[3] & 0xFFFFu) - (r[2] & 0xFFFFu) + 1u) * ((r[3] >> 16) - (r[2] >> 16) + 1u);
+         if (z != flat_z || ((r[1] & 3u) == 0 && (f(r[25]) != 0.0f || f(r[26]) != 0.0f))) flat = false;
+-        if (shapes > g_indep_max && pix > g_indep_pix && (!flat || cl.ztest > 1) && split_draws(cl) && cl.ztest != 0) return true;  // decided: a run that is not flat stays so
++        if (shapes > g_indep_max && pix > g_indep_pix && (own_alpha(cl) || ((!flat || cl.ztest > 1) && split_draws(cl) && cl.ztest != 0))) return true;  // decided: a run that is not flat stays so
+     }
+     return heavy();
+ }
+@@ -3962,6 +3969,10 @@
+             }
+             LOp &o = push_op(LOp::Draw, &G);
+             o.src = da ? &G : S ? S->g.get() : nullptr;
++            if (da && g_dsta_write) {  // the box to copy again when shapes of the stretch write the alpha
++                const Rect c = clipped(G, B);
++                if (!c.empty()) o.rect[0] = static_cast<std::uint32_t>(c.x0), o.rect[1] = static_cast<std::uint32_t>(c.y0), o.rect[2] = static_cast<std::uint32_t>(c.x1 - c.x0 + 1), o.rect[3] = static_cast<std::uint32_t>(c.y1 - c.y0 + 1);
++            }
+             o.run_first = at;
+             o.run_count = to - at;
+             at = to;
+@@ -4622,6 +4633,7 @@
+             WGPURenderPipeline cur_pipe = nullptr;
+             std::uint32_t cur_sc[4] = {~0u, ~0u, ~0u, ~0u};
+             double cur_bc = -1.0;
++            bool shadow_old = false;  // the picture's alpha changed after its shadow copy was made
+             for (;;) {
+             for (std::uint32_t ri = cur_op->run_first; ri < cur_op->run_first + cur_op->run_count; ++ri) {
+                 Run &r = LV.runs[ri];
+@@ -4647,6 +4659,29 @@
+                     }
+                 };
+                 const auto piece = [&](std::uint32_t first, std::uint32_t vertices) {
++                    if (shadow_old && r.look.dst_a && cur_op->rect[2]) {  // the last segment wrote the alpha this one reads: its copy is made again, between two passes
++                        wgpuRenderPassEncoderEnd(rp);
++                        wgpuRenderPassEncoderRelease(rp);
++                        WGPUTexelCopyTextureInfo from = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT, to = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
++                        from.texture = g.color;
++                        from.origin = {cur_op->rect[0], cur_op->rect[1], 0};
++                        to.texture = g.shadow;
++                        to.origin = from.origin;
++                        const WGPUExtent3D size = {cur_op->rect[2], cur_op->rect[3], 1};
++                        wgpuCommandEncoderCopyTextureToTexture(enc, &from, &to, &size);
++                        rp = memlog::begin_render(enc, &rd);
++                        wgpuRenderPassEncoderSetVertexBuffer(rp, 0, LV.vbuf, 0, WGPU_WHOLE_SIZE);
++                        wgpuRenderPassEncoderSetBindGroup(rp, 0, src_group_of(g, g), 0, nullptr);
++                        wgpuRenderPassEncoderSetScissorRect(rp, r.scissor[0], r.scissor[1], r.scissor[2], r.scissor[3]);
++                        if (cur_bc != -1.0) {
++                            const WGPUColor bc = {cur_bc, cur_bc, cur_bc, cur_bc};
++                            wgpuRenderPassEncoderSetBlendConstant(rp, &bc);
++                        }
++                        cur_pipe = nullptr;
++                        ++LV.st.dsta_copies;
++                        LV.st.copy_px += static_cast<std::uint64_t>(cur_op->rect[2]) * cur_op->rect[3];
++                    }
++                    shadow_old = own_alpha(r.look);
+                     if (r.look.alpha_two && !g_dual) draw(false, true, first, vertices);  // the alpha channel first (it only tests depth), then colour (which writes it)
+                     draw(false, false, first, vertices);
+                     if (r.look.two_pass) draw(true, false, first, vertices);
+@@ -4781,6 +4816,7 @@
+     std::fprintf(stderr, "[hw-live] textures that are pictures on the card (PS2_GPU_HW_FEEDBACK=%d): %llu batches sampled another picture, %llu a copy of their own (%llu px copied), %llu refused (written back); %llu 24-bit pictures left on the card for textures of the top byte\n", g_feedback,
+                  static_cast<unsigned long long>(s.fed_other), static_cast<unsigned long long>(s.fed_self), static_cast<unsigned long long>(s.copy_px), static_cast<unsigned long long>(s.fed_refused),
+                  static_cast<unsigned long long>(s.top_byte_kept));
++    if (g_dsta_write) std::fprintf(stderr, "[hw-live] destination alpha written by the card: %llu copies of the picture made between two segments\n", static_cast<unsigned long long>(s.dsta_copies));
+     std::fprintf(stderr, "[hw-live] pipelines: %llu made in the background, %llu failed, %llu setups waited for one\n[hw-live] loads %llu colour (%llu px) %llu depth; write-backs %llu colour (%llu px) %llu depth; growths %llu evictions %llu state drops %llu; cleared depth: %llu loads and %llu write-backs saved\n", static_cast<unsigned long long>(g_async_done), static_cast<unsigned long long>(g_async_failed), static_cast<unsigned long long>(g_waited_routes), static_cast<unsigned long long>(s.loads),
+                  static_cast<unsigned long long>(s.load_px), static_cast<unsigned long long>(s.load_zs), static_cast<unsigned long long>(s.stores), static_cast<unsigned long long>(s.store_px),
+                  static_cast<unsigned long long>(s.store_zs), static_cast<unsigned long long>(s.growths), static_cast<unsigned long long>(s.evictions), static_cast<unsigned long long>(s.state_drops),
+@@ -4897,6 +4933,7 @@
+     g_indep = os::env("PS2_GPU_HW_INDEP") != "0";
+     g_indep_depth = os::env("PS2_GPU_HW_INDEP") != "3";
+     g_indep_exact = false;
++    g_dsta_write = g_indep && std::atoi(os::env("PS2_NATIVE_RENDER").c_str()) != 0 && os::env("PS2_NATIVE_RENDER_DSTA") != "0";  // PS2_NATIVE_RENDER_DSTA=0: those shapes stay with the painter
+     g_indep_max = g_pool || os::env("PS2_ONE_THREAD").empty() ? ~0u : 0u;  // every run is checked; with one thread the check would be paid in full, so long runs go to the painter
+     g_indep_pix = 0;
+     g_stamp_scalar = os::env("PS2_GPU_HW_STAMP") == "scalar";

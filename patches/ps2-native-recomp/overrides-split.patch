@@ -1,0 +1,13 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -113,6 +113,9 @@
+         runtime/src/iop/romdir.cpp
+         runtime/src/iop/cdvdfsv.cpp)
+     target_compile_options(ps2runtime PRIVATE -Wall -Wextra)
++    # overrides.cpp partido en unidades (tools/run/split_overrides.py): las partes se compilan en paralelo
++    file(GLOB PS2_OVERRIDE_PARTS CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/runtime/src/overrides_part_*.cpp)
++    target_sources(ps2runtime PRIVATE ${PS2_OVERRIDE_PARTS})
+     # Ogg Vorbis for --custom-audio: used when the file is there. The glob is checked on every build, so fetching it later rebuilds
+     file(GLOB PS2_STB_VORBIS CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/third_party/stb/stb_vorbis.c)
+     if(PS2_STB_VORBIS)

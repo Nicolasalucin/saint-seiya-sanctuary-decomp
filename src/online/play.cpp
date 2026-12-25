@@ -566,7 +566,7 @@ void Play::open_room(bool lan) {
         std::fprintf(stderr, "[online] %s\n", e.what());
         return stop("PORT " + std::to_string(options_.port) + " IN USE");
     }
-    lobby_ = std::make_unique<net::Lobby>(*socket_, options_.build, start_digest_, std::nullopt, seconds());
+    lobby_ = std::make_unique<net::Lobby>(*socket_, options_.build, start_digest_, std::nullopt, seconds(), options_.characters);
     lobby_->set_rules(rules_);
     lobby_->answer_lan(lan);
     if (lan) lobby_->seek_rooms(options_.port, std::nullopt);  // por si otro abrio a la vez
@@ -585,7 +585,7 @@ void Play::join_room(const net::Address &host, bool quick) {
             std::fprintf(stderr, "[online] %s\n", e.what());
             return stop("NO NETWORK");
         }
-    lobby_ = std::make_unique<net::Lobby>(*socket_, options_.build, start_digest_, host, seconds());
+    lobby_ = std::make_unique<net::Lobby>(*socket_, options_.build, start_digest_, host, seconds(), options_.characters);
     quick_ = quick;
     if (quick) lobby_->set_ready(true);
     else if (!private_ip(host.ip)) look_up();  // el anfitrion quiza necesite el codigo de este lado para abrir paso

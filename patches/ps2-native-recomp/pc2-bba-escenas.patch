@@ -1,0 +1,190 @@
+diff --git a/runtime/src/vu_wounds.inc b/runtime/src/vu_wounds.inc
+--- a/runtime/src/vu_wounds.inc
++++ b/runtime/src/vu_wounds.inc
+@@ -6,6 +6,8 @@
+ 
+ std::atomic<std::uint32_t> g_frames{0};  // V-blanks: the clock of everything here
+ std::atomic<bool> g_fresh{false};  // the fight was thrown away or made anew since VU1 last looked at it
++std::atomic<std::uint64_t> g_scene{0};  // the last cinematic: who takes it << 32, its turn << 16, what it is << 8, and 1 while it goes on
++std::atomic<std::uint32_t> g_closed{0};  // the V-blank in which it ended
+ 
+ struct Mark {  // where a blow fell, in the space of the bone that carries it
+     float p[3], own[3];  // own: the vertex it was put next to, which finds the bone again after a while without drawing
+@@ -17,24 +19,29 @@
+ 
+ struct Aim {  // a mark on its way: the packets of some frames are searched for the vertex nearest to where it should land
+     int left = 0;
+-    float best = -1e30f, across = 0.0f, lift = 1.0f, local[3]{}, near[3]{}, world[3]{}, n[3]{}, d[3]{};
++    float best = -1e30f, across = 0.0f, lift = 1.0f, tall = 0.0f, local[3]{}, near[3]{}, world[3]{}, n[3]{}, d[3]{};
+     std::uint16_t bone = 0;
+     std::uint8_t type = 0;
+     bool marks = false, spills = false;
+ };
+ 
++constexpr std::uint8_t kNothing = 255;  // Fighter::attack, out of a cinematic
+ struct Fighter {
+-    std::uint32_t base = 0, id = 0, bba = 0, hits = 0;  // hits: the Big Bang Attacks that broke its armour
++    std::uint32_t base = 0, id = 0, hits = 0;  // hits: the Big Bang Attacks that broke its armour
+     float worst = 100.0f, last = -1.0f, hp = 100.0f;  // worst: the least life in this fight; reviving repairs nothing
+     float loss = 0.0f;  // the life that blows with a mark took: the cracks grow with it
+     std::uint32_t levels = 0;  // 4 bits for each damage::Type: they only grow
+     float root[3]{}, toward[3]{}, height = 0.0f;  // toward: the rival, flat; height: the mean of its vertices (y down)
+     Mark marks[dmg::kMarks];  // the first 15 for the Scarlet Needle, the rest for others; in each part the oldest goes first
+     std::uint32_t needles = 0, others = 0, slot = 0, sent = 0;  // sent: the marks its blows sent, landed or not
+-    // V-blanks + 1: a Big Bang Attack began, one landed, the last mark, and the last one in which it did its technique
+-    std::uint32_t armed = 0, landed = 0, marked = 0, technique = 0;
++    // V-blanks + 1: a Big Bang Attack landed, the last mark, and the last one in which it did its technique
++    std::uint32_t landed = 0, marked = 0, technique = 0;
+     std::uint8_t grade = 0;  // how much armour it has lost, 0 to 3
+-    std::uint8_t variant = 0;  // which Big Bang Attack is on its way to it
++    std::uint8_t attack = kNothing;  // what the cinematic does to it: 0 to 2, which Big Bang Attack; kNothing; or else a throw
++    bool staged = false;  // in a cinematic, or its body is not back from it yet
++    std::uint32_t scene = 0;  // the turn of the last one it knows of
++    float stood = 0.0f, low = 0.0f;  // its height when it began, and the least life since then
++    float strip = 0.0f, away = 0.0f;  // the last strip drawn: how high it was, and how far from it (squared)
+     dmg::Blow blow{};
+     Aim aims[8];
+     bool settled = false;  // its life has moved since the fight began: until then it can be what the last one left
+@@ -319,6 +326,7 @@
+         if (!aim) break;
+         const std::uint32_t h = mix32((g_blows * 31u + f.needles + f.others) * 8u + i);
+         *aim = Aim{};
++        aim->tall = lands ? f.height : 0.0f;  // the mean moves with each strip: fast after a cinematic, and a needle ended up on a horn
+         aim->left = 48, aim->type = blow.type, aim->marks = blow.marks != 0 && gs::armor_damage(), aim->spills = spills && i == 0;
+         aim->across = (static_cast<float>(h & 255u) / 127.5f - 1.0f) * (count > 2 ? 2.2f : 1.4f);
+         aim->lift = (count > 2 ? 0.62f : 0.85f) + static_cast<float>(h >> 8 & 255u) / (count > 2 ? 360.0f : 640.0f);
+@@ -326,15 +334,38 @@
+     }
+ }
+ 
++// Whether the blow of a cinematic has to wait. It falls with the last pose of the cinematic still on its way here, far from where the fight goes on and
++// most times lying on the floor: there the trunk is not where the marks look for it. Two or three frames later the body is back on its feet; if it is
++// not, what it has is good after a moment.
++[[gnu::noinline]] bool staged(Fighter &f, std::uint64_t scene, std::uint32_t now) {
++    constexpr float kUp = 5.0f;  // over its root: a body that lies on the floor has nothing this high, and the first strips of one on its feet do
++    const std::uint32_t turn = static_cast<std::uint32_t>(scene >> 16) & 0xFFFFu, what = static_cast<std::uint32_t>(scene >> 8) & 255u;
++    if (turn != f.scene) {
++        f.scene = turn, f.staged = true, f.stood = f.height, f.low = f.hp;
++        f.attack = static_cast<std::uint32_t>(scene >> 32) == f.base ? static_cast<std::uint8_t>(what) : kNothing;
++        if (logging() && f.attack != kNothing && (scene & 1u))
++            std::fprintf(stderr, "[%s] cuadro %u luchador %d id %u recibe la escena %u: %u\n", what < 3 ? "bba" : "agarre", now,
++                         static_cast<int>(&f - g_fighters), f.id, turn, what);
++    }
++    if (!f.staged) return false;
++    f.hp = f.low = std::min(f.low, f.hp);  // something else can fill it while it waits
++    const std::uint32_t since = now - g_closed.load();
++    const bool stood = f.root[1] - f.stood > kUp;  // on its feet when it began: then one strip next to it tells, and that height is good again
++    const bool up = since > 2 && (stood ? f.away < 400.0f && f.root[1] - f.strip > kUp : f.root[1] - f.height > kUp);
++    if ((scene & 1u) || (!up && since < 10)) return f.last >= 0.0f;  // the first look learns its life at any time
++    if (up && stood) f.height = f.stood;  // the mean is still on its way up
++    return false;
++}
++
+ // The fight: its two fighters (combat+276, a team every 132 bytes, the first one at +64), their life (+16316, 0 to 100),
+-// who they are (+1078), where they stand (the matrix at +480), what they do (+16818: 0x801 to 0x805, the technique) and
+-// the Big Bang Attack on its way (+16996 of who takes it changes when its cinematic begins; +16962 of who does it says
+-// which one).
++// who they are (+1078), where they stand (the matrix at +480) and what they do (+16818: 0x801 to 0x805, the technique).
++// tick() sees the cinematics: the life they take falls at once, right before they end.
+ //
+ // The marks and the cracks last the whole fight: a K.O., getting up again and the next round leave them. A side starts
+ // clean when another character takes its place, and both do in a new fight; but a fighter who goes on against another
+ // rival with the life it had left (fights in a row) is still the same one, and keeps them.
+ bool fight() {
++    const std::uint64_t scene = g_scene.load(std::memory_order_acquire);  // before the lives, so that no blow of a cinematic is seen after its end
+     const std::uint32_t combat = ram<std::uint32_t>(0x4EE0C8);
+     if (!combat) return false;
+     std::uint32_t bases[2], ids[2];
+@@ -380,21 +411,16 @@
+         Fighter &f = g_fighters[t], &rival = g_fighters[t ^ 1];
+         const float x = rival.root[0] - f.root[0], z = rival.root[2] - f.root[2], length = std::sqrt(x * x + z * z);
+         if (length > 1e-4f) f.toward[0] = x / length, f.toward[1] = 0.0f, f.toward[2] = z / length;
+-        const std::uint32_t bba = ram<std::uint32_t>(f.base + 16996);
+-        if (bba != f.bba && bba != 0 && f.last >= 0.0f) {  // the first look only learns the value
+-            const int variant = ram<std::int16_t>(rival.base + 16962);
+-            f.armed = now + 1, f.variant = static_cast<std::uint8_t>(std::clamp(variant, 0, 2));
+-            if (logging()) std::fprintf(stderr, "[bba] cuadro %u luchador %d recibe de id %u: variante %d\n", now, t, rival.id, variant);
+-        }
+-        f.bba = bba;
++        if (staged(f, scene, now)) continue;
+         if (forced && !f.settled) f.settled = true, f.loss = 100.0f - f.hp, f.worst = f.hp, f.dirty = true;
+         // A rematch opens with the life the last fight ended with, and then fills it
+         if (f.last >= 0.0f && f.hp != f.last && !f.settled) f.settled = true, f.worst = std::max(f.hp, f.last);
+         if (f.last >= 0.0f && f.hp < f.last - 0.01f) {
+-            const bool lands = f.armed != 0 && now + 1 - f.armed < 1200u, again = !lands && f.landed != 0 && now + 1 - f.landed < 100u;
+-            if (lands) f.armed = 0, f.landed = now + 1;
++            const bool lands = f.attack < 3, again = !lands && f.landed != 0 && now + 1 - f.landed < 100u;
++            if (lands) f.landed = now + 1;
+             const dmg::Knight &who = dmg::knight(rival.id);
+-            if (!again) f.blow = lands ? who.bba[f.variant] : rival.technique && now + 1 - rival.technique < 120u ? who.tech : who.normal;
++            const bool technique = rival.technique && now + 1 - rival.technique < 120u;
++            if (!again) f.blow = lands ? who.bba[f.attack] : f.attack != kNothing ? dmg::kThrow : technique ? who.tech : who.normal;
+             bool big = lands;
+             if (as && !again) {
+                 if (!turn || !*turn) turn = as;
+@@ -406,11 +432,13 @@
+             }
+             if (logging())
+                 std::fprintf(stderr, "[golpe] cuadro %u luchador %d id %u de id %u: vida %.2f -> %.2f tipo %u %s%s\n", now, t, f.id,
+-                             rival.id, f.last, f.hp, static_cast<unsigned>(f.blow.type), big ? "bba" : "", again ? " sigue" : "");
++                             rival.id, f.last, f.hp, static_cast<unsigned>(f.blow.type),
++                             big ? "bba" : f.attack != kNothing ? "agarre" : "", again ? " sigue" : "");
+             strike(f, f.blow, f.last - f.hp, big, again);
+         }
+         if (f.settled) f.worst = std::min(f.worst, f.hp);
+         f.last = f.hp;
++        if (!(scene & 1u)) f.staged = false, f.attack = kNothing;  // a cinematic that took no life, or took it from who did it, leaves nothing behind
+     }
+     if (g_clock != now) {
+         for (std::uint32_t steps = std::min(now - g_clock, 8u); steps; --steps) {
+@@ -437,6 +465,20 @@
+     const std::uint32_t combat = ram<std::uint32_t>(0x4EE0C8), phase = combat ? ram<std::uint32_t>(combat) : 0;
+     if (combat != seen || (before == 4 && phase != 4)) g_fresh = true;
+     seen = combat, before = phase;
++    // A cinematic is phase 2, and each one has its turn: two in a row can be the same attack on the same fighter. The game writes who takes it (+1996) and
++    // what it is (+2000: 0 to 2, which Big Bang Attack; 9, a throw) before the phase, and wipes both with it.
++    static std::uint32_t turn = 0;
++    const std::uint64_t scene = g_scene.load(std::memory_order_relaxed);
++    if (phase == 2) {
++        const std::uint32_t taker = ram<std::uint32_t>(combat + 1996), what = ram<std::uint8_t>(combat + 2000);
++        if (taker && (!(scene & 1u) || taker != scene >> 32 || what != (scene >> 8 & 255u))) {
++            turn = turn % 0xFFFFu + 1;
++            g_scene.store(static_cast<std::uint64_t>(taker) << 32 | turn << 16 | what << 8 | 1u, std::memory_order_release);
++        }
++    } else if (scene & 1u) {
++        g_closed = g_frames.load(), g_scene.store(scene & ~std::uint64_t{1}, std::memory_order_release);
++        if (logging()) std::fprintf(stderr, "[escena] cuadro %u termina la %u\n", g_frames.load(), turn);
++    }
+ }
+ 
+ namespace {
+@@ -561,7 +603,7 @@
+     for (int t = 0; t < 2; ++t) d[t] = apart(world[0], g_fighters[t].root);
+     const int side = d[1] < d[0] ? 1 : 0;
+     Fighter &f = g_fighters[side];
+-    f.height += (f.height == 0.0f ? 1.0f : 0.05f) * (world[0][1] - f.height);
++    f.height += (f.height == 0.0f ? 1.0f : 0.05f) * (world[0][1] - f.height), f.strip = world[0][1], f.away = d[side];
+     if (logging() && (g_shown++ % 401) == 0)
+         std::fprintf(stderr, "[dano] cuadro %u luchador %d d=%.2f/%.2f raiz=%.2f,%.2f,%.2f medio=%.2f vida=%.1f peor=%.1f perdida=%.1f "
+                      "id=%u niveles=%08X golpes=%u fase=%u accion=%04X\n", g_frames.load(), side, std::sqrt(d[0]), std::sqrt(d[1]),
+@@ -574,7 +616,7 @@
+ 
+     for (Aim &a : f.aims) {
+         if (a.left <= 0) continue;
+-        const float middle = a.lift * f.height + (1.0f - a.lift) * f.root[1];
++        const float middle = a.lift * (a.tall != 0.0f ? a.tall : f.height) + (1.0f - a.lift) * f.root[1];
+         for (std::uint32_t k = 0; k < n; ++k) {  // the metal of the trunk that faces the rival, not a hand thrown at it
+             const float dx = world[k][0] - f.root[0], dz = world[k][2] - f.root[2], front = dx * f.toward[0] + dz * f.toward[2];
+             float score = std::min(front, 1.6f) - std::fabs(dx * f.toward[2] - dz * f.toward[0] - a.across) -
+diff --git a/runtime/src/gs/armor_damage_types.hpp b/runtime/src/gs/armor_damage_types.hpp
+--- a/runtime/src/gs/armor_damage_types.hpp
++++ b/runtime/src/gs/armor_damage_types.hpp
+@@ -49,6 +49,8 @@
+ inline constexpr Blow kPunch{kImpact, 1, 1, 0, 0}, kSmash{kHeavy, 2, 1, 0, 3}, kFinish{kHeavy, 5, 3, 1, 22}, kMind{kMental, 3, 0, 0, 0},
+     kSting{kNeedle, 1, 1, 0, 0}, kShock{kBolt, 3, 1, 0, 3}, kStorm{kBolt, 9, 2, 1, 20}, kFlame{kBurn, 3, 1, 0, 3}, kBlaze{kBurn, 9, 2, 1, 22},
+     kFrost{kIce, 3, 1, 0, 2}, kFreeze{kIce, 9, 2, 1, 18}, kSlash{kCut, 1, 1, 0, 2}, kSever{kCut, 5, 4, 1, 20};
++// A throw has a cinematic too, but it is no Big Bang Attack: whoever does it, the stone of the floor dents one plate and some chips fly. It never bleeds.
++inline constexpr Blow kThrow{kHeavy, 2, 1, 0, 3};
+ 
+ inline constexpr Knight kKnights[] = {
+     {0, {.78f, .80f, .86f}, kPunch, kSmash, {kFinish, kFinish, kFinish}},                                             // Seiya

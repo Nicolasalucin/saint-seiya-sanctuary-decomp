@@ -1,0 +1,545 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -90,6 +90,7 @@
+         runtime/src/dmac.cpp
+         runtime/src/vif.cpp
+         runtime/src/vu_micro.cpp
++        runtime/src/vu_native.cpp
+         runtime/src/vu_jit.cpp
+         runtime/src/vu_jit_web.cpp
+         runtime/src/live_build.cpp
+diff --git a/runtime/src/gs/gif.cpp b/runtime/src/gs/gif.cpp
+--- a/runtime/src/gs/gif.cpp
++++ b/runtime/src/gs/gif.cpp
+@@ -514,7 +514,11 @@
+ }
+ 
+ bool mesh_on() {
+-    static const bool on = [] { const char *e = std::getenv("PS2_NATIVE_MALLAS"); return e && e[0] == '1'; }();
++    static const bool on = [] {  // PS2_NATIVE_VIF (vu_native.cpp) draws through the same lists, so it turns them on for the other programs too
++        for (const char *name : {"PS2_NATIVE_MALLAS", "PS2_NATIVE_VIF"})
++            if (const char *e = std::getenv(name); e && e[0] == '1') return true;
++        return false;
++    }();
+     return on;
+ }
+ 
+@@ -525,7 +529,12 @@
+ std::map<std::uint32_t, MeshRow> g_mesh_rows;  // by entry address of the program; only the thread that runs VU1 writes them
+ }  // namespace
+ 
+-bool mesh(const std::uint8_t *data, std::uint32_t qwc, std::uint32_t entry) {
++namespace {
++static_assert(sizeof(gs::Vertex) == 40);  // kMeshBytes
++alignas(32) thread_local std::uint8_t t_mesh[kMeshBytes];
++}
++
++std::uint32_t mesh_count(const std::uint8_t *data) {
+     std::uint64_t tag, regs;
+     std::memcpy(&tag, data, 8);
+     std::memcpy(&regs, data + 8, 8);
+@@ -533,14 +542,12 @@
+     // EOP, PRE, PACKED, three registers; PRIM: a strip (4) with texture by ST (not UV)
+     constexpr std::uint64_t kMask = (1ull << 15) | (1ull << 46) | (0x107ull << 47) | (0x3Full << 58);
+     constexpr std::uint64_t kWant = (1ull << 15) | (1ull << 46) | (0x004ull << 47) | (0x0Cull << 58);
+-    const bool fits = (tag & kMask) == kWant && (regs & 0xFFFu) == 0x412u && n && n <= 341 && qwc == 1 + n * 3 && !g_scan[1].active;
+-    if (g_timed) {
+-        MeshRow &row = g_mesh_rows[entry];
+-        if (fits) ++row.lists, row.vertices += n;
+-        else ++row.other;
+-    }
+-    if (!fits) return false;
+-    alignas(16) static thread_local std::uint8_t buffer[16 + 341 * (sizeof(gs::Vertex) + 1) + 16];
++    return (tag & kMask) == kWant && (regs & 0xFFFu) == 0x412u && n <= kMeshVertices && !g_scan[1].active ? n : 0;
++}
++
++std::uint8_t *mesh_buffer() { return t_mesh; }
++
++void mesh_build(const std::uint8_t *data, std::uint32_t n, std::uint8_t *buffer) {
+     std::memcpy(buffer, data, 16);
+     gs::Vertex *v = reinterpret_cast<gs::Vertex *>(buffer + 16);
+     std::uint8_t *draws = buffer + 16 + n * sizeof(gs::Vertex);
+@@ -563,6 +570,24 @@
+         p.f = static_cast<std::uint8_t>(w[11] >> 4);
+         draws[i] = static_cast<std::uint8_t>(((w[11] >> 15) & 1u) ^ 1u);
+     }
++}
++
++bool mesh(const std::uint8_t *data, std::uint32_t qwc, std::uint32_t entry) {
++    const std::uint32_t n = mesh_count(data);
++    const bool fits = n && qwc == 1 + n * 3;
++    if (g_timed) {
++        MeshRow &row = g_mesh_rows[entry];
++        if (fits) ++row.lists, row.vertices += n;
++        else ++row.other;
++    }
++    if (!fits) return false;
++    mesh_build(data, n, t_mesh);
++    mesh_send(n);
++    return true;
++}
++
++void mesh_send(std::uint32_t n) {
++    std::uint8_t *buffer = t_mesh;
+     Held &h = g_held;
+     if (hold_here() && h.flowing && !h.masked) {  // as transfer(): what is still held goes ahead of anything new
+         h.flowing = false;
+@@ -573,10 +598,9 @@
+         gs::path1_drawing(true);
+         render(1 | kMeshFlag, buffer, n);
+         gs::path1_drawing(false);
+-        return true;
++        return;
+     }
+     gs::queue::post(gs::queue::kGif, static_cast<std::uint32_t>(1 | kMeshFlag), n, buffer, bytes);
+-    return true;
+ }
+ 
+ void mesh_report() {
+diff --git a/runtime/src/gs/gif.hpp b/runtime/src/gs/gif.hpp
+--- a/runtime/src/gs/gif.hpp
++++ b/runtime/src/gs/gif.hpp
+@@ -20,6 +20,14 @@
+ // textured triangle strip with ST, RGBAQ and XYZF2 per vertex. False, and nothing sent, for any other packet: transfer() takes it.
+ bool mesh(const std::uint8_t *data, std::uint32_t qwc, std::uint32_t entry);
+ bool mesh_on();
++// The pieces of mesh(), for a vertex list made without a packet (vu_native.cpp). The list: the 16 bytes of the GIF tag, n gs::Vertex and n
++// bytes that say which vertices draw.
++inline constexpr std::uint32_t kMeshVertices = 341;
++inline constexpr std::uint32_t kMeshBytes = 16 + (kMeshVertices + 7) * (40 + 1) + 32;
++std::uint32_t mesh_count(const std::uint8_t *tag);  // the vertices of a tag mesh() takes, or 0
++std::uint8_t *mesh_buffer();                        // of this thread, kMeshBytes long
++void mesh_build(const std::uint8_t *data, std::uint32_t n, std::uint8_t *buffer);
++void mesh_send(std::uint32_t n);  // what mesh_buffer() holds
+ void mesh_report();  // the counts of mesh() and the drawing thread's time in PATH1 packets (PS2_VU_TIME)
+ // qwc quadwords of image data that are a depth download's bytes sent back unchanged, as a ticket instead of the bytes (gs.cpp):
+ // VIF1 DIRECT data whose DMA came straight from those bytes, on the thread that runs VIF1 for real (vif.cpp).
+diff --git a/runtime/src/vu_micro.cpp b/runtime/src/vu_micro.cpp
+--- a/runtime/src/vu_micro.cpp
++++ b/runtime/src/vu_micro.cpp
+@@ -1,3 +1,4 @@
++#include "vu_native.hpp"
+ #include "vu_micro.hpp"
+ 
+ #include "gs/gif.hpp"
+@@ -1327,6 +1328,19 @@
+                 return;
+             }
+             static const bool timed = std::getenv("PS2_VU_TIME") != nullptr;
++            static const bool direct = native::on();
++            if (direct && native::known(g_entries[(pc & 16383u) >> 3].key) && !harness::active()) {
++                const std::uint64_t key = g_entries[(pc & 16383u) >> 3].key;
++                if (native::checking()) {
++                    native::check(key, g_vu1, g_vu1_mem, g_top, fn);
++                    return;
++                }
++                const std::uint64_t t0 = timed ? time_stamp() : 0;
++                if (native::run(key, g_vu1, g_vu1_mem, g_top, pc & 16383u)) {
++                    if (timed) time_note(key, time_stamp() - t0);
++                    return;
++                }
++            }
+             if (timed) {
+                 const std::uint64_t t0 = time_stamp();
+                 fn(g_vu1, g_vu1_mem);
+@@ -1677,6 +1691,7 @@
+     if (!std::getenv("PS2_VU_TIME")) return;
+     time_report();
+     gif::mesh_report();
++    native::report();
+ }
+ 
+ void state(ps2::state::Stream &s) {
+diff --git a/runtime/src/vu_native.cpp b/runtime/src/vu_native.cpp
+new file mode 100644
+--- /dev/null
++++ b/runtime/src/vu_native.cpp
+@@ -0,0 +1,359 @@
++#include "vu_native.hpp"
++
++#include "gs/gif.hpp"
++#include "gs/gs.hpp"
++#include "ps2/vu_ops.hpp"
++
++#include <immintrin.h>
++
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++
++// The programs of the 3D models (docs/CAPA2_VU1_ARRANQUE.md) written as what they compute, eight vertices at a time.
++//
++// Exactness. The VU has no infinities: its results saturate, and the compiled programs clamp every operation to copy that. Here nothing
++// is clamped: the operations are the same ones in the same order, so while no result overflows the bits are the same, and an overflow
++// cannot hide (an infinity only turns into another one or into a NaN), so the last results of each chain are looked at and a run with one
++// of them goes back to the program. Denormals read as zero, as everywhere on this thread's vector work.
++namespace ps2::vu::native {
++
++namespace {
++
++constexpr std::uint64_t kSkinless = 0x0284B2EEA31261D6ull;  // position by two matrices, colour and fog from the packet, culling
++
++struct Count {
++    std::uint64_t key, runs = 0, vertices = 0, clips = 0, range = 0, shape = 0, checked = 0, wrong = 0;
++};
++Count g_counts[] = {{kSkinless}};  // only the thread that runs VU1 writes them
++
++Count *find(std::uint64_t key) {
++    for (Count &c : g_counts)
++        if (c.key == key) return &c;
++    return nullptr;
++}
++
++int level(const char *name) {
++    const char *e = std::getenv(name);
++    return e ? std::atoi(e) : 0;
++}
++
++#if defined(__AVX2__)
++
++using F = __m256;
++using I = __m256i;
++
++struct Daz {
++    unsigned csr = _mm_getcsr();
++    Daz() { _mm_setcsr(csr | 0x40u); }
++    ~Daz() { _mm_setcsr(csr); }
++};
++
++inline F mul(F a, F b) { return _mm256_mul_ps(a, b); }
++inline F add(F a, F b) { return _mm256_add_ps(a, b); }
++inline F sub(F a, F b) { return _mm256_sub_ps(a, b); }
++inline I bits(F a) { return _mm256_castps_si256(a); }
++inline F flt(I a) { return _mm256_castsi256_ps(a); }
++inline I all(std::uint32_t v) { return _mm256_set1_epi32(static_cast<int>(v)); }
++
++const std::uint8_t *qw(const std::uint8_t *mem, std::uint32_t q) { return mem + (q & 1023u) * 16; }
++
++struct Matrix {
++    F m[4][4];
++    void row(int i, const void *p) {
++        float f[4];
++        std::memcpy(f, p, 16);
++        for (int c = 0; c < 4; ++c) m[i][c] = _mm256_set1_ps(f[c]);
++    }
++    F operator()(int c, F x, F y, F z) const { return add(add(add(mul(m[0][c], x), mul(m[1][c], y)), mul(m[2][c], z)), m[3][c]); }
++};
++
++// Eight times four words, `step` bytes apart, as four vectors.
++inline void load(const std::uint8_t *p, std::size_t step, F &x, F &y, F &z, F &w) {
++    const auto two = [&](int i) {
++        return _mm256_insertf128_ps(_mm256_castps128_ps256(_mm_loadu_ps(reinterpret_cast<const float *>(p + i * step))),
++                                    _mm_loadu_ps(reinterpret_cast<const float *>(p + (i + 4) * step)), 1);
++    };
++    const F a = two(0), b = two(1), c = two(2), d = two(3);
++    const F ab = _mm256_unpacklo_ps(a, b), cd = _mm256_unpacklo_ps(c, d), AB = _mm256_unpackhi_ps(a, b), CD = _mm256_unpackhi_ps(c, d);
++    x = _mm256_shuffle_ps(ab, cd, 0x44);
++    y = _mm256_shuffle_ps(ab, cd, 0xEE);
++    z = _mm256_shuffle_ps(AB, CD, 0x44);
++    w = _mm256_shuffle_ps(AB, CD, 0xEE);
++}
++inline void store(std::uint8_t *p, std::size_t step, F x, F y, F z, F w) {
++    const F xy = _mm256_unpacklo_ps(x, y), zw = _mm256_unpacklo_ps(z, w), XY = _mm256_unpackhi_ps(x, y), ZW = _mm256_unpackhi_ps(z, w);
++    const F r[4] = {_mm256_shuffle_ps(xy, zw, 0x44), _mm256_shuffle_ps(xy, zw, 0xEE), _mm256_shuffle_ps(XY, ZW, 0x44), _mm256_shuffle_ps(XY, ZW, 0xEE)};
++    for (int i = 0; i < 4; ++i) {
++        _mm_storeu_ps(reinterpret_cast<float *>(p + i * step), _mm256_castps256_ps128(r[i]));
++        _mm_storeu_ps(reinterpret_cast<float *>(p + (i + 4) * step), _mm256_extractf128_ps(r[i], 1));
++    }
++}
++
++// All ones where the value is out of the range of the VU (an infinity or a NaN here).
++inline I bad(F a) { return _mm256_cmpeq_epi32(_mm256_and_si256(bits(a), all(0x7F800000u)), all(0x7F800000u)); }
++inline I zero(F a) { return _mm256_cmpeq_epi32(_mm256_and_si256(bits(a), all(0x7F800000u)), _mm256_setzero_si256()); }
++inline F flush(F a) { return flt(_mm256_andnot_si256(_mm256_and_si256(zero(a), all(0x7FFFFFFFu)), bits(a))); }
++// The VU truncates its quotients: 1 / w in double, then the bits that do not fit dropped.
++inline F reciprocal(F w) {
++    const __m256d one = _mm256_set1_pd(1.0), cut = _mm256_castsi256_pd(_mm256_set1_epi64x(~0x1FFFFFFFll));
++    const __m256d lo = _mm256_and_pd(_mm256_div_pd(one, _mm256_cvtps_pd(_mm256_castps256_ps128(w))), cut);
++    const __m256d hi = _mm256_and_pd(_mm256_div_pd(one, _mm256_cvtps_pd(_mm256_extractf128_ps(w, 1))), cut);
++    return _mm256_insertf128_ps(_mm256_castps128_ps256(_mm256_cvtpd_ps(lo)), _mm256_cvtpd_ps(hi), 1);
++}
++// FTOI: truncation, saturated (cvttps gives 0x80000000 for what is too large, whatever its sign).
++inline I to_int(F a) { return _mm256_xor_si256(_mm256_cvttps_epi32(a), bits(_mm256_cmp_ps(a, _mm256_set1_ps(2147483648.0f), _CMP_GE_OQ))); }
++// The six bits of CLIPw for one vertex: +x -x +y -y +z -z.
++inline I clip_bits(F x, F y, F z, F w) {
++    const F pos = flt(_mm256_and_si256(bits(w), all(0x7FFFFFFFu))), neg = flt(_mm256_or_si256(bits(w), all(0x80000000u)));
++    const auto bit = [](F m, std::uint32_t b) { return _mm256_and_si256(bits(m), all(b)); };
++    const I a = _mm256_or_si256(bit(_mm256_cmp_ps(x, pos, _CMP_GT_OQ), 1), bit(_mm256_cmp_ps(x, neg, _CMP_LT_OQ), 2));
++    const I b = _mm256_or_si256(bit(_mm256_cmp_ps(y, pos, _CMP_GT_OQ), 4), bit(_mm256_cmp_ps(y, neg, _CMP_LT_OQ), 8));
++    const I c = _mm256_or_si256(bit(_mm256_cmp_ps(z, pos, _CMP_GT_OQ), 16), bit(_mm256_cmp_ps(z, neg, _CMP_LT_OQ), 32));
++    return _mm256_or_si256(_mm256_or_si256(a, b), c);
++}
++
++constexpr std::uint32_t kMost = 64;  // vertices of a packet: the program writes its output 193 quadwords after the input
++
++// The work of one strip between the passes. Each array has room for the vertices before the first (zero: the first two never draw).
++struct alignas(32) Work {
++    float px[kMost + 16], py[kMost + 16], pz[kMost + 16];
++    float ex[kMost + 16], ey[kMost + 16], ez[kMost + 16];
++    std::uint32_t code[kMost + 16], stop[kMost + 16];
++};
++
++enum class End { done, clip, range, shape };
++
++// kSkinless. Input at TOP: the GIF tag, then position (w: flags, 0x8000 = does not draw), ST and colour of each vertex.
++End skinless(const Vu0Regs &r, const std::uint8_t *mem, std::uint32_t top, std::uint8_t *out, std::uint32_t &count) {
++    top &= 1023u;
++    const std::uint8_t *const tag = qw(mem, top);
++    const std::uint32_t n = gif::mesh_count(tag);
++    if (n < 3 || n > kMost || top + 194 + n * 3 > 1024) return End::shape;
++    count = n;
++    const std::uint8_t *const in = tag + 16;
++    const Daz daz;
++
++    Matrix world, clip, screen;
++    for (int i = 0; i < 4; ++i) {
++        world.row(i, qw(mem, 96 + i));
++        clip.row(i, qw(mem, 100 + i));
++        screen.row(i, &r.vf[28 + i]);
++    }
++    float f[4];
++    std::memcpy(f, qw(mem, 91), 16);
++    const F tint[4] = {_mm256_set1_ps(f[0]), _mm256_set1_ps(f[1]), _mm256_set1_ps(f[2]), _mm256_set1_ps(f[3])};
++    std::memcpy(f, qw(mem, 19), 16);
++    const F fog_add = _mm256_set1_ps(f[2]), fog_scale = _mm256_set1_ps(f[3]);
++    std::uint16_t mode;
++    std::memcpy(&mode, qw(mem, 88), 2);
++
++    static thread_local Work s;
++    const F none = _mm256_setzero_ps(), top_byte = _mm256_set1_ps(255.0f), sixteen = _mm256_set1_ps(16.0f);
++    std::memcpy(out, tag, 16);
++    std::uint8_t *const vertices = out + 16;
++    alignas(32) static constexpr std::uint32_t kLanes[8] = {0, 1, 2, 3, 4, 5, 6, 7};
++    const I lanes = _mm256_load_si256(reinterpret_cast<const I *>(kLanes));
++    I wrong = _mm256_setzero_si256();
++    for (std::uint32_t k = 0; k < n; k += 8) {
++        const std::uint8_t *const at = in + k * 48;
++        const I valid = _mm256_cmpgt_epi32(all(n - k), lanes);
++        F x, y, z, flags, ts, tt, tq, tw, cr, cg, cb, ca;
++        load(at, 48, x, y, z, flags);
++        load(at + 16, 48, ts, tt, tq, tw);
++        load(at + 32, 48, cr, cg, cb, ca);
++        const F px = world(0, x, y, z), py = world(1, x, y, z), pz = world(2, x, y, z);
++        _mm256_store_ps(s.px + 8 + k, px);
++        _mm256_store_ps(s.py + 8 + k, py);
++        _mm256_store_ps(s.pz + 8 + k, pz);
++        const F cx = clip(0, x, y, z), cy = clip(1, x, y, z), cz = clip(2, x, y, z), cw = clip(3, x, y, z);
++        _mm256_store_si256(reinterpret_cast<I *>(s.code + 8 + k), clip_bits(cx, cy, cz, cw));
++        _mm256_store_si256(reinterpret_cast<I *>(s.stop + 8 + k), _mm256_and_si256(bits(flags), all(0x8000u)));
++        const F sx = screen(0, x, y, z), sy = screen(1, x, y, z), sz = screen(2, x, y, z), sw = screen(3, x, y, z);
++        const F q = reciprocal(sw);
++        const F ox = mul(sx, q), oy = mul(sy, q), oz = mul(sz, q);
++        const F fog = add(mul(fog_scale, q), fog_add);
++        const F os = mul(ts, q), ot = mul(tt, q), oq = mul(tq, q);
++        const F kr = mul(cr, tint[0]), kg = mul(cg, tint[1]), kb = mul(cb, tint[2]), ka = mul(ca, tint[3]);
++        I out_of = _mm256_or_si256(_mm256_or_si256(bad(px), bad(py)), bad(pz));
++        out_of = _mm256_or_si256(out_of, _mm256_or_si256(_mm256_or_si256(bad(cx), bad(cy)), _mm256_or_si256(bad(cz), bad(cw))));
++        out_of = _mm256_or_si256(out_of, _mm256_or_si256(_mm256_or_si256(bad(sw), bad(q)), _mm256_or_si256(zero(sw), zero(q))));
++        out_of = _mm256_or_si256(out_of, _mm256_or_si256(_mm256_or_si256(bad(ox), bad(oy)), _mm256_or_si256(bad(oz), bad(fog))));
++        out_of = _mm256_or_si256(out_of, _mm256_or_si256(_mm256_or_si256(bad(os), bad(ot)), bad(oq)));
++        out_of = _mm256_or_si256(out_of, _mm256_or_si256(_mm256_or_si256(bad(kr), bad(kg)), _mm256_or_si256(bad(kb), bad(ka))));
++        wrong = _mm256_or_si256(wrong, _mm256_and_si256(out_of, valid));
++
++        const auto byte = [&](F v, int shift) { return _mm256_slli_epi32(_mm256_cvttps_epi32(_mm256_min_ps(_mm256_max_ps(v, none), top_byte)), shift); };
++        const I rgba = _mm256_or_si256(_mm256_or_si256(byte(kr, 0), byte(kg, 8)), _mm256_or_si256(byte(kb, 16), byte(ka, 24)));
++        const I ix = _mm256_and_si256(to_int(mul(ox, sixteen)), all(0xFFFFu)), iy = _mm256_and_si256(to_int(mul(oy, sixteen)), all(0xFFFFu));
++        const I iz = _mm256_and_si256(_mm256_srli_epi32(to_int(mul(oz, sixteen)), 4), all(0xFFFFFFu));
++        store(vertices + k * 40, 40, flt(ix), flt(iy), flt(iz), flt(rgba));
++        store(vertices + k * 40 + 16, 40, flush(oq), flush(os), flush(ot), none);
++        alignas(32) std::uint32_t f8[8];
++        _mm256_store_si256(reinterpret_cast<I *>(f8), _mm256_cvttps_epi32(_mm256_min_ps(_mm256_max_ps(fog, none), top_byte)));
++        for (int i = 0; i < 8; ++i) {
++            const std::uint64_t tail = static_cast<std::uint64_t>(f8[i]) << 32;  // v = 0, f
++            std::memcpy(vertices + (k + i) * 40 + 32, &tail, 8);
++        }
++    }
++    if (!_mm256_testz_si256(wrong, wrong)) return End::range;
++
++    // Which triangles draw. A face looks away when (edge x previous edge) . position is negative; the strip turns every other vertex.
++    std::uint8_t *const draws = vertices + n * 40;
++    s.px[7] = s.py[7] = s.pz[7] = 0.0f;
++    s.ex[7] = s.ey[7] = s.ez[7] = 0.0f;
++    s.code[6] = s.code[7] = 0;
++    s.stop[8] = s.stop[9] = 0x8000u;
++    const I turn = (mode & 1u) ? _mm256_setr_epi32(INT32_MIN, 0, INT32_MIN, 0, INT32_MIN, 0, INT32_MIN, 0)
++                               : _mm256_setr_epi32(0, INT32_MIN, 0, INT32_MIN, 0, INT32_MIN, 0, INT32_MIN);
++    const I cull = (mode & 0x8000u) ? all(~0u) : _mm256_setzero_si256();
++    for (std::uint32_t k = 0; k < n; k += 8) {
++        const std::uint32_t i = k + 8;
++        const I valid = _mm256_cmpgt_epi32(all(n - k), lanes);
++        const F px = _mm256_load_ps(s.px + i), py = _mm256_load_ps(s.py + i), pz = _mm256_load_ps(s.pz + i);
++        const F ax = sub(px, _mm256_loadu_ps(s.px + i - 1)), ay = sub(py, _mm256_loadu_ps(s.py + i - 1)), az = sub(pz, _mm256_loadu_ps(s.pz + i - 1));
++        _mm256_store_ps(s.ex + i, ax);
++        _mm256_store_ps(s.ey + i, ay);
++        _mm256_store_ps(s.ez + i, az);
++        const F bx = _mm256_loadu_ps(s.ex + i - 1), by = _mm256_loadu_ps(s.ey + i - 1), bz = _mm256_loadu_ps(s.ez + i - 1);
++        const F nx = mul(sub(mul(by, az), mul(ay, bz)), px), ny = mul(sub(mul(bz, ax), mul(az, bx)), py), nz = mul(sub(mul(bx, ay), mul(ax, by)), pz);
++        const F d = add(add(nx, ny), nz);
++        wrong = _mm256_or_si256(wrong, _mm256_and_si256(bad(d), valid));
++        const I away = _mm256_and_si256(bits(_mm256_cmp_ps(flt(_mm256_xor_si256(bits(d), turn)), none, _CMP_LT_OQ)), cull);
++        const I c0 = _mm256_load_si256(reinterpret_cast<const I *>(s.code + i)), c1 = _mm256_loadu_si256(reinterpret_cast<const I *>(s.code + i - 1)),
++                c2 = _mm256_loadu_si256(reinterpret_cast<const I *>(s.code + i - 2));
++        const I kept = _mm256_cmpeq_epi32(_mm256_load_si256(reinterpret_cast<const I *>(s.stop + i)), _mm256_setzero_si256());
++        const I ask = _mm256_andnot_si256(away, kept);  // the ones whose place in the view decides
++        // Behind the far plane only (bit 4) does not count as outside.
++        const I inside = _mm256_cmpeq_epi32(_mm256_and_si256(_mm256_or_si256(_mm256_or_si256(c0, c1), c2), all(0x2Fu)), _mm256_setzero_si256());
++        const I apart = _mm256_cmpeq_epi32(_mm256_and_si256(_mm256_and_si256(c0, c1), c2), _mm256_setzero_si256());  // not all beyond one side
++        const I cut = _mm256_and_si256(_mm256_and_si256(_mm256_andnot_si256(inside, apart), ask), valid);
++        if (!_mm256_testz_si256(cut, cut)) return End::clip;
++        const unsigned mask = static_cast<unsigned>(_mm256_movemask_ps(flt(_mm256_and_si256(ask, inside))));
++        for (int j = 0; j < 8; ++j) draws[k + j] = (mask >> j) & 1u;
++    }
++    return _mm256_testz_si256(wrong, wrong) ? End::done : End::range;
++}
++
++End build(std::uint64_t key, const Vu0Regs &r, const std::uint8_t *mem, std::uint32_t top, std::uint8_t *out, std::uint32_t &count) {
++    if (key == kSkinless) return skinless(r, mem, top, out, count);
++    return End::shape;
++}
++
++#else
++
++End build(std::uint64_t, const Vu0Regs &, const std::uint8_t *, std::uint32_t, std::uint8_t *, std::uint32_t &) { return End::shape; }
++
++#endif
++
++// What the programs leave written in their own input: the first two vertices of a strip do not draw.
++void mark_first_two(std::uint8_t *mem, std::uint32_t top) {
++    for (std::uint32_t q : {top + 1, top + 4}) {
++        std::uint8_t *w = mem + (q & 1023u) * 16 + 12;
++        std::uint32_t v = 0;
++        std::memcpy(&v, w, 2);
++        v |= 0x8000u;
++        std::memcpy(w, &v, 4);
++    }
++}
++
++void tally(Count &c, End end, std::uint32_t n) {
++    switch (end) {
++    case End::done: ++c.runs, c.vertices += n; break;
++    case End::clip: ++c.clips; break;
++    case End::range: ++c.range; break;
++    case End::shape: ++c.shape; break;
++    }
++}
++
++}  // namespace
++
++bool on() {
++    static const bool value = level("PS2_NATIVE_VIF") != 0;
++    return value;
++}
++
++bool checking() {
++    static const bool value = level("PS2_NATIVE_VIF_CHECK") != 0;
++    return value;
++}
++
++bool known(std::uint64_t key) {
++    static const bool ready = [] {
++        const char *only = std::getenv("PS2_NATIVE_VIF_ONLY");
++        if (only && *only)
++            for (Count &c : g_counts) {
++                char name[9];
++                std::snprintf(name, sizeof name, "%08X", static_cast<unsigned>(c.key >> 32));
++                if (!std::strstr(only, name)) c.key = 0;
++            }
++        return true;
++    }();
++    return ready && find(key);
++}
++
++bool run(std::uint64_t key, Vu0Regs &r, std::uint8_t *mem, std::uint32_t top, std::uint32_t) {
++    Count &c = *find(key);
++    std::uint32_t n = 0;
++    const End end = build(key, r, mem, top, gif::mesh_buffer(), n);
++    tally(c, end, n);
++    if (end != End::done) return false;
++    mark_first_two(mem, top);
++    gif::mesh_send(n);
++    return true;
++}
++
++// =1: the program draws and what run() would have drawn is compared. =2: run() draws, and everything the program would have left changed
++// (registers and memory) is filled with rubbish instead: a later program that read any of it would change the picture.
++void check(std::uint64_t key, Vu0Regs &r, std::uint8_t *mem, std::uint32_t top, void (*fn)(Vu0Regs &, std::uint8_t *)) {
++    static const int mode = level("PS2_NATIVE_VIF_CHECK");
++    alignas(32) static thread_local std::uint8_t mine[gif::kMeshBytes], theirs[gif::kMeshBytes];
++    alignas(16) static thread_local std::uint8_t kept[16384];
++    Count &c = *find(key);
++    std::uint32_t n = 0;
++    const End end = build(key, r, mem, top, mine, n);
++    tally(c, end, n);
++    const Vu0Regs before = r;
++    if (end == End::done) std::memcpy(kept, mem, sizeof kept);
++    fn(r, mem);
++    if (end != End::done) return;
++    ++c.checked;
++    gif::mesh_build(mem + ((top + 193) & 1023u) * 16, n, theirs);
++    std::uint32_t first = ~0u;
++    for (std::uint32_t i = 0; i < n && first == ~0u; ++i)
++        if (std::memcmp(mine + 16 + i * 40, theirs + 16 + i * 40, 37) || mine[16 + n * 40 + i] != theirs[16 + n * 40 + i]) first = i;
++    if (std::memcmp(mine, theirs, 16)) first = 0;
++    if (first != ~0u && ++c.wrong <= 8) {
++        std::fprintf(stderr, "[vif-nativo] %016llX: vertex %u of %u differs\n", static_cast<unsigned long long>(key), first, n);
++        std::uint32_t a[10], b[10];
++        std::memcpy(a, mine + 16 + first * 40, 40);
++        std::memcpy(b, theirs + 16 + first * 40, 40);
++        for (int i = 0; i < 10; ++i) std::fprintf(stderr, " %08X/%08X", a[i], b[i]);
++        std::fprintf(stderr, " draws %u/%u\n", mine[16 + n * 40 + first], theirs[16 + n * 40 + first]);
++    }
++    if (mode < 2) return;
++    const auto spoil = [](void *now, const void *then, std::size_t size) {  // word by word (integer registers are halves; the pair goes)
++        for (std::size_t i = 0; i + 4 <= size; i += 4) {
++            const std::uint32_t rubbish = 0x4B5A5A5Au;
++            if (std::memcmp(static_cast<std::uint8_t *>(now) + i, static_cast<const std::uint8_t *>(then) + i, 4)) std::memcpy(static_cast<std::uint8_t *>(now) + i, &rubbish, 4);
++        }
++    };
++    std::uint32_t marks[2];
++    std::memcpy(&marks[0], mem + ((top + 1) & 1023u) * 16 + 12, 4);
++    std::memcpy(&marks[1], mem + ((top + 4) & 1023u) * 16 + 12, 4);
++    spoil(&r, &before, sizeof r);
++    spoil(mem, kept, sizeof kept);
++    std::memcpy(mem + ((top + 1) & 1023u) * 16 + 12, &marks[0], 4);
++    std::memcpy(mem + ((top + 4) & 1023u) * 16 + 12, &marks[1], 4);
++}
++
++void report() {
++    if (!on()) return;
++    for (const Count &c : g_counts)
++        if (c.key)
++            std::fprintf(stderr, "[vif-nativo] %016llX: %llu runs native (%llu vertices), back to the program %llu to clip, %llu out of range, %llu other shape; checked %llu, %llu wrong\n",
++                         static_cast<unsigned long long>(c.key), static_cast<unsigned long long>(c.runs), static_cast<unsigned long long>(c.vertices), static_cast<unsigned long long>(c.clips),
++                         static_cast<unsigned long long>(c.range), static_cast<unsigned long long>(c.shape), static_cast<unsigned long long>(c.checked), static_cast<unsigned long long>(c.wrong));
++}
++
++}
+diff --git a/runtime/src/vu_native.hpp b/runtime/src/vu_native.hpp
+new file mode 100644
+--- /dev/null
++++ b/runtime/src/vu_native.hpp
+@@ -0,0 +1,23 @@
++#pragma once
++
++#include <cstdint>
++
++#include "ps2/vu.hpp"
++
++// PS2_NATIVE_VIF=1: the hottest VU1 programs of the 3D models done straight from the vertices VIF unpacked to a finished vertex list
++// (gs::Vertex), with no VU1 registers, no pipeline flags, no output packet in VU1 memory, no XGKICK and no GIF reader.
++namespace ps2::vu::native {
++
++bool on();
++// The program `key` has an equivalent here (and PS2_NATIVE_VIF_ONLY, a list of the first digits of keys, does not leave it out).
++bool known(std::uint64_t key);
++// Does the whole run of the program. False, and nothing changed, when this run needs the program itself (a triangle to clip, a number
++// out of range, a packet that is no plain strip): the caller runs it then.
++bool run(std::uint64_t key, Vu0Regs &r, std::uint8_t *mem, std::uint32_t top, std::uint32_t entry);
++// PS2_NATIVE_VIF_CHECK=1: compares, bit by bit, what run() would draw with the packet the program `fn` left in memory. The program is
++// what counts: it runs always.
++void check(std::uint64_t key, Vu0Regs &r, std::uint8_t *mem, std::uint32_t top, void (*fn)(Vu0Regs &, std::uint8_t *));
++bool checking();
++void report();
++
++}

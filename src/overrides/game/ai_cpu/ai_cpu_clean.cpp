@@ -16,7 +16,7 @@ bool ai_parameter_row_value(Cpu &c, unsigned index) {
 
 // FUN_0033AC00: interpolacion lineal de decimales apuntados: *a0 + *a2 * (*a1 - *a0), con las operaciones de la FPU del EE en el
 // mismo orden (add.s al acumulador, sub.s, madd.s). Confianza: alta en lo que hace.
-bool ai_lerp(Cpu &c) {
+bool ai_lerp_0033AC00(Cpu &c) {
     const std::uint32_t from = ld32(argument(c, 0)), to = ld32(argument(c, 1)), t = ld32(argument(c, 2));
     c.facc = fp::ee::add(c.fcr31, 0u, from);
     const std::uint32_t difference = fp::ee::sub(c.fcr31, to, from);
@@ -29,7 +29,7 @@ bool ai_lerp(Cpu &c) {
 // FUN_0033EF60: elige la fila de parametros (+180, la que leen las 14 de 0033AB30..0033AC20; F-0149) de la tabla 0x4795B0:
 // [valor +188][a1 & 0xFFFF][valor +190], filas de 18 bytes, grupos de 6 y elementos de 16 bits. v1 queda con el valor elegido.
 // Que son +188 y +190 no se sabe. Confianza: alta en lo que hace; media en el sentido.
-bool ai_choose_parameter_row(Cpu &c) {
+bool ai_choose_parameter_row_0033EF60(Cpu &c) {
     constexpr std::uint32_t kTable = 0x00480000u - 27216u;
     const std::uint32_t control = argument(c, 0);
     const std::uint32_t group = static_cast<std::uint32_t>(c.r[a1].d[0] & 0xFFFFu);
@@ -55,7 +55,7 @@ void copy_words_by_six(Cpu &c, std::uint32_t destination, const std::uint32_t *s
 }
 
 // FUN_0033F6C0: arma en a0 tres bloques de 14 palabras seguidos: a1, a2 y a3 (168 bytes). Devuelve a0. Confianza: alta.
-bool copy_three_blocks_of_14_words(Cpu &c) {
+bool copy_three_blocks_of_14_words_0033F6C0(Cpu &c) {
     std::uint32_t sources[42];
     for (std::uint32_t block = 0; block < 3; ++block) {
         const std::uint32_t from = argument(c, 1 + static_cast<int>(block));
@@ -69,7 +69,7 @@ bool copy_three_blocks_of_14_words(Cpu &c) {
 // FUN_0033F820: a0[i] = a1[i] + (a2[i] - a1[i]) * f12 para los 14 decimales (interpolacion lineal). Calcula del ultimo al
 // primero con el acumulador (add.s 0 + a, sub.s, madd.s) como el original, lee todo antes de escribir, y deja f0 con el
 // elemento 6 y el acumulador con 0 + a1[0]. Confianza: alta en lo que hace.
-bool lerp_14_floats(Cpu &c) {
+bool lerp_14_floats_0033F820(Cpu &c) {
     const std::uint32_t out = argument(c, 0), from = argument(c, 1), to = argument(c, 2);
     const std::uint32_t t = c.f[12];
     std::uint32_t result[14];
@@ -96,7 +96,7 @@ bool lerp_14_floats(Cpu &c) {
 // FUN_0033ACF0: guarda en a0+184 el decimal de *a1 recortado a 0..1 (compara primero con 1,0 y despues con 0). f0 queda en
 // 1,0 si el valor supera 1,0 (recorta arriba) y en 0 en otro caso; v1 con 1,0 en bits. Al recortar hay un punto de corte antes de guardar (lo que
 // falta guarda f1). Confianza: alta en lo que hace; que campo es no se sabe.
-bool store_clamped_unit_184(Cpu &c) {
+bool store_clamped_unit_184_0033ACF0(Cpu &c) {
     constexpr std::uint32_t kOne = 0x3F800000u;
     const std::uint32_t value = ld32(argument(c, 1));
     li(c, v1, kOne);
@@ -151,7 +151,7 @@ bool copy_56_bytes_from_a1(Cpu &c) {
 }
 
 // FUN_0033AAD0: arma la estructura con f12..f19 (8 decimales) y los 6 de la pila (sp+0, +8, ... +40).
-bool pack_14_floats(Cpu &c) {
+bool pack_14_floats_0033AAD0(Cpu &c) {
     const std::uint32_t to = argument(c, 0), stack = reg(c, sp);
     for (std::uint32_t i = 0; i < 7; ++i) st32(to + 4u * i, c.f[12 + i]);
     const std::uint32_t first = ld32(stack);

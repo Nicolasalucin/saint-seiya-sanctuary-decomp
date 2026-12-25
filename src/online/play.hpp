@@ -47,6 +47,7 @@ private:
 struct Options {
     std::filesystem::path saves, assets;
     std::uint64_t build = 0;       // de build_id()
+    std::uint64_t characters = 0;  // de mods::read_characters(): los dos tienen que tener los mismos
     std::vector<std::string> mods;  // las carpetas de mods/ activas, para el proceso aparte
     std::uint16_t port = kDefaultPort;
     std::optional<std::uint32_t> delay;  // cuadros de 20 ms; vacio: segun el ping. La regla con que abre la sala

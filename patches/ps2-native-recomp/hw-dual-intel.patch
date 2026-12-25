@@ -1,0 +1,171 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -224,6 +224,9 @@
+     # which graphics chips get the draw program without wgpu's run-time checks by default (no game, no graphics): ninja ps2trustedtest
+     add_executable(ps2trustedtest EXCLUDE_FROM_ALL tests/trusted_shader.cpp)
+     target_include_directories(ps2trustedtest PRIVATE runtime/src)
++    # which adapters get dual-source blending by default in the card path (no game, no graphics): ninja ps2dualtest
++    add_executable(ps2dualtest EXCLUDE_FROM_ALL tests/dual_source.cpp)
++    target_include_directories(ps2dualtest PRIVATE runtime/src)
+     # the picture pace's hold (runtime/include/ps2/pace.hpp) with made-up games, no game and no runtime needed: ninja ps2pacetest
+     add_executable(ps2pacetest EXCLUDE_FROM_ALL tests/pace.cpp)
+     target_include_directories(ps2pacetest PRIVATE runtime/include)
+diff --git a/runtime/src/gs/gpu/dual_source.hpp b/runtime/src/gs/gpu/dual_source.hpp
+--- a/runtime/src/gs/gpu/dual_source.hpp
++++ b/runtime/src/gs/gpu/dual_source.hpp
+@@ -0,0 +1,48 @@
++#pragma once
++// Whether the card path (PS2_GPU_HW=1) asks the device for dual-source blending (see gpu.cpp, PS2_GPU_HW_DUAL). Without it hwdraw.cpp gives the
++// alpha channel a draw of its own: the same picture with more draw calls.
++// Off by default only for Intel graphics on Vulkan in a Windows build when the driver is 24.20 or older, or its version cannot be read. Reason: on an Intel HD 620
++// with driver 24.20.100.6292 the program ended with 0xC0000005 with dual-source blending on Vulkan, and not without it nor on Direct3D 12. That is a
++// correlation from one laptop: no debugger has shown the cause and it was not reproduced on another computer.
++// What wgpu-native gives on Vulkan: vendor = VkPhysicalDeviceDriverProperties::driverName, description = driverInfo, both "?" when the driver does not
++// have that extension. Intel's driverInfo on Windows need not carry a version, so "not readable" is an expected case.
++// PS2_GPU_HW_DUAL overrides: "1" on (when the adapter has it), "0" off, anything else keeps the default.
++#include <cstdint>
++#include <string>
++
++namespace ps2::gs::gpu {
++
++// "24.20.100.6292" (four numbers) or "101.2111" (the short form of the 30.0/31.0 and later drivers), after an optional "Intel ..." prefix. Anything else: false.
++inline bool intel_driver_version(const std::string &text, unsigned &major, unsigned &minor) {
++    std::size_t at = text.find_last_of(' ');
++    at = at == std::string::npos ? 0 : at + 1;
++    unsigned part[4] = {}, n = 0;
++    while (n < 4) {
++        std::size_t digits = 0;
++        for (; at < text.size() && text[at] >= '0' && text[at] <= '9'; ++at, ++digits) part[n] = part[n] * 10 + static_cast<unsigned>(text[at] - '0');
++        if (digits == 0 || digits > 6) return false;
++        ++n;
++        if (at == text.size()) break;
++        if (text[at++] != '.') return false;
++    }
++    if (at != text.size() || text.back() == '.') return false;
++    if (n != 4 && !(n == 2 && part[0] == 101)) return false;
++    major = part[0], minor = part[1];
++    return true;
++}
++
++inline bool dual_source_wanted(std::uint32_t vendor_id, const std::string &device_name, bool is_vulkan, bool is_windows, const std::string &driver_info,
++                               const std::string &env_value, const char **why = nullptr) {
++    auto say = [&](const char *text) { if (why) *why = text; };
++    say("");
++    if (env_value == "1") { say("PS2_GPU_HW_DUAL=1"); return true; }
++    if (env_value == "0") { say("PS2_GPU_HW_DUAL=0"); return false; }
++    const bool intel = vendor_id == 0x8086 || (vendor_id == 0 && device_name.find("Intel") != std::string::npos);
++    if (!intel || !is_vulkan || !is_windows) return true;
++    unsigned major = 0, minor = 0;
++    if (!intel_driver_version(driver_info, major, minor)) { say("Intel graphics on Vulkan, driver version not readable"); return false; }
++    if (major < 24 || (major == 24 && minor <= 20)) { say("Intel graphics on Vulkan, driver 24.20 or older"); return false; }
++    return true;
++}
++
++}  // namespace ps2::gs::gpu
+diff --git a/runtime/src/gs/gpu/gpu.cpp b/runtime/src/gs/gpu/gpu.cpp
+--- a/runtime/src/gs/gpu/gpu.cpp
++++ b/runtime/src/gs/gpu/gpu.cpp
+@@ -44,6 +44,7 @@
+ #endif
+ 
+ #include "trusted.hpp"
++#include "dual_source.hpp"
+ #include "hwcache.hpp"
+ #include "hwstat.hpp"
+ 
+@@ -5220,12 +5221,16 @@
+         std::fprintf(stderr, "[gpu] no adapter for %s\n", name);
+         return give_up();
+     }
+-    bool selected_dx12 = false;
++    bool selected_dx12 = false, selected_vulkan = false;
++    std::string adapter_name, driver_info;
+     g_vendor_id = 0;
+     WGPUAdapterInfo info = WGPU_ADAPTER_INFO_INIT;
+     if (wgpuAdapterGetInfo(adapter, &info) == WGPUStatus_Success) {
+         selected_dx12 = info.backendType == WGPUBackendType_D3D12;
++        selected_vulkan = info.backendType == WGPUBackendType_Vulkan;
+         g_vendor_id = info.vendorID;
++        if (info.device.data) adapter_name.assign(info.device.data, info.device.length);
++        if (info.description.data) driver_info.assign(info.description.data, info.description.length);
+         const char *api = info.backendType == WGPUBackendType_Vulkan ? "Vulkan" : info.backendType == WGPUBackendType_D3D12 ? "Direct3D 12" : info.backendType == WGPUBackendType_Metal ? "Metal" : "other";
+         const bool software = info.adapterType == WGPUAdapterType_CPU;
+         if (software && !software_ok)
+@@ -5251,7 +5256,18 @@
+     WGPUFeatureName features[2];
+     g_timestamps = !vk10 && wgpuAdapterHasFeature(adapter, WGPUFeatureName_TimestampQuery);
+     if (g_timestamps) features[dd.requiredFeatureCount++] = WGPUFeatureName_TimestampQuery;
+-    if (!vk10 && hw::enabled() && wgpuAdapterHasFeature(adapter, WGPUFeatureName_DualSourceBlending)) features[dd.requiredFeatureCount++] = WGPUFeatureName_DualSourceBlending;  // stored alpha in one draw; asked for only when the card path is on and the adapter offers it
++    bool dual = !vk10 && hw::enabled() && wgpuAdapterHasFeature(adapter, WGPUFeatureName_DualSourceBlending);
++    if (dual) {  // dual_source.hpp: not on Intel's old Vulkan drivers for Windows
++#ifdef _WIN32
++        constexpr bool is_windows = true;
++#else
++        constexpr bool is_windows = false;
++#endif
++        const char *why = "";
++        dual = dual_source_wanted(g_vendor_id, adapter_name, selected_vulkan, is_windows, driver_info, os::env("PS2_GPU_HW_DUAL"), &why);
++        if (*why) std::fprintf(stderr, "[gpu] dual-source blending %s: %s (driver \"%s\"; PS2_GPU_HW_DUAL=1 forces it on, 0 off)\n", dual ? "on" : "off", why, driver_info.c_str());
++    }
++    if (dual) features[dd.requiredFeatureCount++] = WGPUFeatureName_DualSourceBlending;  // stored alpha in one draw; asked for only when the card path is on and the adapter offers it
+     dd.requiredFeatures = features;
+     dd.uncapturedErrorCallbackInfo.callback = on_error;
+     bool device_done = false;
+diff --git a/runtime/src/gs/gpu/hwdraw.cpp b/runtime/src/gs/gpu/hwdraw.cpp
+--- a/runtime/src/gs/gpu/hwdraw.cpp
++++ b/runtime/src/gs/gpu/hwdraw.cpp
+@@ -275,9 +275,10 @@
+ bool g_enabled = false, g_capturing = false;
+ bool g_pal_refine = true;  // PS2_GPU_HW_PAL=0: no palette record, no refined looks
+ bool g_dual = false;  // the device has dual-source blending: shapes with a stored-alpha rule draw once (fs_dual), else the alpha channel gets a draw of its own
+-// Dual-source blending is used when the device has it (PS2_GPU_HW_DUAL=0: the fallback). On an Intel laptop (Vulkan, Windows) it is not repeatable: a draw call
++// Dual-source blending is used when the device has it; gpu.cpp decides whether to ask for it (dual_source.hpp; PS2_GPU_HW_DUAL=0: the fallback, 1: forced on).
++// On an Intel laptop (Vulkan, Windows) it is not repeatable: a draw call
+ // with dual-source blending whose shapes overlap gave pixels one step apart from run to run with identical input (a God of War II arena scene: one or two words of
+-// the 4 MB, about one run in two); with the fallback, or with one draw call per shape, every run gave the same memory. It stays on because the fallback costs
++// the 4 MB, about one run in two); with the fallback, or with one draw call per shape, every run gave the same memory. It stays on where dual_source.hpp allows it because the fallback costs
+ // the window thread about 9 ms a frame in a God of War ship fight on that laptop (31 against 22 ms); scripts/hwjudge.py turns it off, so its memory judges repeat.
+ bool want_dual(WGPUDevice device) { return os::env("PS2_GPU_HW_DUAL") != "0" && wgpuDeviceHasFeature(device, WGPUFeatureName_DualSourceBlending); }
+ bool g_cache = false;  // PS2_GPU_HW_CACHE=1: decoded textures stay between replays while the memory they came from holds the same bytes
+diff --git a/tests/dual_source.cpp b/tests/dual_source.cpp
+--- a/tests/dual_source.cpp
++++ b/tests/dual_source.cpp
+@@ -0,0 +1,37 @@
++// ninja ps2dualtest: which adapters get dual-source blending by default (no game, no graphics).
++#include "gs/gpu/dual_source.hpp"
++
++#include <cstdio>
++
++using ps2::gs::gpu::dual_source_wanted;
++
++static int failed = 0;
++static void check(bool got, bool want, const char *what) {
++    if (got == want) return;
++    ++failed;
++    std::printf("FAILED: %s\n", what);
++}
++
++int main() {
++    const char *hd = "Intel(R) HD Graphics 620", *nv = "NVIDIA GeForce 940MX";
++    const char *why = nullptr;
++    check(dual_source_wanted(0x8086, hd, true, true, "24.20.100.6292", "", &why), false, "Intel 24.20.100.6292, Vulkan: off");
++    check(why && *why, true, "a reason is given when it is off");
++    check(dual_source_wanted(0x8086, hd, true, true, "21.20.16.4550", ""), false, "Intel older, Vulkan: off");
++    check(dual_source_wanted(0x8086, hd, true, true, "25.20.100.6446", ""), true, "Intel 25.20, Vulkan: on");
++    check(dual_source_wanted(0x8086, hd, true, true, "31.0.101.2111", ""), true, "Intel 31.0, Vulkan: on");
++    check(dual_source_wanted(0x8086, hd, true, true, "101.2111", ""), true, "Intel short form, Vulkan: on");
++    check(dual_source_wanted(0x8086, hd, true, true, "Intel driver 24.20.100.6292", ""), false, "Intel old with a prefix: off");
++    for (const char *text : {"", "?", "Intel driver", "24", "24.20", "31.0.", "31.0.101.", "31.0.101.2111.5", "31.0.101.2111 beta", "9999999.1.1.1"})
++        check(dual_source_wanted(0x8086, hd, true, true, text, ""), false, text);
++    check(dual_source_wanted(0, hd, true, true, "?", ""), false, "Intel by name, vendor 0, Vulkan: off");
++    check(dual_source_wanted(0x8086, hd, false, true, "", ""), true, "Intel, Direct3D 12: on");
++    check(dual_source_wanted(0x8086, hd, true, false, "Mesa 24.0.1", ""), true, "Intel, Vulkan, not Windows: on");
++    check(dual_source_wanted(0x10de, nv, true, true, "582.66", ""), true, "NVIDIA, Vulkan: on");
++    check(dual_source_wanted(0x1002, "AMD Radeon(TM) Graphics", true, true, "26.12.1 (AMD proprietary shader compiler)", ""), true, "AMD, Vulkan: on");
++    check(dual_source_wanted(0x8086, hd, true, true, "24.20.100.6292", "1"), true, "1 turns it on");
++    check(dual_source_wanted(0x10de, nv, true, true, "582.66", "0"), false, "0 turns it off");
++    check(dual_source_wanted(0x8086, hd, true, true, "24.20.100.6292", "yes"), false, "other text keeps the default");
++    std::printf(failed ? "dual_source: %d failed\n" : "dual_source: all passed\n", failed);
++    return failed != 0;
++}

@@ -1,0 +1,298 @@
+--- a/runtime/src/gs/gpu/gpu.cpp
++++ b/runtime/src/gs/gpu/gpu.cpp
+@@ -3098,11 +3098,10 @@
+     g_pool_words = 0;
+     g_kept.clear();
+     g_free.clear();
+-    const char *on = std::getenv("PS2_NATIVE_RENDER");
+-    g_want = on && std::atoi(on) != 0 && hw::enabled() && !g_bench.configured && g_scale == 1 && os::env("PS2_GPU_HW_LIVE") != "0";
++    g_want = hw::native_parts().on && hw::enabled() && !g_bench.configured && g_scale == 1 && os::env("PS2_GPU_HW_LIVE") != "0";
+     if (!g_want) return;
+-    g_high_on = os::env("PS2_NATIVE_RENDER_HIGH") != "0";
+-    g_at_once = os::env("PS2_NATIVE_RENDER_TEX") == "1";
++    g_high_on = hw::native_parts().high;
++    g_at_once = hw::native_parts().tex;
+     WGPULimits limits = WGPU_LIMITS_INIT;
+     wgpuDeviceGetLimits(g_device, &limits);
+     const std::uint64_t other = static_cast<std::uint64_t>(kCachedWords) + kDecodedWords + (g_tex_overrides_enabled ? kDecodedOverrideWords : 0) + texmods::g_pool_words;
+--- a/runtime/src/gs/gpu/hwdraw.cpp
++++ b/runtime/src/gs/gpu/hwdraw.cpp
+@@ -439,6 +439,23 @@
+ 
+ }  // namespace
+ 
++const NativeParts &native_parts() {
++    static const NativeParts parts = [] {
++        NativeParts p;
++        p.on = std::atoi(os::env("PS2_NATIVE_RENDER").c_str()) != 0;
++        const auto part = [&](const char *name) { return p.on && os::env((std::string("PS2_NATIVE_RENDER_") + name).c_str()) != "0"; };
++        p.dsta = part("DSTA");
++        p.copy = p.dsta && part("COPY");
++        p.card_copy = p.copy && part("CARDCOPY");
++        p.over = part("OVER");
++        p.sun = part("SUN");
++        p.high = part("HIGH");
++        p.tex = p.on && os::env("PS2_NATIVE_RENDER_TEX") == "1";
++        return p;
++    }();
++    return parts;
++}
++
+ // The one switch of the experimental hardware drawing path: PS2_GPU_HW=1 turns it on, anything else (or nothing) leaves it off (see the top of this file).
+ bool enabled() {
+     static const bool on = [] { return os::env("PS2_GPU_HW") == "1"; }();
+@@ -586,15 +603,8 @@
+ // The shapes whose alpha goes over 0x80 (the chip's factor goes over 1.0, the card's stops there) are drawn by the card with the blend in the shader; PS2_NATIVE_RENDER_OVER=0: by the painter.
+ std::uint64_t g_mem_tex = 0, g_mem_edge = 0;  // live path: set-ups of textures the card reads from graphics memory; batches that read a picture and, past its edge, graphics memory
+ std::uint64_t g_sun_copies = 0, g_sun_in = 0, g_sun_out = 0, g_sun_read = 0;
+-// PS2_NATIVE_RENDER: a small local copy out of a depth picture goes from the picture to memory in one step (PS2_NATIVE_RENDER_SUN=0: written back, read, written)
+-bool sun_on() {
+-    static const bool on = std::atoi(os::env("PS2_NATIVE_RENDER").c_str()) != 0 && os::env("PS2_NATIVE_RENDER_SUN") != "0";
+-    return on;
+-}
+-bool over_on() {
+-    static const bool on = std::atoi(os::env("PS2_NATIVE_RENDER").c_str()) != 0 && os::env("PS2_NATIVE_RENDER_OVER") != "0";
+-    return on;
+-}
++bool sun_on() { return native_parts().sun; }
++bool over_on() { return native_parts().over; }
+ std::uint64_t g_over_card = 0, g_over_shapes = 0, g_over_wait = 0;
+ 
+ Look classify(const std::uint32_t *s, bool decodable) {
+@@ -3006,7 +3016,7 @@
+     std::uint64_t by_reader = 0, by_writer = 0, by_overlap = 0, by_read = 0, by_load = 0, by_grow = 0, by_painter = 0, by_eager = 0, by_other = 0;
+     std::uint64_t fallbacks = 0, sent_bytes = 0;  // sent_bytes: vertices, setups and parameters (live_prepare)
+     std::uint64_t fed_other = 0, fed_self = 0, copy_px = 0, fed_refused = 0, top_byte_kept = 0, dsta_copies = 0;  // batches that sampled another picture, or a copy of their own, instead of a write-back; refused: a picture was there but a rule said no
+-    std::map<std::string, std::uint64_t> refused;
++    std::map<std::string, std::uint64_t> refused, batches_left;  // why the painter drew: set-ups (painter_takes) and batches the card had started (batch)
+     std::map<std::string, std::pair<std::uint64_t, std::uint64_t>> kinds;  // PS2_GPU_HW_LOG=1: what the card draws (target, depth use, texture, blend), batches and shapes
+ };
+ 
+@@ -3564,7 +3574,6 @@
+     }
+     return e;
+ }
+-const Look &look_of(const std::uint32_t *s) { return entry_of(s).look; }
+ 
+ // One batch of shapes, all of which the card takes: the work goes into the list. Returns false, having done nothing, when it cannot.
+ // ---- textures that are pictures the card holds
+@@ -3750,7 +3759,8 @@
+     return x1 < x0 ? Rect() : meet(Rect{px(std::floor(x0)) - 1, px(std::floor(y0)) - 1, px(std::ceil(x1)) + 1, px(std::ceil(y1)) + 1}, cut);
+ }
+ 
+-bool batch(const LiveBatch &b) {
++// Draws the batch, or says why the painter has to (nullptr: the card took it).
++const char *batch(const LiveBatch &b) {
+     const std::uint32_t nset = b.setup_count;
+     static std::vector<Look> looks, alts;
+     static std::vector<AlphaRange> rngs;
+@@ -3806,21 +3816,21 @@
+             const bool can = over_on() && b.fpsm <= 1, ready = can && pipelines_ok(looks[i]);
+             if (ready) continue;
+             ++(can ? g_over_wait : g_over_alpha);
+-            return false;
++            return can ? "program not ready" : "alpha over 0x80";
+         }
+         if (over) ++g_over_card, g_over_shapes += b.prim_count;
+     }
+     if (g_indep && g_indep_max != ~0u && too_heavy(b, looks, nset)) {  // a run that needs the exact check and is too long for it: the painter takes the batch (looked for first: it stops at the first shape that decides)
+         ++g_heavy_batches;
+         g_heavy_shapes += b.prim_count;
+-        return false;
++        return "run too long for the check";
+     }
+     bool need_z = false, zw = false, any_draw = false;
+     for (std::uint32_t i = 0; i < b.prim_count; ++i) {
+         const std::uint32_t *r = b.prims + static_cast<std::size_t>(i) * kPrimWords;
+-        if ((r[1] & 3u) > 1 || r[0] >= nset) return false;
++        if ((r[1] & 3u) > 1 || r[0] >= nset) return "unknown shape";
+         const Look &l = looks[r[0]];
+-        if (!l.ok) return false;
++        if (!l.ok) return l.why;
+         if (l.skip) continue;
+         any_draw = true;
+         if (l.zwrite) zw = true;
+@@ -3828,7 +3838,7 @@
+     }
+     if (any_draw && !g_last_card && b.prim_count < g_switch_min) {  // would start a card stretch with a few shapes
+         ++g_small_switch;
+-        return false;
++        return "few shapes";
+     }
+     if (any_draw && b.prim_count < g_switch_min) {  // a small batch whose textures lie over newer card data would make the card write the picture back first: the painter does that and the stretch ends
+         bool dirty = false;
+@@ -3838,7 +3848,7 @@
+         }
+         if (dirty) {
+             ++g_small_dirty;
+-            return false;
++            return "few shapes over newer data";
+         }
+     }
+     g_last_card = true;
+@@ -3858,12 +3868,12 @@
+         ++k.first;
+         k.second += b.prim_count;
+     }
+-    if (!any_draw) return true;
++    if (!any_draw) return nullptr;
+     const std::uint32_t W = b.fbw * 64;
+-    if (!W || W > 4096) return false;
++    if (!W || W > 4096) return "picture width";
+     Rect B;
+     B.add(std::max(b.minx, 0), std::max(b.miny, 0), std::min(b.maxx, static_cast<int>(W) - 1), std::min(b.maxy, 2047));
+-    if (B.empty()) return true;
++    if (B.empty()) return nullptr;
+     Tgt &T = target_of(b.fbp, b.fbw, b.fpsm, b.setups);
+     T.used = ++LV.use;
+     ensure_gen(T, B.y1 + 1, b.frame);
+@@ -4164,41 +4174,54 @@
+         if (zw) store_depth(T, LV.st.by_eager);
+         if (T.fpsm != 2 && T.fpsm != 0x0A) forget_color(T);
+     }
+-    return true;
++    return nullptr;
+ }
+ 
+ }  // namespace live
+ 
+ bool live_on() { return live::LV.on; }
+ void live_position(std::uint32_t commands) { live::LV.at = commands; }
++
++// Test variables that keep set-ups away from the card, to bisect a wrong picture (PS2_GPU_HW_ONLY, PS2_GPU_HW_ONLY_FBP, PS2_GPU_HW_DEBUG_NO).
++bool left_out_live(const std::uint32_t *s, const Look &l) {
++    if (!only_class(l.two_pass ? 1 : l.alpha_two ? 2 : 0)) return true;
++    static const std::string only_fbp = os::env("PS2_GPU_HW_ONLY_FBP");  // bisecting a wrong picture: only the pictures at these frame-buffer bases (blocks, comma separated) are drawn by the card
++    if (!only_fbp.empty() && ("," + only_fbp + ",").find("," + std::to_string(s[1]) + ",") == std::string::npos) return true;
++    static const std::string no = os::env("PS2_GPU_HW_DEBUG_NO");  // bisecting: shapes with these features go to the painter (tex, blend, atest, z, self = the texture is the picture drawn on, tex4 = 4-bit texture)
++    if (!no.empty()) {
++        const auto has = [&](const char *k) { return ("," + no + ",").find(std::string(",") + k + ",") != std::string::npos; };
++        if ((has("tex") && (s[0] & 2u)) || (has("blend") && (s[0] & 8u)) || (has("atest") && (s[0] & 64u)) || (has("z") && (s[0] & 512u)) || (has("self") && (s[0] & 2u) && s[12] == s[1]) || (has("tex4") && (s[0] & 2u) && (s[14] == 0x14 || s[14] == 0x13)) || (has("afail1") && (s[0] & 64u) && ((s[7] >> 4) & 3u) == 1) || (has("afail2") && (s[0] & 64u) && ((s[7] >> 4) & 3u) == 2)) return true;
++    }
++    return false;
++}
++
++// The one condition under which the compute painter draws a set-up instead of the card, with PS2_NATIVE_RENDER=1 and without: the chip does something there that the
++// card's fixed blending, depth and alpha tests cannot (classify), or its program is not made yet. Returns the reason, or nullptr for the card.
++const char *painter_takes(const std::uint32_t *s, Look &l) {
++    using namespace live;
++    if (!s[2] || s[2] * 64 > 4096) return "picture width";
++    l = classify(s, decodable_of(s));
++    if (!l.ok) return l.why;
++    if (l.skip) return nullptr;
++    if (left_out_live(s, l)) return "left out by a test variable";
++    if (!pipelines_ok(l)) return g_route_waits ? "program not ready" : "program did not build";
++    return nullptr;
++}
+ 
+ int live_route(const std::uint32_t *s) {
+     using namespace live;
+     if (!LV.on) return 0;
+-    if (!s[2] || s[2] * 64 > 4096) return 0;
+     if (!g_pending.empty()) drain_pipelines();  // pipelines the worker finished
+-    const Look l = classify(s, decodable_of(s));
+     g_pre_last = -1;
+     g_route_waits = false;
+-    if (!l.ok) {
+-        ++LV.st.refused[l.why];
++    Look l;
++    if (const char *const why = painter_takes(s, l)) {
++        if (g_route_waits) ++g_waited_routes;
++        ++LV.st.refused[why];
+         return 0;
+     }
+     g_pre_last = PRE.on ? pre_set_id(pre_look_id(l), -1, AlphaRange()) : -1;
+     if (l.skip) return 2;
+-    if (!only_class(l.two_pass ? 1 : l.alpha_two ? 2 : 0)) return 0;
+-    static const std::string only_fbp = os::env("PS2_GPU_HW_ONLY_FBP");  // bisecting a wrong picture: only the pictures at these frame-buffer bases (blocks, comma separated) are drawn by the card
+-    if (!only_fbp.empty() && ("," + only_fbp + ",").find("," + std::to_string(s[1]) + ",") == std::string::npos) return 0;
+-    static const std::string no = os::env("PS2_GPU_HW_DEBUG_NO");  // bisecting: shapes with these features go to the painter (tex, blend, atest, z, self = the texture is the picture drawn on, tex4 = 4-bit texture)
+-    if (!no.empty()) {
+-        const auto has = [&](const char *k) { return ("," + no + ",").find(std::string(",") + k + ",") != std::string::npos; };
+-        if ((has("tex") && (s[0] & 2u)) || (has("blend") && (s[0] & 8u)) || (has("atest") && (s[0] & 64u)) || (has("z") && (s[0] & 512u)) || (has("self") && (s[0] & 2u) && s[12] == s[1]) || (has("tex4") && (s[0] & 2u) && (s[14] == 0x14 || s[14] == 0x13)) || (has("afail1") && (s[0] & 64u) && ((s[7] >> 4) & 3u) == 1) || (has("afail2") && (s[0] & 64u) && ((s[7] >> 4) & 3u) == 2)) return 0;
+-    }
+-    if (!pipelines_ok(l)) {
+-        if (g_route_waits) ++g_waited_routes;
+-        else ++LV.st.refused["pipeline did not build"];
+-        return 0;
+-    }
+     if (PRE.on && refinable(s, l)) {  // the shapes of this setup that pass the alpha test everywhere are drawn without it (see entry_of)
+         LookEntry e;
+         e.refine = true;
+@@ -4253,11 +4276,13 @@
+ bool live_batch(const LiveBatch &b) {
+     if (!live::LV.on) return false;
+     Tm tm(0);
+-    if (live::batch(b)) {
++    const char *const why = live::batch(b);
++    if (!why) {
+         ++g_live_work;
+         return true;
+     }
+     ++live::LV.st.fallbacks;
++    ++live::LV.st.batches_left[why];
+     return false;
+ }
+ 
+@@ -5284,6 +5309,7 @@
+     std::fprintf(stderr, "[hw-live] palette record: %llu palette loads, %llu with every entry known; %llu shapes of refinable setups looked at, %llu proved to pass the alpha test (one pass, no check)\n", static_cast<unsigned long long>(pal::n_loads),
+                  static_cast<unsigned long long>(pal::n_loads_known), static_cast<unsigned long long>(pal::n_shapes_tried), static_cast<unsigned long long>(pal::n_shapes_pass));
+     for (const auto &kv : s.kinds) std::fprintf(stderr, "[hw-live] card draws %llu batches (%llu shapes): %s\n", static_cast<unsigned long long>(kv.second.first), static_cast<unsigned long long>(kv.second.second), kv.first.c_str());
++    for (const auto &kv : s.batches_left) std::fprintf(stderr, "[hw-live] batch left to the painter: %s (%llu)\n", kv.first.c_str(), static_cast<unsigned long long>(kv.second));
+     for (const auto &kv : s.refused) std::fprintf(stderr, "[hw-live] painter keeps: %s (%llu setups)\n", kv.first.c_str(), static_cast<unsigned long long>(kv.second));
+ }
+ 
+@@ -5372,7 +5398,7 @@
+     g_indep = os::env("PS2_GPU_HW_INDEP") != "0";
+     g_indep_depth = os::env("PS2_GPU_HW_INDEP") != "3";
+     g_indep_exact = false;
+-    g_dsta_write = g_indep && std::atoi(os::env("PS2_NATIVE_RENDER").c_str()) != 0 && os::env("PS2_NATIVE_RENDER_DSTA") != "0";  // PS2_NATIVE_RENDER_DSTA=0: those shapes stay with the painter
++    g_dsta_write = g_indep && native_parts().dsta;
+     g_indep_max = g_pool || os::env("PS2_ONE_THREAD").empty() ? ~0u : 0u;  // every run is checked; with one thread the check would be paid in full, so long runs go to the painter
+     g_indep_pix = 0;
+     g_stamp_scalar = os::env("PS2_GPU_HW_STAMP") == "scalar";
+@@ -5384,8 +5410,8 @@
+     g_merge_passes = os::env("PS2_GPU_HW_MERGE") != "0";
+     g_check_chunk = g_pool ? 1024u : 0u;  // chunks only pay when helpers can take them at once (PS2_HW_CHECK_CHUNK=<shapes>, 0: one chunk per run)
+     if (const std::string t = os::env("PS2_HW_CHECK_CHUNK"); !t.empty()) g_check_chunk = static_cast<std::uint32_t>(std::atoi(t.c_str()));
+-    g_copy_part = g_dsta_write && os::env("PS2_NATIVE_RENDER_COPY") != "0";
+-    g_copy_card = g_copy_part && os::env("PS2_NATIVE_RENDER_CARDCOPY") != "0";
++    g_copy_part = g_dsta_write && native_parts().copy;
++    g_copy_card = g_dsta_write && native_parts().card_copy;
+     g_switch_min = g_dsta_write ? 1 : g_indep_max == ~0u ? 8 : 256;  // PS2_NATIVE_RENDER: small batches go to the card too, so the final picture comes from it
+     if (const std::string m = os::env("PS2_GPU_HW_SWITCH_MIN"); !m.empty()) g_switch_min = static_cast<std::uint32_t>(std::atoll(m.c_str()));
+     if (const std::string m = os::env("PS2_GPU_HW_INDEP_PIXELS"); !m.empty()) g_indep_pix = static_cast<std::uint64_t>(std::atoll(m.c_str()));
+@@ -5495,6 +5521,10 @@
+ 
+ bool g_memlog = false;
+ void read_switches() {}
++const NativeParts &native_parts() {
++    static const NativeParts none;
++    return none;
++}
+ bool enabled() { return false; }
+ bool match() { return false; }
+ bool left_out(const std::uint32_t *, const std::uint32_t *) { return false; }
+--- a/runtime/src/gs/gpu/hwdraw.hpp
++++ b/runtime/src/gs/gpu/hwdraw.hpp
+@@ -13,6 +13,20 @@
+ namespace ps2::gs::gpu::hw {
+ 
+ bool enabled();  // PS2_GPU_HW=1
++
++// PS2_NATIVE_RENDER=1: the parts of the native path. The environment is read here, once, and nowhere else. PS2_NATIVE_RENDER_<NAME>=0 turns one part off, to
++// find the one behind a wrong picture; PS2_NATIVE_RENDER_TEX=1 is the only one that has to be asked for.
++struct NativeParts {
++    bool on = false;
++    bool dsta = false;       // DSTA: the card writes the alpha that later shapes blend by
++    bool copy = false;       // COPY (with DSTA): a local copy writes back only the rectangle it reads
++    bool card_copy = false;  // CARDCOPY (with COPY): a copy between two pictures stays on the card
++    bool over = false;       // OVER: alphas over 0x80, blended in the shader
++    bool sun = false;        // SUN: the small copies of the depth picture go straight to a buffer of their own
++    bool high = false;       // HIGH: textures in the top byte of a picture that is drawn on
++    bool tex = false;        // TEX: every texture is decoded on this side the first time a shape asks for it
++};
++const NativeParts &native_parts();
+ bool match();    // PS2_GPU_HW_MATCH=1: the compute path leaves out the shapes the trial leaves out (to compare the two pictures like for like)
+ bool left_out(const std::uint32_t *prim, const std::uint32_t *setup);
+ 

@@ -5,7 +5,7 @@
 namespace clean {
 
 // FUN_002741E0: devuelve 0.0 en f0 (mtc1 zero, sin tocar v0). Confianza: alta.
-bool return_float_zero(Cpu &c) {
+bool return_float_zero_002741E0(Cpu &c) {
     cost(c, 3);
     return return_float(c, Float{0u});
 }
@@ -20,7 +20,7 @@ bool clear_32_set_byte_34(Cpu &c) {
 }
 
 // FUN_001946A0: byte a0+1396+(a1 & 0xFFFF), una tabla de bytes indexada por un u16. Confianza: alta.
-bool table_1396_byte(Cpu &c) {
+bool table_1396_byte_001946A0(Cpu &c) {
     set32(c.r[v0], (argument(c, 1) & 0xFFFFu) + argument(c, 0));
     cost(c, 4);
     return return_unsigned(c, ld8(c.r[v0].w[0] + 1396u));
@@ -28,7 +28,7 @@ bool table_1396_byte(Cpu &c) {
 
 
 // FUN_001946D0: byte a0+1396+(a1 & 0xFFFF) = a2, la escritura de la tabla que lee FUN_001946A0. Confianza: alta.
-bool set_table_1396_byte(Cpu &c) {
+bool set_table_1396_byte_001946D0(Cpu &c) {
     set32(c.r[v1], (argument(c, 1) & 0xFFFFu) + argument(c, 0));
     cost(c, 4);
     st8(c.r[v1].w[0] + 1396u, static_cast<std::uint8_t>(argument(c, 2)));
@@ -86,7 +86,7 @@ bool set_float_table_56(Cpu &c) {
 
 // FUN_0026CA70: mueve un punto a (f12, f13, f14): guarda en +56, +60 y +64 la diferencia con el vector anterior de +16,
 // +20 y +24 y en +32, +36 y +40 la posicion nueva (f0 queda con la ultima diferencia). Confianza: alta.
-bool move_point_with_delta(Cpu &c) {
+bool move_point_with_delta_0026CA70(Cpu &c) {
     const std::uint32_t object = argument(c, 0);
     const std::uint32_t x = c.f[12], y = c.f[13], z = c.f[14];
     c.f[0] = fp::ee::sub(c.fcr31, x, ld32(object + 16u));
@@ -104,7 +104,7 @@ bool move_point_with_delta(Cpu &c) {
 
 // FUN_001968F0: como FUN_0026CA70 pero solo en x e y: diferencias en +56 y +60, posicion en +32 y +36, palabra +48 = 0,
 // float +52 = f14 y activa el bit 2 del byte +0 (v1 queda con el byte nuevo). Confianza: alta.
-bool move_point_2d_with_delta(Cpu &c) {
+bool move_point_2d_with_delta_001968F0(Cpu &c) {
     const std::uint32_t object = argument(c, 0);
     const std::uint32_t x = c.f[12], y = c.f[13];
     c.f[0] = fp::ee::sub(c.fcr31, x, ld32(object + 16u));
@@ -124,7 +124,7 @@ bool move_point_2d_with_delta(Cpu &c) {
 // FUN_0015EC50: color en gris: luminancia 0.299*R + 0.587*G + 0.114*B (pesos de la norma BT.601) del color float de a1,
 // escrita en R, G y B de a0; el alfa (+12) se copia (f0 queda con el alfa, v1 con los bits de 0.587, facc con
 // 0.587*G + 0.299*R). Confianza: alta.
-bool grayscale_color(Cpu &c) {
+bool grayscale_color_0015EC50(Cpu &c) {
     constexpr std::uint32_t kRed = 0x3E991687u;    // 0.299
     constexpr std::uint32_t kGreen = 0x3F1645A2u;  // 0.587
     constexpr std::uint32_t kBlue = 0x3DE978D5u;   // 0.114
@@ -147,7 +147,7 @@ bool grayscale_color(Cpu &c) {
 }
 
 // FUN_001968C0: pone en 0 las palabras a0+0 a a0+12 y devuelve a0. Confianza: alta.
-bool clear_four_words_return_self(Cpu &c) {
+bool clear_four_words_return_self_001968C0(Cpu &c) {
     const std::uint32_t object = argument(c, 0);
     st32(object, 0u);
     st32(object + 4u, 0u);
@@ -229,7 +229,7 @@ bool step_menu_cursor_64(Cpu &c) {
 // FUN_0019D120: v0 = 1 si el bit a1 (0 a 4) de la u16 en a0+1386 esta prendido, si no 0. El original compara a1 con 0..4
 // en cadena (v0 va tomando esos valores y con a1 = 1 el bit queda en v1); tiene un punto de corte por cada bit apagado.
 // Confianza: alta en lo que hace.
-bool mode_flag_1386(Cpu &c) {
+bool mode_flag_1386_0019D120(Cpu &c) {
     static constexpr std::uint32_t kResume[] = {0x0019D128u, 0x0019D134u, 0x0019D140u, 0x0019D14Cu};
     const std::uint32_t flags = argument(c, 0) + 1386u;
     const std::uint64_t which = c.r[a1].d[0];

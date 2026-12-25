@@ -12,27 +12,27 @@ bool global_word(Cpu &c, std::uint32_t below_gp) {
 }
 
 // FUN_00137930: pone en 0 la palabra global gp-29144 (la que lee 00137920). Confianza: alta.
-bool clear_global_word(Cpu &c, std::uint32_t below_gp) {
+bool clear_global_word_00137930(Cpu &c, std::uint32_t below_gp) {
     cost(c, 2);
     st32(c.r[gp].w[0] - below_gp, 0u);
     return return_nothing(c);
 }
 
 // FUN_00100260: pone en 0 el byte global gp-29168. Confianza: alta.
-bool clear_global_byte(Cpu &c, std::uint32_t below_gp) {
+bool clear_global_byte_00100260(Cpu &c, std::uint32_t below_gp) {
     cost(c, 2);
     st8(c.r[gp].w[0] - below_gp, 0u);
     return return_nothing(c);
 }
 
 // FUN_0031C40C: vuelve sin hacer nada, con dos saltos (costo 4). Confianza: alta.
-bool empty_after_jump(Cpu &c) {
+bool empty_after_jump_0031C40C(Cpu &c) {
     cost(c, 4);
     return return_nothing(c);
 }
 
 // FUN_00136CB0: pone en 0 el byte apuntado por a1 (a0 no se usa). Confianza: alta.
-bool clear_byte_at_second_argument(Cpu &c) {
+bool clear_byte_at_second_argument_00136CB0(Cpu &c) {
     cost(c, 2);
     st8(argument(c, 1), 0u);
     return return_nothing(c);
@@ -72,8 +72,8 @@ bool advance_queue_pointer(Cpu &c, std::uint32_t slot, Reg advanced, Reg end, Re
     return cut_point(c, resume);
 }
 
-// FUN_0031B510: el cuerpo de queue_28_push, con a0 ya en el objeto de la cola (0031AAB0 salta aca). Confianza: alta.
-bool queue_28_push_body(Cpu &c) {
+// FUN_0031B510: el cuerpo de queue_28_push_0031AAB0, con a0 ya en el objeto de la cola (0031AAB0 salta aca). Confianza: alta.
+bool queue_28_push_body_0031B510(Cpu &c) {
     lw(c, v1, a0, 20u);
     lw(c, a3, a0, 28u);
     lw(c, a2, a0, 24u);
@@ -91,15 +91,15 @@ bool queue_28_push_body(Cpu &c) {
 
 // FUN_0031AAB0: escribe a1 en la cola +28 (ver advance_queue_pointer). a0 queda en el objeto de la cola, a2 en base,
 // a3 en el puntero avanzado y v1 en el puntero usado. Confianza: alta en lo que hace.
-bool queue_28_push(Cpu &c) {
+bool queue_28_push_0031AAB0(Cpu &c) {
     cost(c, 2);
     lw(c, a0, a0, 68u);
-    return queue_28_push_body(c);
+    return queue_28_push_body_0031B510(c);
 }
 
 // FUN_0031AA80: escribe a1 en la cola +40. a2 queda en base+6n, a3 en 2n, t0 en el puntero avanzado y v1 en el usado.
 // Confianza: alta en lo que hace.
-bool queue_40_push(Cpu &c) {
+bool queue_40_push_0031AA80(Cpu &c) {
     cost(c, 2);
     lw(c, a0, a0, 68u);
     lw(c, a3, a0, 40u);
@@ -122,7 +122,7 @@ bool queue_40_push(Cpu &c) {
 // FUN_0031AA90: escribe a1 en la cola +36 y, por cada bit prendido de los 16 de a1, pone en 0 la palabra +72 del canal
 // (16 palabras desde +72 del objeto de la cola). a0 queda 64 bytes adelante, a1 en 1, a2 en el u16 de a1, a3 en 16, t0
 // en el puntero avanzado y v1 en 0. Confianza: alta en lo que hace.
-bool queue_36_push_and_clear_channels(Cpu &c) {
+bool queue_36_push_and_clear_channels_0031AA90(Cpu &c) {
     cost(c, 2);
     lw(c, a0, a0, 68u);
     lw(c, a2, a0, 36u);
@@ -164,7 +164,7 @@ bool queue_36_push_and_clear_channels(Cpu &c) {
 // FUN_0031AAA0: escribe a1 en la cola +32 y, por cada bit prendido de los 16 de a1, si la palabra +72 del canal esta en 0
 // le pone la palabra global de 0x5277E0. a3 queda en esa palabra global; el resto como 0031AA90 (t0 cuenta los bits).
 // Confianza: alta en lo que hace.
-bool queue_32_push_and_mark_channels(Cpu &c) {
+bool queue_32_push_and_mark_channels_0031AAA0(Cpu &c) {
     cost(c, 2);
     lw(c, a0, a0, 68u);
     lw(c, a3, a0, 32u);
@@ -227,7 +227,7 @@ bool game_task(Cpu &c, std::uint32_t task) {
 }
 
 // FUN_00136890: pone en 0 las palabras +0, +4 y +8 de a0. Confianza: alta.
-bool clear_three_words(Cpu &c) {
+bool clear_three_words_00136890(Cpu &c) {
     const std::uint32_t object = argument(c, 0);
     st32(object, 0u);
     st32(object + 4u, 0u);
@@ -245,7 +245,7 @@ bool copy_word_return_self(Cpu &c) {
 }
 
 // FUN_00137130: pone en 0 el byte +0 y la palabra +4 de a0 y devuelve a0. Confianza: alta.
-bool clear_byte_0_word_4_return_self(Cpu &c) {
+bool clear_byte_0_word_4_return_self_00137130(Cpu &c) {
     const std::uint32_t object = argument(c, 0);
     st8(object, 0u);
     cost(c, 4);
@@ -279,7 +279,7 @@ bool global_word_28620_not_two(Cpu &c) {
 }
 
 // FUN_0013A8A0: reinicia el secuenciador: modo 1, paso 0 y 0 vueltas de demostracion (v1 queda en 1). Confianza: alta.
-bool reset_sequencer(Cpu &c) {
+bool reset_sequencer_0013A8A0(Cpu &c) {
     const std::uint32_t sequencer = argument(c, 0);
     li(c, v1, 1u);
     st32(sequencer + secuenciador::modo, 1u);
@@ -308,7 +308,7 @@ bool set_vtable_return_self(Cpu &c, std::uint32_t vtable) {
 
 // FUN_00101BB0: redondea a0 hacia arriba al multiplo de a1: ((a0 + a1 - 1) / a1) * a1 (divu y mult, hi y lo como el
 // original). Confianza: alta.
-bool round_up_to_multiple(Cpu &c) {
+bool round_up_to_multiple_00101BB0(Cpu &c) {
     const std::uint32_t value = argument(c, 0);
     const std::uint32_t step = argument(c, 1);
     mmi::divu(c, 0, value + step - 1u, step);
@@ -400,7 +400,7 @@ bool table_8_entry_byte_1(Cpu &c) {
 
 // FUN_00139F80: u16 +1274 = u16 +1272 anterior, +1272 = u16 global gp-32732 (queda en v1); 0 en +1276, +1278, +1280 y
 // +1286. Confianza: alta en lo que hace.
-bool shift_u16_1272(Cpu &c) {
+bool shift_u16_1272_00139F80(Cpu &c) {
     const std::uint32_t object = argument(c, 0);
     st16(object + 1276u, 0u);
     st16(object + 1274u, ld16(object + 1272u));
@@ -425,7 +425,7 @@ bool store_4654c8_minus_100(Cpu &c) {
 
 // FUN_00138AB0: activa la entrada a1 (12 bytes) de la tabla a0+8: byte +0 = 1, +4 = a2, +8 = a3 (v1 queda en 1).
 // Confianza: alta en lo que hace.
-bool set_table_8_entry(Cpu &c) {
+bool set_table_8_entry_00138AB0(Cpu &c) {
     const std::uint32_t entry = ld32(argument(c, 0) + 8u) + argument(c, 1) * 12u;
     li(c, v1, 1u);
     st32(entry + 4u, argument(c, 2));
@@ -503,7 +503,7 @@ bool reset_bytes_255_and_0(Cpu &c) {
 
 // FUN_0013B740: acota el decimal *a0 entre *a1 y *a2 y lo devuelve en f0 (con las dos comparaciones del original, que
 // dejan su condicion en fcr31). Confianza: alta.
-bool clamp_float_pointed(Cpu &c) {
+bool clamp_float_pointed_0013B740(Cpu &c) {
     const std::uint32_t value = ld32(argument(c, 0));
     const std::uint32_t low = ld32(argument(c, 1));
     fpu_compare(c, fp::key(value) < fp::key(low));
@@ -542,7 +542,7 @@ bool construct_4b9668(Cpu &c) {
 // FUN_0031B3B0: agrega la mitad a1 a un anillo: el cursor de a0+40 avanza 2 bytes y, si llega a fin = palabra +24 + 8*n
 // (n = palabra +20), vuelve a palabra +24 + 6*n (con un punto de corte); guarda a1 donde quedo. t0 queda en cursor viejo + 2,
 // a3 en 2*n, a2 en el inicio del anillo y v1 en el cursor. Confianza: alta en lo que hace.
-bool push_u16_ring(Cpu &c) {
+bool push_u16_ring_0031B3B0(Cpu &c) {
     const std::uint32_t object = argument(c, 0);
     lw(c, a3, a0, 40u);
     lw(c, a2, a0, 20u);
@@ -570,7 +570,7 @@ bool push_u16_ring(Cpu &c) {
 // FUN_0013AC40: guarda el byte a1 en +64 del registro de 336 bytes n = a2 (16 bits con signo) de a0; con n = -1 lo guarda en
 // los registros 0 y 1 (+64 y +400, con un punto de corte). a2 queda en n extendido (o 7*n) y v1 en -1 (o a0 + 336*n).
 // Confianza: alta en lo que hace.
-bool set_byte_64_of_entry_336(Cpu &c) {
+bool set_byte_64_of_entry_336_0013AC40(Cpu &c) {
     const std::uint32_t object = argument(c, 0);
     const std::uint8_t value = static_cast<std::uint8_t>(argument(c, 1));
     c.r[a2].d[0] = static_cast<std::uint64_t>(static_cast<std::int64_t>(static_cast<std::int16_t>(c.r[a2].w[0])));
@@ -624,7 +624,7 @@ static bool slot_float_or_total(Cpu &c, std::uint32_t field, std::uint32_t resum
 
 // FUN_0013AD20, FUN_0013AD80, FUN_0013ADE0 y FUN_0013AE40: slot_float_or_total con los campos +208, +204, +200 y +196.
 // Confianza: alta en lo que hace.
-bool slot_float_208(Cpu &c) { return slot_float_or_total(c, 208u, 0x0013AD54u); }
+bool slot_float_208_0013AD20(Cpu &c) { return slot_float_or_total(c, 208u, 0x0013AD54u); }
 bool slot_float_204(Cpu &c) { return slot_float_or_total(c, 204u, 0x0013ADB4u); }
 bool slot_float_200(Cpu &c) { return slot_float_or_total(c, 200u, 0x0013AE14u); }
 bool slot_float_196(Cpu &c) { return slot_float_or_total(c, 196u, 0x0013AE74u); }
@@ -632,7 +632,7 @@ bool slot_float_196(Cpu &c) { return slot_float_or_total(c, 196u, 0x0013AE74u); 
 // FUN_0013B3C0: recorre 20 entradas de 6 bytes desde a0 (u16 de banderas en +0) y devuelve 1 en cuanto una no tiene ninguno
 // de los bits de a1 (16 bits); si todas los tienen devuelve 0. a2 queda con el indice, v1 con el ultimo revisado. Punto de
 // corte por vuelta. Confianza: alta en lo que hace.
-bool any_entry_without_bits(Cpu &c) {
+bool any_entry_without_bits_0013B3C0(Cpu &c) {
     constexpr std::uint32_t kEntrySize = 6u;
     constexpr std::int64_t kEntries = 20;
     c.r[a1].d[0] &= 0xFFFFu;
@@ -686,13 +686,13 @@ static bool pad_buttons(Cpu &c, std::uint32_t field, std::uint32_t field_1, std:
     cost(c, 4);
     return return_nothing(c);
 }
-bool pad_repeated_buttons(Cpu &c) { return pad_buttons(c, mandos::con_repeticion, mandos::con_repeticion_1, 0x0013B150u); }
-bool pad_pressed_buttons(Cpu &c) { return pad_buttons(c, mandos::recien_apretados, mandos::recien_apretados_1, 0x0013B1B0u); }
-bool pad_held_buttons(Cpu &c) { return pad_buttons(c, mandos::apretados, mandos::apretados_1, 0x0013B210u); }
+bool pad_get_repeated_0013B120(Cpu &c) { return pad_buttons(c, mandos::con_repeticion, mandos::con_repeticion_1, 0x0013B150u); }
+bool pad_get_pressed_0013B180(Cpu &c) { return pad_buttons(c, mandos::recien_apretados, mandos::recien_apretados_1, 0x0013B1B0u); }
+bool pad_get_held_0013B1E0(Cpu &c) { return pad_buttons(c, mandos::apretados, mandos::apretados_1, 0x0013B210u); }
 
 // FUN_0013CAB0: llena 12 pares {1000.0f, 0} desde a0 + 224, seis por vuelta. Quedan a1 = 1000.0f, a2 = a0 + 48, a3 = 12 y
 // v1 = 0. Confianza: alta en lo que hace; el significado del bloque no se conoce.
-bool fill_pairs_1000_at_224(Cpu &c) {
+bool fill_pairs_1000_at_224_0013CAB0(Cpu &c) {
     constexpr std::uint32_t kThousand = 0x447A0000u;
     c.r[a3].d[0] = 0u;
     li(c, a1, kThousand);
@@ -732,7 +732,7 @@ bool init_block_47a4e0(Cpu &c) {
 
 // FUN_0031B550: a1 elige uno de cuatro punteros de a0 (0 -> +28, 1 -> +32, 2 -> +36, 3 -> +40) y devuelve el u16 al que
 // apunta; con otro valor devuelve 0. Confianza: alta en lo que hace; que guardan esos u16 no se conoce.
-bool u16_at_slot_pointer(Cpu &c) {
+bool u16_at_slot_pointer_0031B550(Cpu &c) {
     const std::uint32_t self = argument(c, 0);
     const std::uint64_t slot = c.r[a1].d[0];
     constexpr int kCostBySlot[4] = {3 + 2 + 3 + 2 + 3, 3 + 2 + 3 + 3, 3 + 2 + 3, 3 + 2};
@@ -860,7 +860,7 @@ bool remove_from_list_32(Cpu &c) {
 // FUN_001368A0: variante de remove_from_list_32 para un enlace a0 = {dueno +0, siguiente +4}: busca en la lista del
 // dueno (cabeza en dueno + 32, siguiente en +28 de cada elemento) el enlace que apunta a a1, le pone [a0 + 4] y deja en
 // cero +4 y +0 de a0. Registros de trabajo como el original. Confianza: alta en lo que hace.
-bool remove_link_from_owner_list(Cpu &c) {
+bool remove_link_from_owner_list_001368A0(Cpu &c) {
     lw(c, v1, a0, 0);
     cost(c, 3);
     if (c.r[v1].d[0] != 0u) {
@@ -903,7 +903,7 @@ bool remove_link_from_owner_list(Cpu &c) {
 // FUN_0013AC90: escribe en a0 un par de floats de a1. Con a2 (s16) = -1, el par es el punto medio entre la mitad de
 // (+212, +216) y (+548, +552), en la forma 0.5 * (0.5 * x + y); si no, (+212, +216) de la entrada a1 + 336 * a2.
 // Registros de trabajo como el original. Confianza: alta en lo que hace.
-bool point_pair_13ac90(Cpu &c) {
+bool point_pair_0013AC90(Cpu &c) {
     constexpr std::uint32_t kHalf = 0x3F000000u;
     c.r[a2].sd[0] = static_cast<std::int16_t>(c.r[a2].w[0] & 0xFFFFu);
     li(c, v1, 0xFFFFFFFFu);
@@ -990,15 +990,15 @@ static bool read_varint(Cpu &c, bool is_signed) {
 }
 
 // FUN_00102860: lee un numero de largo variable sin signo (ver read_varint). Confianza: alta en lo que hace.
-bool read_varint_102860(Cpu &c) { return read_varint(c, false); }
+bool read_varint_00102860(Cpu &c) { return read_varint(c, false); }
 
 // FUN_00102900: lee un numero de largo variable con signo (ver read_varint). Confianza: alta en lo que hace.
-bool read_signed_varint_102900(Cpu &c) { return read_varint(c, true); }
+bool read_signed_varint_00102900(Cpu &c) { return read_varint(c, true); }
 
 // FUN_0031B400: guarda a1 (u16) en el puntero de escritura [a0 + 36] avanzado 2 bytes, que vuelve a base + 4n al llegar
 // a base + 6n (base [a0 + 24], n [a0 + 20]); despues, por cada bit k de a1 puesto (de 0 a 15), pone en cero
 // [a0 + 72 + 4k]. Registros de trabajo como el original (a0 termina 64 bytes mas adelante). Confianza: alta en lo que hace.
-bool push_word_31b400(Cpu &c) {
+bool push_u16_0031B400(Cpu &c) {
     lw(c, a2, a0, 36);
     lw(c, a3, a0, 20);
     lw(c, v1, a0, 24);
@@ -1041,10 +1041,10 @@ bool push_word_31b400(Cpu &c) {
     return return_nothing(c);
 }
 
-// FUN_0031B480: como push_word_31b400 con el puntero en [a0 + 32] (vuelve a base + 2n al llegar a base + 4n); por cada
+// FUN_0031B480: como push_u16_0031B400 con el puntero en [a0 + 32] (vuelve a base + 2n al llegar a base + 4n); por cada
 // bit k de a1 puesto, si [a0 + 72 + 4k] esta en cero le pone la palabra de 0x5277E0.
 // Registros de trabajo como el original. Confianza: alta en lo que hace.
-bool push_word_31b480(Cpu &c) {
+bool push_u16_0031B480(Cpu &c) {
     lw(c, a3, a0, 32);
     lw(c, a2, a0, 20);
     lw(c, v1, a0, 24);

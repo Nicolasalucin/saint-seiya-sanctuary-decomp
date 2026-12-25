@@ -1,0 +1,29 @@
+diff --git a/runtime/src/gs/sheen.hpp b/runtime/src/gs/sheen.hpp
+--- a/runtime/src/gs/sheen.hpp
++++ b/runtime/src/gs/sheen.hpp
+@@ -13,11 +13,11 @@
+     return value;
+ }
+ 
+-// PS2_ARMOR_SHEEN_LEVEL=low|mid|high (mid when unset): how strong it is. low is the first version, only a faint gloss.
++// PS2_ARMOR_SHEEN_LEVEL=low|mid|high (high when unset): how strong it is. low is the first version, only a faint gloss.
+ inline int armor_sheen_level() {
+     static const int value = [] {
+         const char *s = std::getenv("PS2_ARMOR_SHEEN_LEVEL");
+-        return !s ? 1 : s[0] == 'l' || s[0] == '0' ? 0 : s[0] == 'h' || s[0] == '2' ? 2 : 1;
++        return !s ? 2 : s[0] == 'l' || s[0] == '0' ? 0 : s[0] == 'm' || s[0] == '1' ? 1 : 2;
+     }();
+     return value;
+ }
+diff --git a/runtime/src/gs/gpu/hwdraw.wgsl b/runtime/src/gs/gpu/hwdraw.wgsl
+--- a/runtime/src/gs/gpu/hwdraw.wgsl
++++ b/runtime/src/gs/gpu/hwdraw.wgsl
+@@ -49,7 +49,7 @@
+ override PICTURES: bool = false;  // setup word 24 may point to a whole picture in `decoded` (bits 28..30: how many times its side is doubled)
+ //SHEEN_BEGIN
+ override SHEEN: u32 = 0u;  // PS2_ARMOR_SHEEN: 1 the shine, 2 the normal as a colour, 3 where it acts
+-override SHEEN_LEVEL: u32 = 1u;  // PS2_ARMOR_SHEEN_LEVEL: 0 low, 1 mid, 2 high
++override SHEEN_LEVEL: u32 = 2u;  // PS2_ARMOR_SHEEN_LEVEL: 0 low, 1 mid, 2 high
+ //SHEEN_END
+ override DEPTH_ONLY: bool = false;  // the second draw of a shape whose depth write depends on its alpha test: depth only, discards what failed
+ 

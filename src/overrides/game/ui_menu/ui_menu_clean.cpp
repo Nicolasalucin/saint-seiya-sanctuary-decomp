@@ -21,7 +21,7 @@ bool field_address(Cpu &c, std::uint32_t offset) {
 }
 
 // FUN_0025F860: pone a 0 el primer byte de a0 (en una cadena, la deja vacia). Confianza: alta en lo que hace.
-bool clear_first_byte(Cpu &c) {
+bool clear_first_byte_0025F860(Cpu &c) {
     st8(argument(c, 0), 0u);
     cost(c, 2);
     return return_nothing(c);
@@ -112,7 +112,7 @@ bool set_global_object_float_72(Cpu &c) {
 }
 
 // FUN_003BEB20: 1 si la palabra a0+64 no es 0 (comparacion sin signo con 0), si no 0. Confianza: alta.
-bool word_64_nonzero(Cpu &c) {
+bool word_64_nonzero_003BEB20(Cpu &c) {
     const std::uint32_t value = ld32(argument(c, 0) + 64u);
     cost(c, 3);
     return return_unsigned(c, value != 0u ? 1u : 0u);
@@ -137,7 +137,7 @@ bool flag_byte_4_bit2(Cpu &c, bool on) {
 
 // FUN_003AE680: escribe el u16 2 en la direccion guardada en la primera palabra de a0. v1 queda en esa direccion.
 // Confianza: alta en lo que hace.
-bool store_two_through_first_word(Cpu &c) {
+bool store_two_through_first_word_003AE680(Cpu &c) {
     lw(c, v1, a0, 0u);
     cost(c, 4);
     st16(c.r[v1].w[0], 2u);
@@ -165,14 +165,14 @@ bool set_bytes_100_and_4(Cpu &c) {
 }
 
 // FUN_003BD460: 1 si el u16 al inicio del objeto global de gp-28456 no es 0, si no 0. Confianza: alta.
-bool global_object_u16_nonzero(Cpu &c) {
+bool global_object_u16_nonzero_003BD460(Cpu &c) {
     const std::uint32_t value = ld16(ld32(c.r[gp].w[0] - 28456u));
     cost(c, 4);
     return return_unsigned(c, value != 0u ? 1u : 0u);
 }
 
 // FUN_003BD470: guarda 2 en +68 del objeto global de gp-28456. v1 queda en ese puntero. Confianza: alta.
-bool set_global_object_word_68_two(Cpu &c) {
+bool set_global_object_word_68_two_003BD470(Cpu &c) {
     lw(c, v1, gp, 0u - 28456u);
     cost(c, 4);
     st32(c.r[v1].w[0] + 68u, 2u);
@@ -180,7 +180,7 @@ bool set_global_object_word_68_two(Cpu &c) {
 }
 
 // FUN_002238E0: limpia el byte +0, el u16 +2 y las palabras +48 y +52 de a0. Confianza: alta.
-bool clear_header_and_words_48_52(Cpu &c) {
+bool color_animation_stop_002238E0(Cpu &c) {
     const std::uint32_t object = argument(c, 0);
     st8(object, 0u);
     st16(object + 2u, 0u);
@@ -191,7 +191,7 @@ bool clear_header_and_words_48_52(Cpu &c) {
 }
 
 // FUN_002553B0: copia las palabras a1+132 y a1+136 a a0+0 y a0+4. f0 queda en la segunda. Confianza: alta.
-bool copy_pair_132_to_out(Cpu &c) {
+bool copy_pair_132_to_out_002553B0(Cpu &c) {
     const std::uint32_t out = argument(c, 0);
     const std::uint32_t source = argument(c, 1);
     const std::uint32_t first = ld32(source + 132u);
@@ -230,7 +230,7 @@ bool pointer_table_16_address_8(Cpu &c) {
 
 // FUN_0025E010: limpia el u16 +32 y el byte +34 de a0 y el u16 apuntado por su primera palabra (queda en v1).
 // Confianza: alta en lo que hace.
-bool clear_32_34_and_first_target(Cpu &c) {
+bool clear_32_34_and_first_target_0025E010(Cpu &c) {
     const std::uint32_t object = argument(c, 0);
     st16(object + 32u, 0u);
     st8(object + 34u, 0u);
@@ -242,7 +242,7 @@ bool clear_32_34_and_first_target(Cpu &c) {
 
 // FUN_0025E3F0: en el objeto apuntado por a0+2140 pone el byte +8 en 1 si a1 es 0 y en 0 si no. v1 queda en ese valor.
 // Confianza: alta.
-bool set_child_2140_flag_if_zero(Cpu &c) {
+bool set_child_2140_flag_if_zero_0025E3F0(Cpu &c) {
     const std::uint32_t child = ld32(argument(c, 0) + 2140u);
     c.r[v1].d[0] = c.r[a1].d[0] == 0ull ? 1ull : 0ull;
     cost(c, 5);
@@ -251,7 +251,7 @@ bool set_child_2140_flag_if_zero(Cpu &c) {
 }
 
 // FUN_002B5740: pone los u16 globales gp-28964 en 1 y gp-28960 en 2. v1 queda en 2. Confianza: alta.
-bool set_global_u16_pair(Cpu &c) {
+bool set_global_u16_pair_002B5740(Cpu &c) {
     const std::uint32_t globals = c.r[gp].w[0];
     st16(globals - 28964u, 1u);
     set32(c.r[v1], 2u);
@@ -271,7 +271,7 @@ bool u16_0_not_above_u16_4(Cpu &c) {
 }
 
 // FUN_003AD4E0: limpia las palabras +8, +12 y +16 de a0 y devuelve a0. Confianza: alta.
-bool clear_words_8_to_16_return_self(Cpu &c) {
+bool clear_words_8_to_16_return_self_003AD4E0(Cpu &c) {
     const std::uint32_t object = argument(c, 0);
     st32(object + 8u, 0u);
     st32(object + 12u, 0u);
@@ -281,7 +281,7 @@ bool clear_words_8_to_16_return_self(Cpu &c) {
 }
 
 // FUN_003AE660: 1 si la palabra +48 del objeto apuntado por a0 vale 4, si no 0. Confianza: alta.
-bool first_target_word_48_is_four(Cpu &c) {
+bool first_target_word_48_is_four_003AE660(Cpu &c) {
     const std::uint32_t value = ld32(ld32(argument(c, 0)) + 48u);
     cost(c, 5);
     return return_unsigned(c, value == 4u ? 1u : 0u);
@@ -289,7 +289,7 @@ bool first_target_word_48_is_four(Cpu &c) {
 
 // FUN_00255CA0: copia los dos decimales de a1 a +48 y +52 del objeto apuntado por a0+152. v1 queda en ese objeto,
 // f0 en el segundo decimal. Confianza: alta.
-bool copy_pair_to_child_152(Cpu &c) {
+bool copy_pair_to_child_152_00255CA0(Cpu &c) {
     lw(c, v1, a0, 152u);
     const std::uint32_t source = argument(c, 1);
     const std::uint32_t first = ld32(source);
@@ -312,7 +312,7 @@ bool set_global_object_80_and_flag_65(Cpu &c) {
 }
 
 // FUN_00359360: 1 si la palabra +60 del registro a1 (de 36 bytes) de a0 no es 0, si no 0. Confianza: alta.
-bool record_36_word_60_nonzero(Cpu &c) {
+bool record_36_word_60_nonzero_00359360(Cpu &c) {
     const std::uint32_t value = ld32(argument(c, 0) + argument(c, 1) * 36u + 60u);
     cost(c, 7);
     return return_unsigned(c, value != 0u ? 1u : 0u);
@@ -320,7 +320,7 @@ bool record_36_word_60_nonzero(Cpu &c) {
 
 // FUN_003ADB80: 1 si la entrada (a1 & 0xFFFF) de la tabla de palabras apuntada por a0 no es 0, si no 0. v1 queda en el
 // desplazamiento de la entrada. Confianza: alta.
-bool table_entry_nonzero(Cpu &c) {
+bool table_entry_nonzero_003ADB80(Cpu &c) {
     const std::uint32_t index = c.r[a1].w[0] & 0xFFFFu;
     set32(c.r[v1], index << 2);
     const std::uint32_t value = ld32(ld32(argument(c, 0)) + c.r[v1].w[0]);
@@ -339,7 +339,7 @@ bool init_with_4d0880(Cpu &c) {
 }
 
 // FUN_003B2370: pone +16, +20 y +24 de a0 en 0 y +28 en 1.0, y lo devuelve. v1 queda en 1.0. Confianza: alta.
-bool init_zero_xyz_one_w(Cpu &c) {
+bool init_zero_xyz_one_w_003B2370(Cpu &c) {
     const std::uint32_t object = argument(c, 0);
     st32(object + 16u, 0u);
     set32(c.r[v1], 0x3F800000u);
@@ -352,7 +352,7 @@ bool init_zero_xyz_one_w(Cpu &c) {
 
 // FUN_00221900: base + 2 * u16 de la entrada (a1 & 0xFFFF) + 1 de la tabla de u16 en base, con base = primera palabra
 // de a0. v1 queda en base. Confianza: alta en lo que hace.
-bool u16_table_offset_address(Cpu &c) {
+bool u16_table_offset_address_00221900(Cpu &c) {
     lw(c, v1, a0, 0u);
     const std::uint32_t base = c.r[v1].w[0];
     const std::uint32_t index = c.r[a1].w[0] & 0xFFFFu;
@@ -362,7 +362,7 @@ bool u16_table_offset_address(Cpu &c) {
 }
 
 // FUN_00258D20: guarda a1 como u16 en +120; a2 en +124 y a3 en +128 solo si no son 0. Confianza: alta.
-bool set_120_and_optional_124_128(Cpu &c) {
+bool set_120_and_optional_124_128_00258D20(Cpu &c) {
     const std::uint32_t object = argument(c, 0);
     const std::uint64_t second = c.r[a2].d[0];
     const std::uint64_t third = c.r[a3].d[0];
@@ -381,7 +381,7 @@ bool set_120_and_optional_124_128(Cpu &c) {
 
 // FUN_00359380: palabra a2 desde +28 del registro a1 (de 36 bytes) de a0. v1 queda en la direccion del registro.
 // Confianza: alta.
-bool record_36_word(Cpu &c) {
+bool record_36_word_00359380(Cpu &c) {
     const std::uint32_t record_index = argument(c, 1);
     set32(c.r[v1], argument(c, 0) + record_index * 36u);
     const std::uint32_t address = (argument(c, 2) << 2) + c.r[v1].w[0];
@@ -417,7 +417,7 @@ void store_target_and_delta(Cpu &c, std::uint32_t object) {
 }
 
 // FUN_00258240: destino (f12, f13) en +32/+36 y su distancia a la posicion +16/+20 en +56/+60. Confianza: alta.
-bool set_target_keep_position(Cpu &c) {
+bool set_target_keep_position_00258240(Cpu &c) {
     store_target_and_delta(c, argument(c, 0));
     cost(c, 9);
     return return_nothing(c);
@@ -425,7 +425,7 @@ bool set_target_keep_position(Cpu &c) {
 
 // FUN_00260180: como 00258240, pero antes mueve la posicion +16/+20 a (f12, f13) (la distancia queda en 0).
 // Confianza: alta.
-bool set_position_and_target(Cpu &c) {
+bool set_position_and_target_00260180(Cpu &c) {
     const std::uint32_t object = argument(c, 0);
     st32(object + 16u, c.f[12]);
     st32(object + 20u, c.f[13]);
@@ -435,7 +435,7 @@ bool set_position_and_target(Cpu &c) {
 }
 
 // FUN_003B1A20: pone +0, +4, +16, +20 y +24 de a0 en 0 y +28 en 1.0, y lo devuelve. v1 queda en 1.0. Confianza: alta.
-bool init_header_zero_xyz_one_w(Cpu &c) {
+bool init_header_zero_xyz_one_w_003B1A20(Cpu &c) {
     const std::uint32_t object = argument(c, 0);
     set32(c.r[v1], 0x3F800000u);
     for (const std::uint32_t offset : {16u, 20u, 24u}) st32(object + offset, 0u);
@@ -448,7 +448,7 @@ bool init_header_zero_xyz_one_w(Cpu &c) {
 
 // FUN_00223550: limpia el byte +0 y pone (0, 0, 0, 1.0) en +16 y en +32, y devuelve a0. v1 queda en 1.0.
 // Confianza: alta.
-bool init_two_zero_one_vectors(Cpu &c) {
+bool color_animation_reset_00223550(Cpu &c) {
     const std::uint32_t object = argument(c, 0);
     st8(object, 0u);
     set32(c.r[v1], 0x3F800000u);
@@ -505,7 +505,7 @@ bool copy_84_to_76_if_flag_92(Cpu &c) {
 // FUN_00260FD0: busca en la tabla de registros de 12 bytes de a0+20 el que tiene la palabra +8 igual a a1 (s16) y guarda
 // su indice como u16 en +16 y 0 en +12. No hay tope: el valor tiene que estar. a1 queda extendido, a2 en el registro
 // encontrado, a3 en el indice y v1 en la palabra comparada. Confianza: alta en lo que hace.
-bool select_record_by_code(Cpu &c) {
+bool select_record_by_code_00260FD0(Cpu &c) {
     const std::uint32_t object = argument(c, 0);
     lw(c, a2, a0, 20u);
     c.r[a1].d[0] = static_cast<std::uint64_t>(static_cast<std::int64_t>(static_cast<std::int16_t>(c.r[a1].w[0])));
@@ -528,7 +528,7 @@ bool select_record_by_code(Cpu &c) {
 
 // FUN_00395200: resta 1 al byte de a0 sin bajar de 0. a1 queda en el byte restado (& 255), v1 en 255.
 // Confianza: alta.
-bool decrement_byte_clamped(Cpu &c) {
+bool decrement_byte_clamped_00395200(Cpu &c) {
     const std::uint32_t address = argument(c, 0);
     set32(c.r[a1], ld8(address) - 1u);
     set32(c.r[v1], 255u);
@@ -546,7 +546,7 @@ bool decrement_byte_clamped(Cpu &c) {
 
 // FUN_00395240: suma 1 al byte de a0 sin pasar de 255. v1 queda en el byte sumado (& 255), o en 255 si se paso.
 // Confianza: alta.
-bool increment_byte_clamped(Cpu &c) {
+bool increment_byte_clamped_00395240(Cpu &c) {
     const std::uint32_t address = argument(c, 0);
     set32(c.r[v1], ld8(address) + 1u);
     st8(address, static_cast<std::uint8_t>(c.r[v1].w[0]));
@@ -618,14 +618,14 @@ void finish_state_64(Cpu &c, std::uint32_t object) {
 }
 
 // FUN_003BDB10: ver finish_state_64. Confianza: alta en lo que hace.
-bool finish_state_64_only(Cpu &c) {
+bool finish_state_64_only_003BDB10(Cpu &c) {
     finish_state_64(c, argument(c, 0));
     cost(c, 2);
     return return_nothing(c);
 }
 
 // FUN_003BDB50: finish_state_64 y despues guarda a1 en +76 y a2 en +84. Confianza: alta en lo que hace.
-bool finish_state_64_and_store(Cpu &c) {
+bool finish_state_64_and_store_003BDB50(Cpu &c) {
     const std::uint32_t object = argument(c, 0);
     finish_state_64(c, object);
     st32(object + 76u, argument(c, 1));
@@ -656,7 +656,7 @@ bool set_target_x_and_value_52(Cpu &c) {
 
 // FUN_00261B20: pone a1 en los u16 +690, +770, +850 y +930 de los 3 registros de 320 bytes de a0. a2 queda en el
 // ultimo registro, a3 en 3 y v1 en 0. Confianza: alta en lo que hace.
-bool fill_three_records_u16(Cpu &c) {
+bool fill_three_records_u16_00261B20(Cpu &c) {
     const std::uint32_t object = argument(c, 0);
     const auto value = static_cast<std::uint16_t>(c.r[a1].w[0]);
     c.r[a3].d[0] = 0ull;
@@ -677,7 +677,7 @@ bool fill_three_records_u16(Cpu &c) {
 
 // FUN_001DB240: limpia 324 bytes de a0 (la palabra +320 y luego 10 bloques de 32) y devuelve a0. a1 queda en 80, v1 en
 // a0+320. Confianza: alta.
-bool clear_324_return_self(Cpu &c) {
+bool clear_324_return_self_001DB240(Cpu &c) {
     st32(argument(c, 0) + 320u, 0u);
     c.r[a1].d[0] = 0ull;
     move(c, v1, a0);
@@ -697,7 +697,7 @@ bool clear_324_return_self(Cpu &c) {
 
 // FUN_002581D0: prende el bit a1 del mapa de bits de a0 (byte a1 / 8, bit a1 % 8). Con a1 negativo copia la division
 // con signo del original. v1 queda en el byte nuevo. Confianza: alta en lo que hace.
-bool set_bitmap_bit(Cpu &c) {
+bool set_bitmap_bit_002581D0(Cpu &c) {
     const std::uint32_t bitmap = argument(c, 0);
     const std::uint32_t bit_index = c.r[a1].w[0];
     const bool negative = c.r[a1].sd[0] < 0;
@@ -780,7 +780,7 @@ bool clear_or_toggle_flag_676(Cpu &c, std::uint32_t mask, std::uint32_t resume) 
 
 // FUN_00359220: f0 = palabra entera a0+20 / 100.0 y, si es mayor que 0, 0.64 + 0.36 * f0. v0 queda en 100.0 (o 0.64) y v1
 // en 0.36 si paso por la cuenta. Confianza: alta en lo que hace.
-bool percent_to_64_100(Cpu &c) {
+bool percent_to_64_100_00359220(Cpu &c) {
     constexpr std::uint32_t kHundred = 0x42C80000u, kBase = 0x3F23D70Au, kScale = 0x3EB851ECu;
     li(c, v0, kHundred);
     c.f[0] = fp::ee::div(c.fcr31, fp::cvt_s_w(ld32(argument(c, 0) + 20u)), kHundred);
@@ -799,9 +799,9 @@ bool percent_to_64_100(Cpu &c) {
 
 // ---- lote 13 (2026-12-14) ----
 
-// FUN_00359280: como percent_to_64_100: pasa el entero +12 (porcentaje) a decimal y devuelve en f0 0.75 + 0.25 * valor / 100,
+// FUN_00359280: como percent_to_64_100_00359220: pasa el entero +12 (porcentaje) a decimal y devuelve en f0 0.75 + 0.25 * valor / 100,
 // o 0 si el valor no pasa de 0.1. v0 queda en 0.1 y v1 en 0.75. Confianza: alta en lo que hace.
-bool percent_to_75_100(Cpu &c) {
+bool percent_to_75_100_00359280(Cpu &c) {
     constexpr std::uint32_t kQuarter = 0x3E800000u;
     constexpr std::uint32_t kHundred = 0x42C80000u;
     constexpr std::uint32_t kTenth = 0x3DCCCCCDu;
@@ -898,7 +898,7 @@ bool pointer_table_407e40(Cpu &c) {
 
 // FUN_003591B0: factor segun el entero [a0]: 3 -> 1.0, 2 -> 0.8, 1 -> 0.5 y cualquier otro -> 0.2. Lo devuelve en v0 y f0.
 // Confianza: alta en lo que hace.
-bool level_factor_3591b0(Cpu &c) {
+bool level_factor_003591B0(Cpu &c) {
     li(c, v1, ld32(argument(c, 0)));
     const std::int32_t level = static_cast<std::int32_t>(c.r[v1].w[0]);
     std::uint32_t factor = 0x3E4CCCCDu;
@@ -951,7 +951,7 @@ bool percent_factor_3592e0(Cpu &c) {
 // FUN_0025AC20: saca el enlace a0 + 60 = {dueno, siguiente +64} de la lista de su dueno (cabeza en dueno + 8, siguiente
 // en +4 de cada enlace): le pone [a0 + 64] al enlace que lo apuntaba y deja en cero +64 y +60. Registros de trabajo
 // como el original. Confianza: alta en lo que hace.
-bool unlink_entry_25ac20(Cpu &c) {
+bool unlink_entry_0025AC20(Cpu &c) {
     lw(c, v1, a0, 60);
     cost(c, 3);
     if (c.r[v1].d[0] != 0u) {
@@ -994,7 +994,7 @@ bool unlink_entry_25ac20(Cpu &c) {
 
 // FUN_003593A0: recorre dos entradas de 36 bytes desde a0 y a la elegida por a1 (s16; -1 = las dos) le carga los
 // valores fijos 1, 2, 4, 7, 3, 0, 5, 0, 1 en +28..+60. Registros de trabajo como el original. Confianza: alta en lo que hace.
-bool reset_entries_3593a0(Cpu &c) {
+bool reset_entries_003593A0(Cpu &c) {
     c.r[t4].sd[0] = static_cast<std::int16_t>(c.r[a1].w[0] & 0xFFFFu);
     c.r[t5].d[0] = 0u;
     li(c, t1, 4u);
@@ -1033,7 +1033,7 @@ bool reset_entries_3593a0(Cpu &c) {
 // FUN_0025D480: busca en la tabla [a0 + 16 + 4 * a1] (cuenta en +0, grupos de 12 bytes desde +8 con puntero en +4) una
 // entrada de tipo 5. Cada grupo apunta a {cuenta, entradas {tipo, n, n palabras}}. Devuelve 1 si la encuentra y 0 si no.
 // Registros de trabajo como el original. Confianza: alta en lo que hace.
-bool has_entry_type_5_25d480(Cpu &c) {
+bool has_entry_type_5_0025D480(Cpu &c) {
     li(c, v0, (c.r[a1].w[0] << 2) + c.r[a0].w[0]);
     c.r[t2].d[0] = 0u;
     lw(c, v0, v0, 16);

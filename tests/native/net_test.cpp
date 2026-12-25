@@ -331,7 +331,7 @@ struct Room {
     Wire wire;
     End2 a{wire, kHost}, b{wire, kGuest};
     Lobby host, guest;
-    explicit Room(std::uint64_t build = 11, std::uint64_t state = 22) : host(a, 11, 22, std::nullopt, 0), guest(b, build, state, kHost, 0) {}
+    explicit Room(std::uint64_t build = 11, std::uint64_t state = 22, std::uint64_t characters = 0) : host(a, 11, 22, std::nullopt, 0), guest(b, build, state, kHost, 0, characters) {}
     void run(double seconds) {
         for (const double end = wire.now + seconds; wire.now < end;) wire.now += 0.01, host.poll(wire.now), guest.poll(wire.now);
     }
@@ -402,6 +402,10 @@ void lobby_refusals() {
     Room state(11, 23);
     state.run(2);
     CHECK(state.guest.end() == End::other_state && state.host.stage() == Stage::waiting);
+    Room characters(11, 22, 33);  // otro mods/characters: se avisa antes de empezar
+    characters.run(2);
+    CHECK(characters.guest.end() == End::other_characters && characters.host.stage() == Stage::waiting);
+    CHECK(std::string(describe_lobby(End::other_characters)) == "OTHER CHARACTERS" && std::string(describe(End::other_characters)) == "Different characters");
 
     Room r;
     r.run(1);

@@ -1,0 +1,41 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -114,6 +114,37 @@
+         runtime/src/iop/romdir.cpp
+         runtime/src/iop/cdvdfsv.cpp)
+     target_compile_options(ps2runtime PRIVATE -Wall -Wextra)
++    # Profile of the runtime (runtime/pgo/runtime.proftext, llvm-profdata's text form: no paths of the PC it was taken on): the compiler
++    # lays the code out for the branches and calls a real fight takes. It changes no result, only speed. Without the file, without
++    # clang's llvm-profdata, when this clang does not take it, or with PS2_PGO=0 in the environment, the runtime builds as before.
++    # A function that changed since the profile was taken is built without it. Its hash is a definition, so that a new one rebuilds.
++    file(GLOB PS2_PGO_TEXT CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/runtime/pgo/runtime.proftext)
++    if(PS2_PGO_TEXT AND NOT EMSCRIPTEN AND CMAKE_CXX_COMPILER_ID STREQUAL "Clang" AND NOT "$ENV{PS2_PGO}" STREQUAL "0")
++        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${PS2_PGO_TEXT}")
++        get_filename_component(cxx_dir "${CMAKE_CXX_COMPILER}" REALPATH)
++        get_filename_component(cxx_dir "${cxx_dir}" DIRECTORY)
++        find_program(PS2_PROFDATA llvm-profdata HINTS "${cxx_dir}")
++        set(pgo_ok 1)
++        if(PS2_PROFDATA)
++            file(SHA256 "${PS2_PGO_TEXT}" pgo_hash)
++            string(SUBSTRING "${pgo_hash}" 0 12 pgo_hash)
++            set(pgo_data "${CMAKE_BINARY_DIR}/runtime-${pgo_hash}.profdata")
++            set(pgo_flags "-fprofile-use=${pgo_data}" -Wno-profile-instr-unprofiled -Wno-profile-instr-out-of-date -mllvm -static-func-full-module-prefix=false)
++            file(WRITE "${CMAKE_BINARY_DIR}/pgo_probe.cpp" "int main() { return 0; }\n")
++            execute_process(COMMAND "${PS2_PROFDATA}" merge --sparse -o "${pgo_data}" "${PS2_PGO_TEXT}" RESULT_VARIABLE pgo_ok OUTPUT_QUIET ERROR_QUIET)
++            if(pgo_ok EQUAL 0)
++                execute_process(COMMAND "${CMAKE_CXX_COMPILER}" -O2 ${pgo_flags} -c "${CMAKE_BINARY_DIR}/pgo_probe.cpp" -o "${CMAKE_BINARY_DIR}/pgo_probe.o"
++                    RESULT_VARIABLE pgo_ok OUTPUT_QUIET ERROR_QUIET)
++            endif()
++        endif()
++        if(pgo_ok EQUAL 0)
++            message(STATUS "ps2runtime: built with the profile ${pgo_hash}")
++            target_compile_options(ps2runtime PRIVATE ${pgo_flags})
++            target_compile_definitions(ps2runtime PRIVATE PS2_PGO_ID="${pgo_hash}")
++        else()
++            message(STATUS "ps2runtime: profile not used (llvm-profdata missing, or this clang does not read it)")
++        endif()
++    endif()
+     # overrides.cpp partido en unidades (tools/run/split_overrides.py): las partes se compilan en paralelo
+     file(GLOB PS2_OVERRIDE_PARTS CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/runtime/src/overrides_part_*.cpp)
+     target_sources(ps2runtime PRIVATE ${PS2_OVERRIDE_PARTS})

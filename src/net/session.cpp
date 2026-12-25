@@ -50,6 +50,7 @@ const char *describe(End why) {
     case End::other_state: return "Different game data";
     case End::full: return "The room is full";
     case End::desync: return "Out of sync";
+    case End::other_characters: return "Different characters";
     }
     return "";
 }
@@ -168,7 +169,7 @@ void Session::receive(const Address &from, const std::vector<std::uint8_t> &data
     if (kind == bye) {
         const std::uint32_t id = r.u32();
         const std::uint8_t why = r.u8();
-        if (!r.complete() || why == 0 || why > static_cast<std::uint8_t>(End::desync)) return;
+        if (!r.complete() || why == 0 || why > static_cast<std::uint8_t>(End::other_characters)) return;
         if (phase_ == Phase::playing ? id == id_ : phase_ == Phase::joining && (id == nonce_ || id == 0)) finish(static_cast<End>(why));
         return;
     }

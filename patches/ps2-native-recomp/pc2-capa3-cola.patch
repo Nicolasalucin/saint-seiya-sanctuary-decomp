@@ -1,0 +1,44 @@
+diff --git a/runtime/src/gs/gpu/hwdraw.cpp b/runtime/src/gs/gpu/hwdraw.cpp
+--- a/runtime/src/gs/gpu/hwdraw.cpp
++++ b/runtime/src/gs/gpu/hwdraw.cpp
+@@ -921,6 +921,7 @@
+ std::uint32_t g_switch_min = 256;
+ bool g_last_card = false;
+ std::uint64_t g_small_switch = 0, g_small_dirty = 0;
++std::uint64_t g_over_alpha = 0;  // batches with a shape blended by its own alpha over 0x80 (the chip's factor goes over 1.0, the card's stops there): to the painter
+ std::uint64_t g_cut_hash = 1469598103934665603ull;
+ std::uint64_t g_heavy_batches = 0, g_heavy_shapes = 0, g_checked_runs = 0, g_checked_shapes = 0, g_checked_cuts = 0;
+ 
+@@ -3678,6 +3679,15 @@
+         const Look &l = looks[r[0]];
+         if (!l.ok) return false;
+         if (l.skip) continue;
++        if (g_dsta_write && l.blend && !l.fix && !l.dst_a && l.premul == 0 && (l.src == kSrcA || l.dst == kSrcA || l.src == kInvSrcA || l.dst == kInvSrcA)) {
++            const std::uint32_t *sw = b.setups + static_cast<std::size_t>(r[0]) * kSetupWords, tfx = (sw[7] >> 20) & 3u;
++            const bool tex_a = (sw[0] & 2u) && (sw[0] & 8192u);  // the texture's alpha takes part: decal and highlight2 take it alone (0x80 at most in these pictures)
++            const std::uint32_t va = (r[1] & 3u) == 0 ? std::max({r[12] >> 24, r[13] >> 24, r[14] >> 24}) : std::max(r[12] >> 24, r[13] >> 24);
++            if (va > 128u && !(tex_a && (tfx & 1u))) {  // the card clamps the factor to 1.0 (hwdraw.wgsl): the chip makes the colour brighter
++                ++g_over_alpha;
++                return false;
++            }
++        }
+         any_draw = true;
+         if (l.zwrite) zw = true;
+         if (l.zwrite || l.ztest != 0) need_z = true;
+@@ -4866,6 +4876,7 @@
+                  static_cast<unsigned long long>(s.fed_other), static_cast<unsigned long long>(s.fed_self), static_cast<unsigned long long>(s.copy_px), static_cast<unsigned long long>(s.fed_refused),
+                  static_cast<unsigned long long>(s.top_byte_kept));
+     if (g_copy_part) std::fprintf(stderr, "[hw-live] local copies out of a picture on the card: %llu rectangles written back (%llu px), %llu copies took the whole picture\n", static_cast<unsigned long long>(g_copy_parts), static_cast<unsigned long long>(g_copy_part_px), static_cast<unsigned long long>(g_copy_whole));
++    if (g_dsta_write) std::fprintf(stderr, "[hw-live] batches with a shape blended by an alpha over 0x80 that went to the painter: %llu\n", static_cast<unsigned long long>(g_over_alpha));
+     if (g_dsta_write) std::fprintf(stderr, "[hw-live] destination alpha written by the card: %llu copies of the picture made between two segments\n", static_cast<unsigned long long>(s.dsta_copies));
+     std::fprintf(stderr, "[hw-live] pipelines: %llu made in the background, %llu failed, %llu setups waited for one\n[hw-live] loads %llu colour (%llu px) %llu depth; write-backs %llu colour (%llu px) %llu depth; growths %llu evictions %llu state drops %llu; cleared depth: %llu loads and %llu write-backs saved\n", static_cast<unsigned long long>(g_async_done), static_cast<unsigned long long>(g_async_failed), static_cast<unsigned long long>(g_waited_routes), static_cast<unsigned long long>(s.loads),
+                  static_cast<unsigned long long>(s.load_px), static_cast<unsigned long long>(s.load_zs), static_cast<unsigned long long>(s.stores), static_cast<unsigned long long>(s.store_px),
+@@ -4996,7 +5007,7 @@
+     g_check_chunk = g_pool ? 1024u : 0u;  // chunks only pay when helpers can take them at once (PS2_HW_CHECK_CHUNK=<shapes>, 0: one chunk per run)
+     if (const std::string t = os::env("PS2_HW_CHECK_CHUNK"); !t.empty()) g_check_chunk = static_cast<std::uint32_t>(std::atoi(t.c_str()));
+     g_copy_part = g_dsta_write && os::env("PS2_NATIVE_RENDER_COPY") != "0";
+-    g_switch_min = g_indep_max == ~0u ? 8 : 256;
++    g_switch_min = g_dsta_write ? 1 : g_indep_max == ~0u ? 8 : 256;  // PS2_NATIVE_RENDER: small batches go to the card too, so the final picture comes from it
+     if (const std::string m = os::env("PS2_GPU_HW_SWITCH_MIN"); !m.empty()) g_switch_min = static_cast<std::uint32_t>(std::atoll(m.c_str()));
+     if (const std::string m = os::env("PS2_GPU_HW_INDEP_PIXELS"); !m.empty()) g_indep_pix = static_cast<std::uint64_t>(std::atoll(m.c_str()));
+     if (const std::string m = os::env("PS2_GPU_HW_INDEP_MAX"); !m.empty()) g_indep_max = m == "all" ? ~0u : static_cast<std::uint32_t>(std::atoll(m.c_str()));

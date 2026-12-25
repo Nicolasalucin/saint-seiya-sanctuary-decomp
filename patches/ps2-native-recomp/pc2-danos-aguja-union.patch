@@ -1,0 +1,79 @@
+diff --git a/runtime/src/gs/armor_damage_types.hpp b/runtime/src/gs/armor_damage_types.hpp
+--- a/runtime/src/gs/armor_damage_types.hpp
++++ b/runtime/src/gs/armor_damage_types.hpp
+@@ -175,7 +175,7 @@ struct Home {
+ inline constexpr std::uint32_t kNeedles = 15;
+ 
+ // A needle moves aside from each of the others in turn, and away from one can be onto another. If it ends nearer than kClear to one, `find` takes it to the
+-// nearest place along the armour where it is not; with no such place it stays.
++// nearest place along the armour where it is not; with no such place it stays. The same when its group joins another one (Home).
+ struct Room {
+     static constexpr float kClear = 0.5f;  // a hole and its rim are some 0.34 across
+     float at[kNeedles][3]{};
+diff --git a/runtime/src/vu_wounds.inc b/runtime/src/vu_wounds.inc
+--- a/runtime/src/vu_wounds.inc
++++ b/runtime/src/vu_wounds.inc
+@@ -579,6 +579,14 @@ bool carries(Mark &m, const Fighter &f, std::uint16_t b, std::uint32_t v, std::u
+     return here;
+ }
+ 
++// Among the needles of its group. Of another it cannot tell: the same place there is another one on the body.
++[[gnu::noinline]] void make_room(const Fighter &f, Mark &m) {
++    if (m.type != dmg::kNeedle) return;
++    dmg::Room room;
++    for (const Mark &o : f.marks) if (&o != &m && o.type == dmg::kNeedle && o.group == m.group) room.add(o.p);
++    room.find(m.p, m.n);
++}
++
+ // The marks on one bone end up in one group: that of the first, which is the one its vertices take.
+ [[gnu::noinline]] void settle(Fighter &f, std::uint32_t n, const float (*local)[3], const std::uint16_t *bone) {
+     --f.homing;
+@@ -595,6 +603,7 @@ bool carries(Mark &m, const Fighter &f, std::uint16_t b, std::uint32_t v, std::u
+             if (logging()) std::fprintf(stderr, "[grupo] cuadro %u id %u hueso %u: la marca del grupo %u pasa al %u\n", g_frames.load(), f.id, static_cast<unsigned>(m.bone),
+                                         static_cast<unsigned>(late.group), static_cast<unsigned>((&o < &m ? o : m).group));
+             late.group = (&o < &m ? o : m).group, f.dirty = true;
++            make_room(f, late);  // the needles of an older blow may be where this one landed
+         }
+     }
+ }
+@@ -612,12 +621,6 @@ bool carries(Mark &m, const Fighter &f, std::uint16_t b, std::uint32_t v, std::u
+ }
+ 
+ constexpr float kApart = 0.95f;  // between two needles on the same bone
+-[[gnu::noinline]] void make_room(const Fighter &f, Mark &m) {
+-    if (m.type != dmg::kNeedle) return;
+-    dmg::Room room;
+-    for (const Mark &o : f.marks) if (&o != &m && o.type == dmg::kNeedle && o.group == m.group) room.add(o.p);
+-    room.find(m.p, m.n);
+-}
+ void place(Fighter &f, Aim &a) {  // a mark where the search ended
+     if (astray(f, a)) return;
+     const bool needle = a.type == dmg::kNeedle;
+diff --git a/tests/armor_damage.cpp b/tests/armor_damage.cpp
+--- a/tests/armor_damage.cpp
++++ b/tests/armor_damage.cpp
+@@ -3,6 +3,7 @@
+ // number inside what the pools and the words of the shader hold, the three steps of the cracks, and the rows of PS2_CHARACTERS, also broken ones.
+ #include "../runtime/src/gs/armor_damage_types.hpp"
+ 
++#include <array>
+ #include <cstdio>
+ #include <limits>
+ 
+@@ -104,6 +105,16 @@ int main() {
+     check(!room.clear(sixth) && room.find(sixth, out) && room.clear(sixth), "two needles never end one onto the other");
+     check(std::fabs(sixth[0] - 0.09f) < 0.6f && sixth[1] == -0.92f && std::fabs(sixth[2] - 0.01f) < 0.6f, "it goes to a place near, along the armour");
+     check(!room.find(alone, out) && alone[0] == 2.0f, "one with room of its own does not move");
++    // Scarlet Needle on Shiryu: three needles that landed in a group of their own join the three on the same bone, one of them from an older blow
++    Room joined;
++    for (const auto &p : {std::array<float, 3>{-0.06f, -0.53f, 1.36f}, {0.08f, -0.84f, -0.89f}, {-0.64f, -0.84f, -0.17f}}) joined.add(p.data());
++    bool moved = false;
++    for (auto p : {std::array<float, 3>{-0.29f, -0.97f, 0.33f}, {-0.87f, -0.77f, 1.08f}, {0.07f, -0.80f, 1.29f}}) {
++        moved |= joined.find(p.data(), out);
++        check(joined.clear(p.data()), "a needle that joins a group is not on one of it");
++        joined.add(p.data());
++    }
++    check(moved, "one of the three was 0.31 from the older one");
+     // Shiryu thrown by the claws of Shaina: the bone of his chest went 2.5 from one frame to the next, and the older mark was still where it had been
+     Home older, claws, other;
+     check(!older.same(claws), "until their bones are seen, nothing is known");

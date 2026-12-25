@@ -1,0 +1,363 @@
+diff --git a/runtime/src/gs/gpu/gpu.cpp b/runtime/src/gs/gpu/gpu.cpp
+--- a/runtime/src/gs/gpu/gpu.cpp
++++ b/runtime/src/gs/gpu/gpu.cpp
+@@ -6137,25 +6137,46 @@
+     std::uint64_t capacity = 0;
+     std::uint8_t *memory = nullptr;
+     std::uint32_t offset = 0, bytes = 0, serial = 0;
+-    bool busy = false, ready = false;
+-} g_pending;
+-
+-void collect_download() {
+-    if (!g_pending.busy || !g_pending.ready) return;
+-    const void *mapped = wgpuBufferGetConstMappedRange(g_pending.buffer, 0, g_pending.bytes);
+-    if (mapped) std::memcpy(g_pending.memory + g_pending.offset, mapped, g_pending.bytes);
+-    wgpuBufferUnmap(g_pending.buffer);
+-    g_pending.busy = g_pending.ready = false;
++    WGPUSubmissionIndex index = 0;  // the submit holding the copy: a wait for it does not wait for what was sent later
++    bool busy = false, ready = false, held = false;
++} g_downloads_now[16];
++
++std::uint32_t download_slots() {
++    static const std::uint32_t n = [] {
++        const char *v = std::getenv("PS2_DOWNLOAD_SLOTS");
++        return v ? std::clamp(static_cast<std::uint32_t>(std::atoi(v)), 1u, 16u) : 16u;
++    }();
++    return n;
++}
++
++PendingDownload *pending_of(std::uint32_t serial) {
++    for (PendingDownload &p : g_downloads_now)
++        if (p.busy && p.serial == serial) return &p;
++    return nullptr;
++}
++
++void collect_download(PendingDownload &slot) {
++    if (!slot.busy || !slot.ready) return;
++    const void *mapped = wgpuBufferGetConstMappedRange(slot.buffer, 0, slot.bytes);
++    if (mapped) std::memcpy(slot.memory + slot.offset, mapped, slot.bytes);
++    wgpuBufferUnmap(slot.buffer);
++    slot.busy = slot.ready = slot.held = false;
+ }
+ 
+ bool download_async(std::uint8_t *memory, std::uint32_t offset, std::uint32_t bytes, std::uint32_t serial) {
+     submit_early::g_last_download = frame_count();
+-    collect_download();
+-    if (g_pending.busy) return false;
+-    if (g_pending.capacity < bytes) {
+-        if (g_pending.buffer) wgpuBufferRelease(g_pending.buffer);
+-        g_pending.capacity = bytes;
+-        g_pending.buffer = make_buffer(bytes, WGPUBufferUsage_MapRead | WGPUBufferUsage_CopyDst);
++    PendingDownload *free = nullptr;
++    for (std::uint32_t i = 0; i < download_slots(); ++i) {
++        PendingDownload &p = g_downloads_now[i];
++        if (!p.held) collect_download(p);
++        if (!p.busy && !free) free = &p;
++    }
++    if (!free) return false;
++    PendingDownload &slot = *free;
++    if (slot.capacity < bytes) {
++        if (slot.buffer) wgpuBufferRelease(slot.buffer);
++        slot.capacity = bytes;
++        slot.buffer = make_buffer(bytes, WGPUBufferUsage_MapRead | WGPUBufferUsage_CopyDst);
+     }
+     flush_all();
+     if (g_live) hw::live_position(static_cast<std::uint32_t>(g_commands.size())), hw::live_reader(offset, static_cast<std::uint64_t>(offset) + bytes);
+@@ -6164,60 +6185,71 @@
+     post::drain();
+     wt::Scope s(wt::kCopy);
+     WGPUCommandEncoder enc = wgpuDeviceCreateCommandEncoder(g_device, nullptr);
+-    wgpuCommandEncoderCopyBufferToBuffer(enc, g_scale == 1 ? g_vram : g_scratch, offset, g_pending.buffer, 0, bytes);
++    wgpuCommandEncoderCopyBufferToBuffer(enc, g_scale == 1 ? g_vram : g_scratch, offset, slot.buffer, 0, bytes);
+     WGPUCommandBuffer cmd = wgpuCommandEncoderFinish(enc, nullptr);
+-    wgpuQueueSubmit(g_queue, 1, &cmd);
++    slot.index = wgpuQueueSubmitForIndex(g_queue, 1, &cmd);
+     wgpuCommandBufferRelease(cmd);
+     wgpuCommandEncoderRelease(enc);
+-    g_pending.memory = memory;
+-    g_pending.offset = offset;
+-    g_pending.bytes = bytes;
+-    g_pending.serial = serial;
+-    g_pending.busy = true;
++    slot.memory = memory;
++    slot.offset = offset;
++    slot.bytes = bytes;
++    slot.serial = serial;
++    slot.busy = true;
++    slot.ready = slot.held = false;
+     WGPUBufferMapCallbackInfo cb = WGPU_BUFFER_MAP_CALLBACK_INFO_INIT;
+     cb.mode = WGPUCallbackMode_AllowProcessEvents;
+-    cb.callback = [](WGPUMapAsyncStatus status, WGPUStringView, void *, void *) {
+-        if (status == WGPUMapAsyncStatus_Success) g_pending.ready = true;
+-        else g_pending.busy = false;
++    cb.callback = [](WGPUMapAsyncStatus status, WGPUStringView, void *data, void *) {
++        PendingDownload &p = *static_cast<PendingDownload *>(data);
++        if (status == WGPUMapAsyncStatus_Success) p.ready = true;
++        else p.busy = p.held = false;
+     };
+-    wgpuBufferMapAsync(g_pending.buffer, WGPUMapMode_Read, 0, bytes, cb);
++    cb.userdata1 = &slot;
++    wgpuBufferMapAsync(slot.buffer, WGPUMapMode_Read, 0, bytes, cb);
+     return true;
+ }
+ 
+ bool finish_download(std::uint32_t serial) {
+-    if (!g_pending.busy || g_pending.serial != serial) return false;
++    PendingDownload *const found = pending_of(serial);
++    if (!found) return false;
++    PendingDownload &slot = *found;
+     const bool diagnose = readback_log_enabled();
+     const auto started = diagnose ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
+     wt::Scope s(wt::kWait);
+-    while (g_pending.busy && !g_pending.ready) pump();
+-    if (diagnose) count_readback(-1, g_pending.bytes, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count());  // line -1: finish_download (async)
++    while (slot.busy && !slot.ready) wgpuDevicePoll(g_device, true, &slot.index);
++    if (diagnose) count_readback(-1, slot.bytes, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count());  // line -1: finish_download (async)
+     if (diagnose && log_slow_readback(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count())) std::fprintf(stderr, "[readback] async frame %llu serial %u bytes %u: wait %.3f ms\n",
+-        static_cast<unsigned long long>(frame_count()), serial, g_pending.bytes,
++        static_cast<unsigned long long>(frame_count()), serial, slot.bytes,
+         std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count());
+-    const bool done = g_pending.ready;
+-    collect_download();
++    const bool done = slot.ready;
++    collect_download(slot);
+     return done;
+ }
+ 
+-bool download_pending(std::uint32_t serial) { return g_pending.busy && g_pending.serial == serial; }
++bool download_pending(std::uint32_t serial) { return pending_of(serial) != nullptr; }
++
++void hold_download(std::uint32_t serial) {
++    if (PendingDownload *p = pending_of(serial)) p->held = true;
++}
+ 
+ int take_download(std::uint32_t serial, bool wait, std::uint8_t *out) {
+     submit_early::g_last_download = frame_count();
+-    if (!g_pending.busy || g_pending.serial != serial) return -1;
+-    if (!g_pending.ready) wgpuDevicePoll(g_device, false, nullptr);
+-    if (wait && g_pending.busy && !g_pending.ready) {
++    PendingDownload *const found = pending_of(serial);
++    if (!found) return -1;
++    PendingDownload &slot = *found;
++    if (!slot.ready) wgpuDevicePoll(g_device, false, nullptr);
++    if (wait && slot.busy && !slot.ready) {
+         const bool diagnose = readback_log_enabled();
+         const auto started = std::chrono::steady_clock::now();
+         wt::Scope s(wt::kWait);
+-        while (g_pending.busy && !g_pending.ready) pump();
+-        if (diagnose) count_readback(-2, g_pending.bytes, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count());  // line -2: take_download waited
++        while (slot.busy && !slot.ready) wgpuDevicePoll(g_device, true, &slot.index);
++        if (diagnose) count_readback(-2, slot.bytes, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count());  // line -2: take_download waited
+     }
+-    if (!g_pending.busy) return -1;
+-    if (!g_pending.ready) return 0;
+-    const void *mapped = wgpuBufferGetConstMappedRange(g_pending.buffer, 0, g_pending.bytes);
+-    if (mapped) std::memcpy(out, mapped, g_pending.bytes);
+-    wgpuBufferUnmap(g_pending.buffer);
+-    g_pending.busy = g_pending.ready = false;
++    if (!slot.busy) return -1;
++    if (!slot.ready) return 0;
++    const void *mapped = wgpuBufferGetConstMappedRange(slot.buffer, 0, slot.bytes);
++    if (mapped) std::memcpy(out, mapped, slot.bytes);
++    wgpuBufferUnmap(slot.buffer);
++    slot.busy = slot.ready = slot.held = false;
+     return mapped ? 1 : -1;
+ }
+ 
+@@ -6962,7 +6994,8 @@
+         ps2::set_video_scale(g_scale);
+         return;
+     }
+-    if (g_pending.busy) finish_download(g_pending.serial);
++    for (PendingDownload &p : g_downloads_now)
++        if (p.busy && !p.held) finish_download(p.serial);
+     std::vector<std::uint32_t> base_vram(kMemorySize / 4);
+     download(reinterpret_cast<std::uint8_t *>(base_vram.data()), 0, kMemorySize);
+     wait_idle();
+diff --git a/runtime/src/gs/gpu/gpu.hpp b/runtime/src/gs/gpu/gpu.hpp
+--- a/runtime/src/gs/gpu/gpu.hpp
++++ b/runtime/src/gs/gpu/gpu.hpp
+@@ -42,6 +42,9 @@
+ // copies its bytes into out (not into memory) and frees it: 1 taken, 0 not mapped yet (wait = false), -1 not there or its map failed.
+ bool download_pending(std::uint32_t serial);
+ int take_download(std::uint32_t serial, bool wait, std::uint8_t *out);
++// hold_download: `serial` will be taken later (its slot is not reused before); download_slots: async downloads at once (PS2_DOWNLOAD_SLOTS)
++void hold_download(std::uint32_t serial);
++std::uint32_t download_slots();
+ // The depth round trip: trip_save copies graphics memory offset..offset+bytes (every sample) into one of
+ // kTripSlots copies, trip_restore puts it back in place of the upload under way (false, and nothing done, unless that upload has had
+ // no data yet), trip_read gives the copy's bytes as a download would have. trip_supported: the compute path only, not PS2_GPU_HW.
+diff --git a/runtime/src/gs/gs.cpp b/runtime/src/gs/gs.cpp
+--- a/runtime/src/gs/gs.cpp
++++ b/runtime/src/gs/gs.cpp
+@@ -29,6 +29,7 @@
+ #include <cstdio>
+ #include <cstdlib>
+ #include <cstring>
++#include <deque>
+ #include <vector>
+ 
+ namespace ps2::vu { extern std::uint32_t g_trace_vu1_pc; void trace_dump(const char *path); }
+@@ -286,7 +287,8 @@
+ }
+ 
+ #ifdef PS2_GPU
+-void settle_parked(int why);  // defer-nonblock, defined after render_read_image
++void settle_parked(int why, std::uint32_t upto = 0);  // defer-nonblock, defined after render_read_image
++bool nonblock_full();
+ std::vector<std::pair<std::uint32_t, std::uint32_t>> g_seen_ranges;
+ std::uint32_t g_transfer_serial = 0, g_stale_first = 0, g_stale_bytes = 0;
+ bool g_transfer_stale = false;
+@@ -300,7 +302,7 @@
+     const std::uint32_t pw = spsm == PSMT8 || spsm == PSMT4 ? 128 : 64, ph = spsm == PSMT4 ? 128 : spsm == PSMT8 || half ? 64 : 32;
+     const std::uint32_t first = page_address(sbp, sbw, x, y, pw, ph);
+     const std::uint32_t end = page_address(sbp, sbw, x + w - 1, y + h - 1, pw, ph) + 8192;
+-    settle_parked(0);
++    if (nonblock_full()) settle_parked(3);
+     ++g_transfer_serial;
+     g_transfer_stale = false;
+     if (!w || !h || x + w > 2048 || y + h > 2048 || end > kMemorySize) {
+@@ -317,7 +319,7 @@
+     }
+     gpu::download(g_memory, first, end - first);
+     g_seen_ranges.push_back(range);
+-    if (g_seen_ranges.size() > 8) g_seen_ranges.erase(g_seen_ranges.begin());
++    if (g_seen_ranges.size() > (gpu::download_slots() > 1 ? 32u : 8u)) g_seen_ranges.erase(g_seen_ranges.begin());
+ }
+ #endif
+ 
+@@ -1921,7 +1923,7 @@
+         if (depth::on()) depth::g_asked.add();
+         const auto start = std::chrono::steady_clock::now();
+         if (settle_fast()) {
+-            g_settle_ask.store(1, std::memory_order_seq_cst);
++            g_settle_ask.store(p.ticket, std::memory_order_seq_cst);
+             queue::render().poke();
+         } else {
+             queue::post(queue::kDownloadSettle, 0, 0, nullptr, 0);
+@@ -2192,20 +2194,21 @@
+ // download_source started does not wait for it here: it is parked. The transfer state moves on now exactly as render_read_image
+ // moves it (it does not depend on the bytes); the bytes are decoded later from the download's own copy, with the registers and
+ // transfer state the download had, so they are the bytes it would have given here. g_memory is put back as it was around that
+-// decode: every reader of g_memory in this mode downloads first. Settled at the next download_source (it needs the one async slot),
++// decode: every reader of g_memory in this mode downloads first. Several can be parked (PS2_DOWNLOAD_SLOTS, default 16: the main menu
++// of the game reads 12 different places per frame); the oldest is settled at a download_source that finds every async slot taken,
+ // at a reset, at each vblank if mapped, and when the emulation thread asks (kDownloadSettle). Drawing thread only.
+ namespace {
+ namespace nonblock {
+ struct Parked {
+-    bool on = false;
+     std::uint8_t *target = nullptr;
+     std::uint32_t qwords = 0, ticket = 0, serial = 0, first = 0, bytes = 0;
+     std::uint64_t bitbltbuf = 0, trxpos = 0, trxreg = 0, trxdir = 0;
+     Transfer transfer;
+     std::uint8_t carry[4] = {};
+     std::size_t carried = 0;
+-} g_parked;
+-std::uint64_t g_parked_n = 0, g_settled[3] = {}, g_failed = 0;
++};
++std::deque<Parked> g_parked;  // oldest first: they land in ticket order
++std::uint64_t g_parked_n = 0, g_settled[4] = {}, g_failed = 0;
+ std::vector<std::uint8_t> g_bytes, g_saved, g_scratch;
+ 
+ void swap_state(Parked &p) {
+@@ -2220,7 +2223,8 @@
+ 
+ bool park(std::uintptr_t target, std::uint32_t qwords, std::uint32_t ticket) {
+     if (!g_transfer_stale || !gpu::download_pending(g_transfer_serial)) return false;
+-    Parked &p = g_parked;
++    gpu::hold_download(g_transfer_serial);
++    Parked &p = g_parked.emplace_back();
+     p.target = reinterpret_cast<std::uint8_t *>(target);
+     p.qwords = qwords;
+     p.ticket = ticket;
+@@ -2234,20 +2238,18 @@
+     g_transfer_stale = false;
+     g_scratch.resize(static_cast<std::size_t>(qwords) * 16);
+     render_read_image(g_scratch.data(), qwords);  // only to move the transfer on; its bytes are not used
+-    p.on = true;
+     ++g_parked_n;
+     return true;
+ }
+ }  // namespace nonblock
+ 
+-// why: 0 must land now (waits), 1 vblank (only if mapped already), 2 the emulation thread asked (waits)
+-void settle_parked(int why) {
++// Lands the oldest parked download; false: its bytes are not there yet (only when wait is false)
++bool settle_oldest(int why, bool wait) {
+     using namespace nonblock;
+-    Parked &p = g_parked;
+-    if (!p.on) return;
++    Parked &p = g_parked.front();
+     g_bytes.resize(p.bytes);
+-    const int got = gpu::take_download(p.serial, why != 1, g_bytes.data());
+-    if (got == 0) return;
++    const int got = gpu::take_download(p.serial, wait, g_bytes.data());
++    if (got == 0) return false;
+     g_saved.assign(g_memory + p.first, g_memory + p.first + p.bytes);
+     if (got > 0) std::memcpy(g_memory + p.first, g_bytes.data(), p.bytes);
+     else ++g_failed, gpu::download(g_memory, p.first, p.bytes);  // as exact_download does when the async one is gone (later bytes)
+@@ -2255,16 +2257,30 @@
+     render_read_image(p.target, p.qwords);
+     swap_state(p);
+     std::memcpy(g_memory + p.first, g_saved.data(), p.bytes);
+-    p.on = false;
+     ++g_settled[why];
+     if (g_lat.on) g_lat.ready[p.ticket & 63].store(DownloadLat::now()), g_lat.why[p.ticket & 63].store(static_cast<std::uint8_t>(why));
+     g_deferred_ready.store(p.ticket);
+     queue::notify(g_deferred_ready);
++    g_parked.pop_front();
+     if (g_parked_n % 500 == 0)
+-        std::fprintf(stderr, "[defer-nonblock] parked %llu, settled at a download %llu, at a vblank %llu, asked %llu, async gone %llu\n",
++        std::fprintf(stderr, "[defer-nonblock] parked %llu, settled at a download %llu, at a vblank %llu, asked %llu, for room %llu, async gone %llu\n",
+                      static_cast<unsigned long long>(g_parked_n), static_cast<unsigned long long>(g_settled[0]),
+-                     static_cast<unsigned long long>(g_settled[1]), static_cast<unsigned long long>(g_settled[2]),
++                     static_cast<unsigned long long>(g_settled[1]), static_cast<unsigned long long>(g_settled[2]), static_cast<unsigned long long>(g_settled[3]),
+                      static_cast<unsigned long long>(g_failed));
++    return true;
++}
++
++bool nonblock_full() { return nonblock::g_parked.size() >= gpu::download_slots(); }
++
++// why: 0 all must land now (waits), 1 vblank (only those mapped already), 2 the emulation thread asked for the ticket upto (waits for those up
++// to it, 0: for all; the newer ones only if mapped already), 3 one must leave its async slot to a new download (waits for the oldest)
++void settle_parked(int why, std::uint32_t upto) {
++    auto &q = nonblock::g_parked;
++    if (why == 3 && !q.empty()) settle_oldest(3, true);
++    while (!q.empty()) {
++        const bool wait = why == 0 || (why == 2 && (!upto || static_cast<std::int32_t>(q.front().ticket - upto) <= 0));
++        if (!settle_oldest(why, wait)) return;
++    }
+ }
+ }  // namespace
+ #endif
+@@ -2598,9 +2614,11 @@
+     // settle-fast (patch 21): the emulation thread is waiting for the parked 8x8 bytes; settle them now (waiting for the card if needed)
+     const auto serve_settle = [](bool wait) {
+         if (!g_settle_ask.load(std::memory_order_acquire)) return;
+-        const bool was = nonblock::g_parked.on;
+-        settle_parked(wait ? 2 : 1);
+-        if (!nonblock::g_parked.on) {
++        const std::uint32_t asked = g_settle_ask.load(std::memory_order_relaxed);  // the ticket (never 0)
++        const bool was = !nonblock::g_parked.empty();
++        if (wait) settle_parked(2, asked);
++        else settle_parked(1);
++        if (nonblock::g_parked.empty() || static_cast<std::int32_t>(nonblock::g_parked.front().ticket - asked) > 0) {
+             g_settle_ask.store(0, std::memory_order_relaxed);
+             ++g_settle_fast_n[!was ? 2 : wait ? 0 : 1];
+             const std::uint64_t all = g_settle_fast_n[0] + g_settle_fast_n[1] + g_settle_fast_n[2];
+@@ -2659,13 +2677,13 @@
+             std::uintptr_t target;
+             std::memcpy(&target, payload, sizeof target);
+ #ifdef PS2_GPU
+-            settle_parked(0);  // normally done already by download_source
+             if (h.arg1 && nonblock::park(target, h.arg0, h.arg1)) {
+                 if (g_lat.on) g_lat.served[h.arg1 & 63].store(DownloadLat::now());
+                 g_downloads.fetch_add(1);
+                 queue::notify(g_downloads);
+                 break;
+             }
++            if (h.arg1) settle_parked(0);  // not parked: the older ones land first, in ticket order
+ #endif
+             exact_download();
+             render_read_image(reinterpret_cast<std::uint8_t *>(target), h.arg0);

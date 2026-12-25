@@ -1,0 +1,138 @@
+diff --git a/runtime/src/gs/armor_damage_types.hpp b/runtime/src/gs/armor_damage_types.hpp
+--- a/runtime/src/gs/armor_damage_types.hpp
++++ b/runtime/src/gs/armor_damage_types.hpp
+@@ -2,6 +2,7 @@
+ #pragma once
+ 
+ #include <cmath>
++#include <cstddef>
+ #include <cstdint>
+ #include <cstdio>
+ #include <cstdlib>
+@@ -213,6 +214,28 @@ struct Room {
+     }
+ };
+ 
++// Among the needles of its group. Of another it cannot tell: the same place there is another one on the body.
++template <class Mark, std::size_t N> void make_room(const Mark (&marks)[N], Mark &m) {
++    if (m.type != kNeedle) return;
++    Room room;
++    for (const Mark &o : marks) if (&o != &m && o.type == kNeedle && o.group == m.group) room.add(o.p);
++    room.find(m.p, m.n);
++}
++
++// The marks on the bone of `m` end up in one group: that of the first in the list. The needles of an older blow may be where one of them landed. `say` gets
++// the bone, the group that a mark leaves and the one it goes to. Whether something changed.
++template <class Mark, std::size_t N, class Say> bool join(Mark (&marks)[N], Mark &m, Say say) {
++    bool any = false;
++    for (Mark &o : marks) {
++        if (o.type == 255 || o.group == m.group || !o.home.same(m.home)) continue;
++        Mark &first = &o < &m ? o : m, &late = &o < &m ? m : o;
++        say(m.bone, late.group, first.group);
++        late.group = first.group, any = true;
++        make_room(marks, late);
++    }
++    return any;
++}
++
+ // When a body fades away (Shaka and Mu step out of sight) the game blends its lit mesh with a fixed factor, and the vertices of that mesh, that comes right
+ // before the reflection, bring alpha 0. The reflection adds nothing over the 0 that this leaves in the picture, and the marks, that go on it, have to go too.
+ struct Fade {
+diff --git a/runtime/src/vu_wounds.inc b/runtime/src/vu_wounds.inc
+--- a/runtime/src/vu_wounds.inc
++++ b/runtime/src/vu_wounds.inc
+@@ -579,13 +579,7 @@ bool carries(Mark &m, const Fighter &f, std::uint16_t b, std::uint32_t v, std::u
+     return here;
+ }
+ 
+-// Among the needles of its group. Of another it cannot tell: the same place there is another one on the body.
+-[[gnu::noinline]] void make_room(const Fighter &f, Mark &m) {
+-    if (m.type != dmg::kNeedle) return;
+-    dmg::Room room;
+-    for (const Mark &o : f.marks) if (&o != &m && o.type == dmg::kNeedle && o.group == m.group) room.add(o.p);
+-    room.find(m.p, m.n);
+-}
++[[gnu::noinline]] void make_room(const Fighter &f, Mark &m) { dmg::make_room(f.marks, m); }
+ 
+ // The marks on one bone end up in one group: that of the first, which is the one its vertices take.
+ [[gnu::noinline]] void settle(Fighter &f, std::uint32_t n, const float (*local)[3], const std::uint16_t *bone) {
+@@ -597,14 +591,9 @@ bool carries(Mark &m, const Fighter &f, std::uint16_t b, std::uint32_t v, std::u
+         if (v == n) continue;
+         std::memcpy(m.home.at, vu_at(m.bone + 38), 12), std::memcpy(m.home.at + 3, vu_at(m.bone + 35), 12), std::memcpy(m.home.at + 6, vu_at(m.bone + 36), 12);
+         m.home.known = true;
+-        for (Mark &o : f.marks) {
+-            if (o.type == 255 || o.group == m.group || !o.home.same(m.home)) continue;
+-            Mark &late = &o < &m ? m : o;
+-            if (logging()) std::fprintf(stderr, "[grupo] cuadro %u id %u hueso %u: la marca del grupo %u pasa al %u\n", g_frames.load(), f.id, static_cast<unsigned>(m.bone),
+-                                        static_cast<unsigned>(late.group), static_cast<unsigned>((&o < &m ? o : m).group));
+-            late.group = (&o < &m ? o : m).group, f.dirty = true;
+-            make_room(f, late);  // the needles of an older blow may be where this one landed
+-        }
++        f.dirty |= dmg::join(f.marks, m, [&f](unsigned on, unsigned from, unsigned to) {
++            if (logging()) std::fprintf(stderr, "[grupo] cuadro %u id %u hueso %u: la marca del grupo %u pasa al %u\n", g_frames.load(), f.id, on, from, to);
++        });
+     }
+ }
+ 
+diff --git a/tests/armor_damage.cpp b/tests/armor_damage.cpp
+--- a/tests/armor_damage.cpp
++++ b/tests/armor_damage.cpp
+@@ -3,7 +3,6 @@
+ // number inside what the pools and the words of the shader hold, the three steps of the cracks, and the rows of PS2_CHARACTERS, also broken ones.
+ #include "../runtime/src/gs/armor_damage_types.hpp"
+ 
+-#include <array>
+ #include <cstdio>
+ #include <limits>
+ 
+@@ -105,16 +104,6 @@ int main() {
+     check(!room.clear(sixth) && room.find(sixth, out) && room.clear(sixth), "two needles never end one onto the other");
+     check(std::fabs(sixth[0] - 0.09f) < 0.6f && sixth[1] == -0.92f && std::fabs(sixth[2] - 0.01f) < 0.6f, "it goes to a place near, along the armour");
+     check(!room.find(alone, out) && alone[0] == 2.0f, "one with room of its own does not move");
+-    // Scarlet Needle on Shiryu: three needles that landed in a group of their own join the three on the same bone, one of them from an older blow
+-    Room joined;
+-    for (const auto &p : {std::array<float, 3>{-0.06f, -0.53f, 1.36f}, {0.08f, -0.84f, -0.89f}, {-0.64f, -0.84f, -0.17f}}) joined.add(p.data());
+-    bool moved = false;
+-    for (auto p : {std::array<float, 3>{-0.29f, -0.97f, 0.33f}, {-0.87f, -0.77f, 1.08f}, {0.07f, -0.80f, 1.29f}}) {
+-        moved |= joined.find(p.data(), out);
+-        check(joined.clear(p.data()), "a needle that joins a group is not on one of it");
+-        joined.add(p.data());
+-    }
+-    check(moved, "one of the three was 0.31 from the older one");
+     // Shiryu thrown by the claws of Shaina: the bone of his chest went 2.5 from one frame to the next, and the older mark was still where it had been
+     Home older, claws, other;
+     check(!older.same(claws), "until their bones are seen, nothing is known");
+@@ -125,6 +114,33 @@ int main() {
+     check(older.same(claws) && claws.same(older), "two marks on one bone, seen in the same frame");
+     other.at[4] = 0.9f, other.at[3] = 0.436f;
+     check(!older.same(other), "a bone that turns on the same joint is another");
++    // Scarlet Needle on Shiryu, with threads: the needle of an older blow and two of the new ones in one group, three more in a second, all on one bone.
++    // One of those three was 0.31 from the old one.
++    struct Mark {
++        std::uint8_t type = 255, group = 0;
++        std::uint16_t bone = 28;
++        Home home;
++        float p[3]{}, n[3] = {0.0f, -1.0f, 0.0f};
++    } marks[7];
++    const float places[6][3] = {{-0.06f, -0.53f, 1.36f}, {-0.29f, -0.97f, 0.33f}, {-0.87f, -0.77f, 1.08f}, {0.08f, -0.84f, -0.89f}, {-0.64f, -0.84f, -0.17f}, {0.07f, -0.80f, 1.29f}};
++    for (int k = 0; k < 6; ++k) {
++        marks[k].type = kNeedle, marks[k].group = k == 0 || k == 3 || k == 4 ? 1 : 2;
++        std::copy(places[k], places[k] + 3, marks[k].p), std::copy(after, after + 9, marks[k].home.at), marks[k].home.known = true;
++    }
++    const auto nearest = [&marks] {
++        float least = 99.0f;
++        for (const Mark &x : marks)
++            for (const Mark &y : marks)
++                if (&x < &y && x.type == kNeedle && y.type == kNeedle && x.group == y.group)
++                    least = std::min(least, std::hypot(x.p[0] - y.p[0], x.p[1] - y.p[1], x.p[2] - y.p[2]));
++        return least;
++    };
++    check(nearest() >= Room::kClear, "in their two groups the needles are apart");
++    int said = 0;
++    check(join(marks, marks[0], [&said](unsigned, unsigned from, unsigned to) { said += from == 2 && to == 1; }) && said == 3, "the marks of one bone go to the first group");
++    for (int k = 0; k < 6; ++k) check(marks[k].group == 1, "all of them", static_cast<std::uint32_t>(k));
++    check(nearest() >= Room::kClear, "and no needle is left on another when its group joins an older one");
++    check(!join(marks, marks[0], [](unsigned, unsigned, unsigned) {}), "once joined there is nothing left to do");
+     std::fprintf(stderr, bad ? "%d wrong\n" : "the table of the damage is right\n", bad);
+     return bad != 0;
+ }

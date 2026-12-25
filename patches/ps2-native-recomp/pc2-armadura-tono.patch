@@ -1,0 +1,94 @@
+--- a/runtime/src/gs/gpu/hwdraw.cpp
++++ b/runtime/src/gs/gpu/hwdraw.cpp
+@@ -2153,6 +2153,7 @@
+     d.layout = g_gpu.render_pl;
+     d.vertex.module = g_gpu.render_module;
+     d.vertex.entryPoint = sv("vs");
++    if (gs::armor_sheen()) d.vertex.constantCount = fs.constantCount, d.vertex.constants = k;  // mean_colour asks the same questions as the pixels
+     d.vertex.bufferCount = 1;
+     d.vertex.buffers = &vbl;
+     d.primitive.topology = WGPUPrimitiveTopology_TriangleList;
+@@ -2272,12 +2273,14 @@
+         rl[i] = WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT;
+         rl[i].binding = static_cast<std::uint32_t>(i);
+     }
+-    rl[0].visibility = rl[1].visibility = WGPUShaderStage_Fragment;
++    // The corners of an armour read its texture too (mean_colour, PS2_ARMOR_SHEEN)
++    const auto readers = static_cast<WGPUShaderStage>(WGPUShaderStage_Fragment | (gs::armor_sheen() ? WGPUShaderStage_Vertex : WGPUShaderStage_None));
++    rl[0].visibility = rl[1].visibility = readers;
+     rl[0].buffer.type = rl[1].buffer.type = WGPUBufferBindingType_ReadOnlyStorage;
+     rl[2].visibility = static_cast<WGPUShaderStage>(WGPUShaderStage_Vertex | WGPUShaderStage_Fragment);  // the fragment stage reads view.z (the depth load)
+     rl[2].buffer.type = WGPUBufferBindingType_Uniform;
+     for (int i = 3; i < 6; ++i) {  // graphics memory, swizzle tables and palettes, for the shader that reads textures itself
+-        rl[i].visibility = WGPUShaderStage_Fragment;
++        rl[i].visibility = readers;
+         rl[i].buffer.type = WGPUBufferBindingType_ReadOnlyStorage;
+     }
+     rl[6].visibility = WGPUShaderStage_Fragment;  // the picture of another target, sampled directly
+--- a/runtime/src/gs/gpu/hwdraw.wgsl
++++ b/runtime/src/gs/gpu/hwdraw.wgsl
+@@ -30,6 +30,7 @@
+     @location(3) @interpolate(flat) si: u32,
+ //SHEEN_BEGIN
+     @location(4) normal: vec3<f32>,  // seen from the camera, x right, y down, z away; 0 without one
++    @location(7) @interpolate(flat) tone: vec4<f32>,  // the mean colour of its texture (0 to 1), the same for the whole triangle; w 0: not known
+ //SHEEN_END
+ //DAMAGE_BEGIN
+     @location(5) dmg: vec3<f32>,  // PS2_ARMOR_DAMAGE / PS2_BBA_BLOOD: the place on the bone, or on the drop, the plate or the stain (vs)
+@@ -96,6 +97,7 @@
+         n.x += select(t, -t, n.x >= 0.0);
+         n.y += select(t, -t, n.y >= 0.0);
+         o.normal = normalize(n);
++        o.tone = mean_colour((v.si & 0xFFFFFu) * STRIDE);
+     }
+ //SHEEN_END
+     o.si = v.si;
+@@ -107,6 +109,30 @@
+ //DAMAGE_END
+     return o;
+ }
++
++//SHEEN_BEGIN
++// Eight texels spread over the texture of a setup. Asked at the corners: a pixel of the armour would read the same eight again.
++fn mean_colour(b: u32) -> vec4<f32> {
++    if (!DIRECT || SHEEN_LEVEL == 0u || (setups[b] & F_TME) == 0u || (setups[b + 41u] & 1u) != 0u) {
++        return vec4<f32>(0.0);
++    }
++    let tw = setups[b + 15u] & 0xFFu;
++    let th = setups[b + 15u] >> 8u;
++    let picture = setups[b + 24u];  // a picture the processor decoded, as large as it wants
++    let tex = load_tex(b);
++    var sum = vec3<f32>(0.0);
++    for (var k = 0u; k < 8u; k += 1u) {
++        let at = vec2<u32>(2u * k + 1u, 2u * ((5u * k) & 7u) + 1u);
++        if (PICTURES && picture != 0xFFFFFFFFu) {
++            let hs = (picture >> 28u) & 7u;
++            sum += unpack(decoded[(picture & 0x0FFFFFFFu) + (((at.y << (th + hs)) >> 4u) << (tw + hs)) + ((at.x << (tw + hs)) >> 4u)]).xyz;
++        } else {
++            sum += texel_axes(tex, axis_x(tex, (at.x << tw) >> 4u), axis_y(tex, (at.y << th) >> 4u)).xyz;
++        }
++    }
++    return vec4<f32>(sum / (8.0 * 255.0), 1.0);
++}
++//SHEEN_END
+ 
+ fn wrap_coord(v: i32, size: i32, m: u32, mn: u32, mx: u32) -> i32 {
+     switch m {
+@@ -778,16 +804,7 @@
+             t = floor(clamp(mix(top, bottom, fy) + vec4<f32>(0.5), vec4<f32>(0.0), vec4<f32>(255.0)));
+         }
+ //SHEEN_BEGIN
+-        whole = t.xyz / 255.0;
+-        if (DIRECT && SHEEN_LEVEL != 0u && !from_target && dot(in.normal, in.normal) >= 0.01) {
+-            var sum = vec3<f32>(0.0);
+-            for (var k = 0u; k < 8u; k += 1u) {  // eight texels spread over the texture
+-                let kx = (2u * k + 1u) * u32(sw) / 16u;
+-                let ky = (2u * ((5u * k) & 7u) + 1u) * u32(sh) / 16u;
+-                sum += texel_axes(tex, axis_x(tex, kx), axis_y(tex, ky)).xyz;
+-            }
+-            whole = sum / (8.0 * 255.0);
+-        }
++        whole = select(t.xyz / 255.0, in.tone.xyz, in.tone.w > 0.5);
+ //SHEEN_END
+         let tr = i32(t.x);
+         let tg = i32(t.y);

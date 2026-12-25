@@ -7,7 +7,7 @@ namespace clean {
 constexpr std::uint32_t kCombatWords2216 = 2216u, kCombatWords2220 = 2220u, kCombatWord2224 = 2224u;
 
 // FUN_0027B920: combate+2216 = a1, combate+2220 = a2. Evidencia: traduccion. Confianza: alta en lo que hace.
-bool combat_set_words_2216(Cpu &c) {
+bool combat_set_words_2216_0027B920(Cpu &c) {
     const std::uint32_t combat = argument(c, 0);
     st32(combat + kCombatWords2216, argument(c, 1));
     cost(c, 3);
@@ -16,14 +16,14 @@ bool combat_set_words_2216(Cpu &c) {
 }
 
 // FUN_0027B910: combate+2224 = a1. Confianza: alta en lo que hace.
-bool combat_set_word_2224(Cpu &c) {
+bool combat_set_word_2224_0027B910(Cpu &c) {
     st32(argument(c, 0) + kCombatWord2224, argument(c, 1));
     cost(c, 2);
     return return_nothing(c);
 }
 
 // FUN_0027B930: pone en 0 las tres palabras de +2216 a +2224. Confianza: alta en lo que hace.
-bool combat_clear_words_2216(Cpu &c) {
+bool combat_clear_words_2216_0027B930(Cpu &c) {
     const std::uint32_t combat = argument(c, 0);
     st32(combat + kCombatWords2216, 0u);
     st32(combat + kCombatWords2220, 0u);
@@ -34,7 +34,7 @@ bool combat_clear_words_2216(Cpu &c) {
 
 // FUN_0027FE20: borra el byte combate+2239 y suma 1 al contador de 16 bits combate+2244. v1 queda con la cuenta nueva (sin
 // recortar a 16 bits), como en el original. Que cuenta no se sabe. Confianza: alta en lo que hace.
-bool combat_count_2244(Cpu &c) {
+bool combat_count_2244_0027FE20(Cpu &c) {
     const std::uint32_t combat = argument(c, 0);
     st8(combat + 2239u, 0u);
     const std::uint32_t count = ld16(combat + 2244u) + 1u;
@@ -46,7 +46,7 @@ bool combat_count_2244(Cpu &c) {
 
 // FUN_0027A850: marca a0+422 = 1 y guarda el byte bajo de a1 en a0+423. v1 queda en 1. a0 es la estructura que la traduccion
 // llama "partida"; que significan los dos bytes no se sabe. Confianza: alta en lo que hace.
-bool match_set_bytes_422(Cpu &c) {
+bool match_set_bytes_422_0027A850(Cpu &c) {
     const std::uint32_t match = argument(c, 0);
     li(c, v1, 1u);
     st8(match + 422u, 1u);
@@ -73,7 +73,7 @@ bool flags_2_test(Cpu &c, std::uint32_t mask) {
 }
 
 // FUN_001D4480: a0+344 = a1 y a0+348 = a2. Confianza: alta en lo que hace.
-bool set_words_344(Cpu &c) {
+bool set_words_344_001D4480(Cpu &c) {
     const std::uint32_t object = argument(c, 0);
     st32(object + 344u, argument(c, 1));
     cost(c, 3);
@@ -83,7 +83,7 @@ bool set_words_344(Cpu &c) {
 
 // FUN_0028A550: el luchador del hueco a1 (16 bits bajos) de un equipo: la palabra de equipo+64+4*hueco (combate::equipos: 2
 // equipos con punteros a luchador en +64). v0 queda con la palabra cargada. Confianza: alta en lo que hace; el equipo, media.
-bool team_get_fighter_raw(Cpu &c) {
+bool team_get_fighter_raw_0028A550(Cpu &c) {
     const std::uint32_t team = argument(c, 0);
     const std::uint32_t slot = static_cast<std::uint32_t>(c.r[a1].d[0] & 0xFFFFu);
     cost(c, 5);
@@ -91,7 +91,7 @@ bool team_get_fighter_raw(Cpu &c) {
 }
 
 // FUN_0027F910: 1 si el valor de 16 bits de a0 es 1, si no 0. v1 queda en 1. Confianza: alta en lo que hace.
-bool value_is_one(Cpu &c) {
+bool value_is_one_0027F910(Cpu &c) {
     const bool one = ld16(argument(c, 0)) == 1u;
     li(c, v1, 1u);
     cost(c, one ? 7 : 6);
@@ -100,7 +100,7 @@ bool value_is_one(Cpu &c) {
 
 // FUN_001DA700 y FUN_001DA6D0: miran la palabra a0+144. Si es -1 (sin valor) las dos dan 1; si no, la primera da 1 si no es 0
 // y la segunda si es 2. v1 queda con la palabra. Que guarda +144 no se sabe. Confianza: alta en lo que hace.
-bool word_144_unset_or_nonzero(Cpu &c) {
+bool word_144_unset_or_nonzero_001DA700(Cpu &c) {
     const std::uint32_t word = ld32(argument(c, 0) + 144u);
     li(c, v1, word);
     if (word == 0xFFFFFFFFu) {
@@ -138,7 +138,7 @@ bool identity(Cpu &c) {
 }
 
 // FUN_001D57B0: pone en 0 la palabra de a0 y devuelve a0. Confianza: alta en lo que hace.
-bool clear_first_word(Cpu &c) {
+bool clear_first_word_001D57B0(Cpu &c) {
     st32(argument(c, 0), 0u);
     cost(c, 3);
     return return_self(c);
@@ -146,7 +146,7 @@ bool clear_first_word(Cpu &c) {
 
 // FUN_00389770: borra los valores de 16 bits de a0 y a0+784 y el byte +832 del combate en curso. v1 queda con el combate.
 // Confianza: alta en lo que hace.
-bool clear_784_and_combat_832(Cpu &c) {
+bool clear_784_and_combat_832_00389770(Cpu &c) {
     const std::uint32_t object = argument(c, 0);
     st16(object, 0u);
     st16(object + 784u, 0u);
@@ -191,7 +191,7 @@ bool construct_4caf18(Cpu &c) {
 
 // FUN_00338860: inicializa un registro: +0 = 0xFFFF, +2 = 0xFFFE, +4 = 0xFFFF (16 bits) y +24..+32 = 0; devuelve a0. v1 queda en
 // 0xFFFF. Confianza: alta en lo que hace.
-bool record_init_ffff(Cpu &c) {
+bool record_init_ffff_00338860(Cpu &c) {
     const std::uint32_t record = argument(c, 0);
     c.r[v1].d[0] = 0xFFFFu;
     st16(record, 0xFFFFu);
@@ -226,7 +226,7 @@ bool word_table_408680(Cpu &c) {
 
 // FUN_00333790: arma un registro desde a1: +0 = a1, +4 = palabra a1+28, +16 = 1 y +22 = 0 (16 bits). v1 queda en 1.
 // Confianza: alta en lo que hace.
-bool record_from_source(Cpu &c) {
+bool record_from_source_00333790(Cpu &c) {
     const std::uint32_t record = argument(c, 0), source = argument(c, 1);
     st32(record, source);
     li(c, v1, 1u);
@@ -239,7 +239,7 @@ bool record_from_source(Cpu &c) {
 
 // FUN_003337B0: inicializa: +0 y +4 = 0, byte +12 = 1 y dos vectores (0, 0, 0, 1.0) en +32 y +48; devuelve a0. v1 queda en 1.0.
 // Confianza: alta en lo que hace.
-bool record_init_two_vectors(Cpu &c) {
+bool record_init_two_vectors_003337B0(Cpu &c) {
     constexpr std::uint32_t kOne = 0x3F800000u;
     const std::uint32_t record = argument(c, 0);
     st32(record, 0u);
@@ -258,7 +258,7 @@ bool record_init_two_vectors(Cpu &c) {
 
 // FUN_00352E50: prepara una pantalla: estado de 16 bits en 0, pantalla::paso en 0, +72 = 1800.0, +64 = a1 (16 bits), byte +76
 // = 0. v1 queda con 1800.0. Confianza: alta en lo que hace; que +72 sea un tiempo, baja.
-bool screen_reset_1800(Cpu &c) {
+bool screen_reset_1800_00352E50(Cpu &c) {
     constexpr std::uint32_t k1800 = 0x44E10000u;
     const std::uint32_t screen = argument(c, 0);
     st16(screen, 0u);
@@ -323,7 +323,7 @@ bool record_reset_72(Cpu &c) {
 // a0+60. Que a0 sea un equipo y +60 su indice se deduce de que el resultado es un equipo (2 de 132 bytes); no se comprobo.
 // v1 queda con 132 * indice contrario. La rama del original para un indice negativo no puede darse (es un valor de 16 bits + 1).
 // Confianza: alta en lo que hace; media en el sentido.
-bool combat_opposite_team(Cpu &c) {
+bool combat_opposite_team_0028A690(Cpu &c) {
     const std::uint32_t other = (ld16(argument(c, 0) + 60u) + 1u) & 1u;
     const std::uint32_t offset = other * 132u;
     li(c, v1, offset);
@@ -350,7 +350,7 @@ bool construct_4bfa10(Cpu &c) {
 bool phase_one_and_772_is_4_or_3(Cpu &c) {
     const std::uint32_t object = argument(c, 0);
     li(c, v1, 1u);
-    if (ld16(object + combate::fase) != 1u) {
+    if (ld16(object + combate::fase) != fase_combate::pelea) {
         cost(c, 6);
         return return_unsigned(c, 0u);
     }
@@ -368,7 +368,7 @@ bool phase_one_and_772_is_4_or_3(Cpu &c) {
 // FUN_00277CC0: si la fase de a0 es 6 y su valor +420 es 20: pone +426 = -1, +420 = 11 y prepara el registro global 0x5116F8 (+20
 // = 1.0, +36 y +40 = 0, byte +32 = 0); devuelve 1. Si no, 0. Parece la otra mitad de FUN_00277CB0 (pregunta lo mismo, +420 == 20; sin otra evidencia). Que son los estados
 // no se sabe. v0/v1 como el original. Confianza: alta en lo que hace.
-bool phase_six_advance_420(Cpu &c) {
+bool phase_six_advance_420_00277CC0(Cpu &c) {
     constexpr std::uint32_t kOne = 0x3F800000u, kRecord = 0x00510000u + 5880u;
     const std::uint32_t object = argument(c, 0);
     li(c, v1, 6u);
@@ -395,10 +395,10 @@ bool phase_six_advance_420(Cpu &c) {
 // FUN_0027F930: 1 si la fase del combate es 2, hay escena (combate::escena), su byte +334 no es 0 y el decimal +84 del objeto de su
 // palabra +240 es negativo (c.lt.s con la FPU); si no, 0. v1 y f0 quedan como en el original. Que son esos campos no se sabe.
 // Confianza: alta en lo que hace; media en que a0 sea el combate.
-bool combat_scene_value_negative(Cpu &c) {
+bool combat_scene_value_negative_0027F930(Cpu &c) {
     const std::uint32_t combat = argument(c, 0);
     li(c, v1, 2u);
-    if (ld16(combat + combate::fase) != 2u) {
+    if (ld16(combat + combate::fase) != fase_combate::escena_bba) {
         cost(c, 6);
         return return_unsigned(c, 0u);
     }
@@ -413,7 +413,7 @@ bool combat_scene_value_negative(Cpu &c) {
         cost(c, 12);
         return return_unsigned(c, 0u);
     }
-    const std::uint32_t object = ld32(scene + 240u);
+    const std::uint32_t object = ld32(scene + reproductor_escena::guion);
     li(c, v1, object);
     c.f[0] = 0u;
     const bool negative = fp::key(ld32(object + 84u)) < fp::key(0u);
@@ -426,7 +426,7 @@ bool combat_scene_value_negative(Cpu &c) {
 
 // FUN_00289BF0: interpolacion con t = *a2 recortado: t <= 0 da *a1, t >= 1 da *a0 y en el medio *a1 + (*a0 - *a1) * t (add.s al
 // acumulador, sub.s y madd.s como el original). v0 queda en 1.0 si t > 0. Confianza: alta en lo que hace.
-bool lerp_clamped(Cpu &c) {
+bool lerp_clamped_00289BF0(Cpu &c) {
     constexpr std::uint32_t kOne = 0x3F800000u;
     const std::uint32_t t = ld32(argument(c, 2));
     const bool not_positive = fp::key(t) <= fp::key(0u);
@@ -481,13 +481,13 @@ bool copy_record_70(Cpu &c) {
 
 // FUN_00281DC0: 1 si las palabras a0+1992 y a0+1996 son las dos 0; si no, 0 (con un punto de corte al final). v1 queda con la
 // ultima leida. Confianza: alta en lo que hace; que son no se sabe.
-bool words_1992_1996_both_zero(Cpu &c) {
+bool words_1992_1996_both_zero_00281DC0(Cpu &c) {
     const std::uint32_t object = argument(c, 0);
-    const std::uint32_t first = ld32(object + 1992u);
+    const std::uint32_t first = ld32(object + combate::escena_atacante);
     li(c, v1, first);
     int cycles = 3;
     if (first == 0u) {
-        const std::uint32_t second = ld32(object + 1996u);
+        const std::uint32_t second = ld32(object + combate::escena_victima);
         li(c, v1, second);
         cycles += 3;
         if (second == 0u) {
@@ -546,7 +546,7 @@ bool active_record_set_u16(Cpu &c, std::uint32_t offset, std::uint32_t function)
 // FUN_0028A4C0: el hueco (0..15) del equipo cuyo luchador (palabra equipo+64+4*hueco, con signo extendido) es a1 (los 64 bits),
 // o -1 si no esta. Recorre los 16 huecos con un punto de corte al final de cada vuelta (v1 = hueco siguiente, v0 = 1). v1 queda
 // con el hueco encontrado o 16. Es la busqueda inversa de FUN_0028A550. Confianza: alta en lo que hace; el equipo, media.
-bool team_find_fighter_slot(Cpu &c) {
+bool team_find_fighter_slot_0028A4C0(Cpu &c) {
     const std::uint32_t team = argument(c, 0);
     const std::uint64_t fighter = c.r[a1].d[0];
     cost(c, 1);
@@ -608,7 +608,7 @@ bool count_leading_floats(Cpu &c, bool greater, std::uint32_t resume) {
 // FUN_003B5430: cuantos de los primeros 5 valores de 16 bits desde a1 vienen seguidos menores que a0 (16 bits bajos). Deja a0
 // recortado a 16 bits, como el original. Punto de corte al final de cada vuelta (a2 = indice siguiente, v0 = cuenta, v1 = 1). v1
 // queda con el valor que corto o 0 si pasaron los 5. Confianza: alta en lo que hace; de que es, no se sabe.
-bool count_leading_u16_below(Cpu &c) {
+bool count_leading_u16_below_003B5430(Cpu &c) {
     const std::uint32_t limit = static_cast<std::uint32_t>(c.r[a0].d[0] & 0xFFFFu);
     const std::uint32_t values = argument(c, 1);
     c.r[a0].d[0] = limit;
@@ -638,22 +638,92 @@ bool count_leading_u16_below(Cpu &c) {
     return return_unsigned(c, count);
 }
 
-// FUN_0027C610 (battle_start_run_intro_phase, F-0152): si el byte a0+2237 esta puesto, lo baja, pone la fase (mitad a0+0) en 5 y
+// FUN_0027C610 (battle_start_run_intro_phase_0027C610, F-0152): si el byte a0+2237 esta puesto, lo baja, pone la fase (mitad a0+0) en 5 y
 // la mitad a0+60 en 0 (con un punto de corte despues). v1 queda con el byte o con 5. Confianza: alta en lo que hace.
-bool battle_start_run_intro_phase(Cpu &c) {
+bool battle_start_run_intro_phase_0027C610(Cpu &c) {
     const std::uint32_t battle = argument(c, 0);
-    const std::uint32_t pending = ld8(battle + 2237u);
+    const std::uint32_t pending = ld8(battle + combate::entrada_pendiente);
     c.r[v1].d[0] = pending;
     cost(c, 3);
     if (pending != 0u) {
-        st8(battle + 2237u, 0u);
+        st8(battle + combate::entrada_pendiente, 0u);
         li(c, v1, 5u);
         st16(battle, 5u);
         cost(c, 5);
-        st16(battle + 60u, 0u);
+        st16(battle + combate::paso, 0u);
         if (cut_point(c, 0x0027C61Cu)) return true;
     }
     cost(c, 4);
+    return return_nothing(c);
+}
+
+// FUN_00338740: agrega un registro a una lista. a0: +0 = capacidad (16 bits), +4 = entradas de 36 bytes, +8 = cuenta (16 bits).
+// Busca la primera entrada con 0xFFFF en +0 y le copia desde a1 tres campos de 16 bits, 16 bytes desde +6 y tres palabras
+// desde +24. La cuenta sube aunque no haya lugar. Confianza: alta en lo que hace.
+bool add_record_to_free_slot_00338740(Cpu &c) {
+    const std::uint32_t list = argument(c, 0);
+    const std::uint32_t source = argument(c, 1);
+    c.r[t0].d[0] = ld16(list);
+    c.r[at].d[0] = c.r[t0].d[0] != 0u ? 1u : 0u;
+    c.r[t1].d[0] = 0u;
+    cost(c, 4);
+    if (c.r[t0].d[0] != 0u) {
+        lw(c, a3, a0, 4);
+        cost(c, 1);
+        for (;;) {
+            c.r[a2].d[0] = c.r[t1].d[0] & 65535u;
+            const std::uint32_t index = c.r[a2].w[0];
+            set32(c.r[t3], c.r[a3].w[0] + index * 36u);
+            const std::uint32_t entry = c.r[t3].w[0];
+            const bool occupied = ld16(entry) != 0xFFFFu;
+            c.r[v1].d[0] = occupied ? 1u : 0u;
+            cost(c, 10);
+            if (!occupied) {
+                c.r[t2].d[0] = ld16(source);
+                set32(c.r[t1], source + 6u);
+                c.r[a2].sd[0] = static_cast<std::int16_t>(ld16(source + 2u));
+                set32(c.r[t0], entry + 6u);
+                c.r[v1].d[0] = ld16(source + 4u);
+                li(c, a3, 8);
+                st16(entry, static_cast<std::uint16_t>(c.r[t2].w[0]));
+                st16(entry + 2u, static_cast<std::uint16_t>(c.r[a2].w[0]));
+                st16(entry + 4u, static_cast<std::uint16_t>(c.r[v1].w[0]));
+                cost(c, 9);
+                for (;;) {
+                    c.r[a2].sd[0] = static_cast<std::int8_t>(ld8(c.r[t1].w[0]));
+                    set32(c.r[a3], c.r[a3].w[0] - 1u);
+                    c.r[v1].sd[0] = static_cast<std::int8_t>(ld8(c.r[t1].w[0] + 1u));
+                    st8(c.r[t0].w[0], static_cast<std::uint8_t>(c.r[a2].w[0]));
+                    st8(c.r[t0].w[0] + 1u, static_cast<std::uint8_t>(c.r[v1].w[0]));
+                    set32(c.r[t1], c.r[t1].w[0] + 2u);
+                    cost(c, 8);
+                    const bool again = c.r[a3].sd[0] > 0;
+                    set32(c.r[t0], c.r[t0].w[0] + 2u);
+                    if (!again) break;
+                    if (cut_point(c, 0x003387A0u)) return true;
+                }
+                c.f[2] = ld32(source + 24u);
+                c.f[1] = ld32(source + 28u);
+                c.f[0] = ld32(source + 32u);
+                st32(entry + 24u, c.f[2]);
+                st32(entry + 28u, c.f[1]);
+                cost(c, 7);
+                st32(entry + 32u, c.f[0]);
+                break;
+            }
+            set32(c.r[v1], c.r[t1].w[0] + 1u);
+            c.r[t1].d[0] = c.r[v1].d[0] & 65535u;
+            const bool more = c.r[t1].sd[0] < c.r[t0].sd[0];
+            c.r[v1].d[0] = more ? 1u : 0u;
+            cost(c, 5);
+            if (!more) break;
+            if (cut_point(c, 0x00338754u)) return true;
+        }
+    }
+    c.r[v1].d[0] = ld16(list + 8u);
+    set32(c.r[v1], c.r[v1].w[0] + 1u);
+    cost(c, 4);
+    st16(list + 8u, static_cast<std::uint16_t>(c.r[v1].w[0]));
     return return_nothing(c);
 }
 

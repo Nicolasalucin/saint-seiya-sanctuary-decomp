@@ -1,0 +1,61 @@
+diff --git a/runtime/src/gs/gpu/gpu.cpp b/runtime/src/gs/gpu/gpu.cpp
+--- a/runtime/src/gs/gpu/gpu.cpp
++++ b/runtime/src/gs/gpu/gpu.cpp
+@@ -7021,7 +7021,7 @@
+     std::uint64_t total = g_commands.size();
+     for (int k = 0; k < kPipelines; ++k)
+         if (k != kDisplay) total += g_dispatches[k];
+-    return total;
++    return total + (g_live ? hw::live_work() : 0);  // the card's batches are not compute commands
+ }
+ 
+ void picture_key(const DisplaySource &src, std::uint32_t (&key)[29]) {
+@@ -7046,7 +7046,7 @@
+     static const std::string skip_asked = os::env("PS2_PRESENT_SKIP");
+     static const bool check_same = skip_asked == "check";  // PS2_PRESENT_SKIP=check: present every picture, but prove each "unchanged" call by reading the picture back
+     static const bool skip_same = check_same || (skip_asked.empty() ? kSkipSamePictures : skip_asked != "0");
+-    if (skip_same && !g_live) {
++    if (skip_same) {
+         std::uint32_t key[29];
+         picture_key(src, key);
+         const std::uint64_t work = picture_work();
+diff --git a/runtime/src/gs/gpu/hwdraw.cpp b/runtime/src/gs/gpu/hwdraw.cpp
+--- a/runtime/src/gs/gpu/hwdraw.cpp
++++ b/runtime/src/gs/gpu/hwdraw.cpp
+@@ -3995,10 +3995,16 @@
+     feed_check(PRE.cur.run, PRE.buf, rec, g_check_chunk);
+ }
+ 
++static std::uint64_t g_live_work = 0;
++std::uint64_t live_work() { return g_live_work; }
++
+ bool live_batch(const LiveBatch &b) {
+     if (!live::LV.on) return false;
+     Tm tm(0);
+-    if (live::batch(b)) return true;
++    if (live::batch(b)) {
++        ++g_live_work;
++        return true;
++    }
+     ++live::LV.st.fallbacks;
+     return false;
+ }
+@@ -4890,6 +4896,7 @@
+ bool live_waits() { return false; }
+ bool live_ready_changed(std::uint64_t &) { return false; }
+ void live_shape(int, const std::uint32_t *, const std::uint32_t *, bool) {}
++std::uint64_t live_work() { return 0; }
+ bool live_batch(const LiveBatch &) { return false; }
+ void live_painter(const LiveBatch &) {}
+ void live_reader(std::uint64_t, std::uint64_t) {}
+diff --git a/runtime/src/gs/gpu/hwdraw.hpp b/runtime/src/gs/gpu/hwdraw.hpp
+--- a/runtime/src/gs/gpu/hwdraw.hpp
++++ b/runtime/src/gs/gpu/hwdraw.hpp
+@@ -89,6 +89,7 @@
+ bool live_ready_changed(std::uint64_t &seen);  // a pipeline finished since `seen` (updated)
+ int live_look();                               // the id of the look of the setup live_route answered last (-1: none)
+ void live_shape(int look, const std::uint32_t *setup, const std::uint32_t *rec, bool fresh);  // draw() added this shape (rec: gpu.cpp's 28 words) to a card batch; fresh: it is the first shape of the batch
++std::uint64_t live_work();                      // batches the card has drawn since the start: the picture may have changed when it moves
+ bool live_batch(const LiveBatch &b);           // the batch is drawn by the card (false: nothing was done, the painter takes it)
+ void live_painter(const LiveBatch &b);         // the painter draws this batch: write back what it reads, mark what it writes
+ void live_reader(std::uint64_t lo, std::uint64_t hi);  // someone reads graphics memory [lo, hi) at this point of the command stream

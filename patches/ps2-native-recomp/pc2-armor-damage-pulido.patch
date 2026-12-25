@@ -1,0 +1,399 @@
+diff --git a/runtime/src/vu_wounds.inc b/runtime/src/vu_wounds.inc
+--- a/runtime/src/vu_wounds.inc
++++ b/runtime/src/vu_wounds.inc
+@@ -33,6 +33,7 @@
+     std::uint32_t needles = 0, others = 0, slot = 0;
+     // V-blanks + 1: a Big Bang Attack began, one landed, the last mark, and the last one in which it did its technique
+     std::uint32_t armed = 0, landed = 0, marked = 0, technique = 0;
++    std::uint8_t grade = 0;  // how much armour it has lost, 0 to 3
+     std::uint8_t variant = 0;  // which Big Bang Attack is on its way to it
+     dmg::Blow blow{};
+     Aim aims[8];
+@@ -82,7 +83,7 @@
+ struct Piece {
+     float p[3], v[3], turn[3], spin[3], size, floor, metal[3];
+     std::uint16_t age, rest;  // rest: V-blanks it has been still, + 1
+-    std::uint8_t bounces;
++    std::uint8_t bounces, shape;  // 0 a chip, 1 a curved plate, 2 a strip of trim
+     bool on;
+     std::uint32_t seed;
+ };
+@@ -98,13 +99,27 @@
+     float axis[2][3]{}, ahead[3]{};
+ } g_debris;
+ 
++// The floor (y down): where the first of the two to keep still stood. When a blow lands one can be in the air, or under the stone:
++// the root of the one that falls goes down to 1.6 for a moment.
++float g_ground = 0.0f;
++std::uint32_t g_still = 0;  // V-blanks at this height; past kStood it is the floor of the fight
++constexpr std::uint32_t kStood = 25;
++float ground(const Fighter &f) { return g_still > kStood ? g_ground : f.root[1]; }
++void stand(float y) {
++    if (g_still > kStood) return;
++    g_still = std::fabs(y - g_ground) < 1e-3f ? g_still + 1 : 0, g_ground = y;
++}
++
+ void clear_debris() {
++    g_still = 0;
+     for (Drop &d : g_drops) d.life = 0;
+     for (Stain &s : g_stains) s.life = 0;
+     for (Piece &p : g_pieces) p.on = false;
++    g_drop = g_stain = g_piece = 0, g_salt = 1;  // each fight draws its own from the start: nothing depends on the ones before
+ }
+ 
+-void tear(const Fighter &f, std::uint32_t count) {  // pieces of its armour, from all around the trunk
++// Pieces of its armour, from all around the trunk. The more it has lost (`grade`, 0 to 3), the bigger and the more varied.
++void tear(const Fighter &f, std::uint32_t count, std::uint32_t grade) {
+     const float *metal = dmg::knight(f.id).metal, up = f.height - f.root[1];
+     for (std::uint32_t i = 0; i < count; ++i) {
+         Piece &p = g_pieces[g_piece++ % kPieces];
+@@ -112,7 +127,11 @@
+         const float a = unit_hash(h) * 2.0f * kPi, out = 0.7f + 0.5f * unit_hash(h ^ 1u), push = 3.5f + 8.0f * unit_hash(h ^ 2u);
+         const float big = unit_hash(h ^ 3u), dx = std::cos(a), dz = std::sin(a);
+         p = Piece{};
+-        p.on = true, p.seed = h, p.floor = f.root[1], p.size = 0.20f + 0.45f * big * big;
++        const float which = unit_hash(h ^ 13u), chips = 0.90f - 0.20f * grade, trims = 0.10f + 0.10f * grade;
++        p.shape = which < chips ? 0 : which < 1.0f - trims * 0.5f ? 1 : 2;
++        if (i == 0 && grade) p.shape = 1;  // at least one that can be told for what it was
++        p.on = true, p.seed = h, p.floor = ground(f);
++        p.size = p.shape == 0 ? 0.13f + 0.15f * big + 0.03f * grade : p.shape == 1 ? 0.34f + 0.13f * grade + 0.20f * big : 0.40f + 0.10f * grade + 0.20f * big;
+         p.p[0] = f.root[0] + dx * out, p.p[2] = f.root[2] + dz * out;
+         p.p[1] = f.root[1] + up * (0.45f + 1.05f * unit_hash(h ^ 4u));
+         p.v[0] = dx * push - 3.0f * f.toward[0], p.v[2] = dz * push - 3.0f * f.toward[2];
+@@ -132,12 +151,12 @@
+         d = Drop{};
+         d.kind = which < 0.60f ? 0 : which < 0.94f ? 1 : 2;
+         const float speed = d.kind == 0 ? 3.0f + 9.0f * fast : d.kind == 1 ? 6.0f + 11.0f * fast : 3.0f + 5.0f * fast;
+-        float dir[3] = {(unit_hash(h ^ 2u) * 2.0f - 1.0f) * 0.9f - 0.55f * f.toward[0], -0.15f - 1.05f * unit_hash(h ^ 3u),
+-                        (unit_hash(h ^ 4u) * 2.0f - 1.0f) * 0.9f - 0.55f * f.toward[2]};
++        float dir[3] = {(unit_hash(h ^ 2u) * 2.0f - 1.0f) * 1.3f - 0.65f * f.toward[0], -0.12f - 0.62f * unit_hash(h ^ 3u),
++                        (unit_hash(h ^ 4u) * 2.0f - 1.0f) * 1.3f - 0.65f * f.toward[2]};
+         unit3(dir);
+         d.size = d.kind == 0 ? 0.05f + 0.07f * s : d.kind == 1 ? 0.10f + 0.10f * s : 0.20f + 0.10f * s;
+         d.life = d.kind == 0 ? static_cast<std::uint16_t>(12.0f + 16.0f * unit_hash(h ^ 6u)) : 200;
+-        d.floor = f.root[1];
++        d.floor = ground(f);
+         for (int k = 0; k < 3; ++k)
+             d.p[k] = f.root[k] + f.spot[k] + 0.5f * (unit_hash(h ^ (7u + k)) - 0.5f), d.v[k] = dir[k] * speed;
+         d.p[1] = std::min(d.p[1], d.floor - 0.1f);
+@@ -161,15 +180,44 @@
+     }
+ }
+ 
+-float lowest(const Piece &p) {  // how high its middle is when its edge touches the floor
+-    return p.floor - 0.05f - 0.25f * p.size * (std::fabs(std::sin(p.turn[0])) + std::fabs(std::sin(p.turn[2])));
++constexpr int kMostSides = 6;
++struct Shape {  // a piece as it stands: its two faces, each with its corners and then its middle, from its own middle
++    int sides;
++    float at[2][kMostSides + 1][3], outer[3];
++};
++Shape shape_of(const Piece &p) {
++    Shape s;
++    s.sides = p.shape == 0 ? 5 : 6;
++    const float sx = std::sin(p.turn[0]), cx = std::cos(p.turn[0]), sy = std::sin(p.turn[1]), cy = std::cos(p.turn[1]);
++    const float sz = std::sin(p.turn[2]), cz = std::cos(p.turn[2]);
++    const auto turn = [&](float x, float y, float z, float *o) {  // around x, then z, then y (up)
++        const float y1 = y * cx - z * sx, z1 = y * sx + z * cx, x2 = x * cz - y1 * sz;
++        o[0] = x2 * cy + z1 * sy, o[1] = x * sz + y1 * cz, o[2] = -x2 * sy + z1 * cy;
++    };
++    const float t = unit_hash(p.seed ^ 21u), slim = p.shape == 0 ? 0.65f + 0.3f * t : p.shape == 1 ? 0.62f + 0.25f * t : 0.24f + 0.10f * t;
++    const float arch = p.shape == 0 ? 0.16f : p.shape == 1 ? 0.42f : 0.30f, thick = p.shape == 0 ? 0.030f + 0.10f * p.size : 0.045f + 0.075f * p.size;
++    for (int k = 0; k <= s.sides; ++k) {
++        const std::uint32_t h = p.seed ^ (31u + k);
++        const float a = 2.0f * kPi * (k + 0.45f * (unit_hash(h) - 0.5f)) / s.sides, r = p.size * (0.78f + 0.40f * unit_hash(h ^ 200u));
++        const float x = k == s.sides ? 0.0f : std::cos(a) * r, z = k == s.sides ? 0.0f : std::sin(a) * r * slim;
++        const float bow = arch * x * x / p.size - 0.5f * arch * p.size;  // a sheet curved along its length
++        turn(x, bow - 0.5f * thick, z, s.at[0][k]), turn(x * 0.94f, bow + 0.5f * thick, z * 0.94f, s.at[1][k]);
++    }
++    turn(0.0f, -1.0f, 0.0f, s.outer);
++    return s;
++}
++float lowest(const Piece &p) {  // how high its middle is when the lowest of its corners touches the floor
++    const Shape s = shape_of(p);
++    float down = 0.0f;
++    for (const auto &face : s.at) for (int k = 0; k <= s.sides; ++k) down = std::max(down, face[k][1]);
++    return p.floor - down - 0.01f;
+ }
+ 
+ void step_debris() {  // one V-blank
+     for (Drop &d : g_drops) {
+         if (!d.life) continue;
+         if (++d.age >= d.life) { d.life = 0; continue; }
+-        const float drag = d.kind == 0 ? 0.90f : d.kind == 1 ? 0.985f : 0.995f, pull = d.kind == 0 ? 0.25f : d.kind == 1 ? 1.0f : 1.35f;
++        const float drag = d.kind == 0 ? 0.92f : 0.997f, pull = d.kind == 0 ? 0.25f : d.kind == 1 ? 0.72f : 1.0f;
+         d.v[1] += kGravity * pull * kStep;
+         for (int k = 0; k < 3; ++k) d.v[k] *= drag, d.p[k] += d.v[k] * kStep;
+         if (d.p[1] < d.floor) continue;
+@@ -182,7 +230,8 @@
+         ++p.age;
+         if (p.rest) {
+             if (++p.rest > kRest + kRestFade) p.on = false;
+-            for (int k = 0; k < 3; k += 2) p.turn[k] += (std::round(p.turn[k] / kPi) * kPi - p.turn[k]) * 0.35f;  // it ends up flat
++            if (p.rest > 24u) continue;  // by then it lies still
++            for (int k = 0; k < 3; k += 2) p.turn[k] += (std::round(p.turn[k] / kPi) * kPi - p.turn[k]) * 0.30f;  // it ends up flat
+             p.p[1] = lowest(p);
+             continue;
+         }
+@@ -199,6 +248,12 @@
+             p.rest = 1;
+         }
+     }
++    static std::uint32_t tick = 0;
++    if (!logging() || ++tick % 10) return;
++    std::uint32_t on = 0, still = 0;
++    float off = 0.0f;  // how far from the floor the lowest corner of the ones at rest is
++    for (const Piece &p : g_pieces) if (p.on) { ++on; if (p.rest) ++still, off = std::max(off, std::fabs(p.p[1] - lowest(p))); }
++    if (on) std::fprintf(stderr, "[pedazos] reloj %u vivos=%u quietos=%u separacion=%.4f\n", g_clock, on, still, off);
+ }
+ 
+ // ------------------------------------------------------------------------------------------------------------ the fight
+@@ -234,8 +289,10 @@
+     if (breaks && lands && !again) ++f.hits;
+     f.dirty = true;
+     const auto crosses = [&](float limit) { return f.worst >= limit && f.hp < limit; };  // only once each
+-    const std::uint32_t crossed = crosses(25.0f) ? 18u : crosses(50.0f) ? 12u : crosses(75.0f) ? 8u : 0u;
+-    if (gs::armor_damage()) f.shed += breaks ? std::max<std::uint32_t>(crossed, again ? 0u : blow.sheds) : crossed == 18u ? 8u : 0u;
++    const std::uint32_t crossed = crosses(25.0f) ? 26u : crosses(50.0f) ? 16u : crosses(75.0f) ? 9u : 0u;
++    if (gs::armor_damage()) f.shed += breaks ? std::max<std::uint32_t>(crossed, again ? 0u : blow.sheds + (lands ? 4u * f.grade : 0u)) : crossed == 26u ? 8u : 0u;
++    f.grade = f.hp < 25.0f ? 3 : f.hp < 50.0f ? 2 : f.hp < 75.0f ? 1 : 0;
++    if (lands && breaks) f.grade = std::max<std::uint8_t>(f.grade, 2);  // a Big Bang Attack takes whole plates
+     const bool spills = gs::bba_blood() && !again && ((lands && blow.bleeds) || gs::bba_blood() >= 2);
+     if (again || (blow.marks == 0 && !spills)) return;
+     if (blow.type != dmg::kNeedle && !lands && f.marked && now + 1 - f.marked < 15u) return;  // the fists of a flurry leave one
+@@ -299,6 +356,7 @@
+         Fighter &f = g_fighters[t];
+         f.hp = forced ? static_cast<float>(std::atof(forced)) : ram<float>(f.base + 16316);
+         for (int i = 0; i < 3; ++i) f.root[i] = ram<float>(f.base + 480 + 48 + 4 * i);
++        if (t == 0 && g_clock != now) stand(f.root[1]);
+         const std::uint32_t action = ram<std::uint16_t>(f.base + 16818);
+         if (action >= 0x801u && action <= 0x805u) f.technique = now + 1;
+     }
+@@ -343,7 +401,7 @@
+             step_debris();
+             for (Fighter &f : g_fighters) {
+                 if (f.bleeding) bleed(f, f.bleeding > 8 ? 9 : 6), --f.bleeding;
+-                if (f.shed && f.height != 0.0f) tear(f, std::min(f.shed, 40u)), f.shed = 0;
++                if (f.shed && f.height != 0.0f) tear(f, std::min(f.shed, 40u), f.grade), f.shed = 0;
+             }
+         }
+         g_clock = now;
+@@ -580,13 +638,14 @@
+ void draw_drop(const Drop &d, gs::Vertex *out, std::uint32_t &n) {
+     float s[4], e[4], behind[4], p[3], tail[3];
+     const float life = static_cast<float>(d.age) / static_cast<float>(d.life), size = d.kind == 0 ? d.size * (1.0f + 0.8f * life) : d.size;
+-    const float trail = d.kind == 0 ? 0.012f : d.kind == 1 ? 0.045f : 0.028f;
++    const float trail = d.kind == 0 ? 0.012f : d.kind == 1 ? 0.034f : 0.026f;
+     for (int i = 0; i < 3; ++i) p[i] = d.p[i] + g_debris.axis[0][i] * size, tail[i] = d.p[i] - d.v[i] * trail;
+     if (!project(d.p, s) || !project(p, e) || !project(tail, behind)) return;
+     const float wide = std::clamp(std::hypot(e[0] - s[0], e[1] - s[1]), 0.8f, 24.0f), run = std::hypot(s[0] - behind[0], s[1] - behind[1]);
+     float ux = 0.0f, uy = 1.0f;
+     if (run > 0.3f) ux = (s[0] - behind[0]) / run, uy = (s[1] - behind[1]) / run;
+-    const float front = 1.1f * wide, back = std::max(run, front), alpha = d.kind == 0 ? 0.55f * (1.0f - life) : 0.95f;
++    // Drawn out along the way it goes on the screen, and no more than a drop holds: slow, it is round
++    const float front = 1.1f * wide, back = std::clamp(run, front, 4.5f * wide), alpha = d.kind == 0 ? 0.55f * (1.0f - life) : 0.95f;
+     const float tone = unit_hash(static_cast<std::uint32_t>(&d - g_drops) * 97u + d.life);
+     float c[4][4];
+     for (int k = 0; k < 4; ++k) {  // x along the flight, 1 at the head; y across
+@@ -610,46 +669,48 @@
+     for (const int k : kQuad) corner(out[n++], c[k], 3, (k & 1) != 0 ? 1.0f : -1.0f, k < 2 ? -1.0f : 1.0f, alpha, tone, 0.0f);
+ }
+ 
+-void draw_piece(const Piece &p, gs::Vertex *out, std::uint32_t &n) {  // five or six facets around a raised middle, lit on both faces
+-    const int sides = 5 + static_cast<int>(p.seed & 1u);
+-    const float sx = std::sin(p.turn[0]), cx = std::cos(p.turn[0]), sy = std::sin(p.turn[1]), cy = std::cos(p.turn[1]);
+-    const float sz = std::sin(p.turn[2]), cz = std::cos(p.turn[2]);
+-    const auto turn = [&](float x, float y, float z, float *o) {  // around x, then z, then y (up)
+-        const float y1 = y * cx - z * sx, z1 = y * sx + z * cx, x2 = x * cz - y1 * sz;
+-        o[0] = x2 * cy + z1 * sy, o[1] = x * sz + y1 * cz, o[2] = -x2 * sy + z1 * cy;
+-    };
+-    float at[8][3], screen[8][4];
+-    const float slim = 0.45f + 0.5f * unit_hash(p.seed ^ 21u);
+-    for (int k = 0; k <= sides; ++k) {
+-        const std::uint32_t h = p.seed ^ (31u + k);
+-        const float a = 2.0f * kPi * (k + 0.55f * (unit_hash(h) - 0.5f)) / sides, r = p.size * (0.7f + 0.6f * unit_hash(h ^ 200u));
+-        const float x = k == sides ? 0.0f : std::cos(a) * r, z = k == sides ? 0.0f : std::sin(a) * r * slim;
+-        turn(x, 0.55f * x * x / p.size - (k == sides ? 0.24f * p.size : 0.0f), z, at[k]);  // curved along its length
+-        for (int i = 0; i < 3; ++i) at[k][i] += p.p[i];
+-        if (!project(at[k], screen[k])) return;
+-    }
++// A piece of sheet metal: its broken thickness all round first, and then, of its two faces, the one that shows in each facet.
++void draw_piece(const Piece &p, gs::Vertex *out, std::uint32_t &n) {
++    const Shape s = shape_of(p);
++    float at[2][kMostSides + 1][3], screen[2][kMostSides + 1][4];
++    for (int f = 0; f < 2; ++f)
++        for (int k = 0; k <= s.sides; ++k) {
++            for (int i = 0; i < 3; ++i) at[f][k][i] = p.p[i] + s.at[f][k][i];
++            if (!project(at[f][k], screen[f][k])) return;
++        }
+     const float fade = p.rest > kRest ? 1.0f - static_cast<float>(p.rest - kRest) / static_cast<float>(kRestFade) : 1.0f;
+-    float light[3], half[3], outer[3];
++    float light[3], half[3];
+     for (int i = 0; i < 3; ++i) {
+         light[i] = -0.35f * g_debris.axis[0][i] - 0.62f * g_debris.axis[1][i] - 0.70f * g_debris.ahead[i];
+         half[i] = light[i] - g_debris.ahead[i];
+     }
+-    unit3(half), turn(0.0f, -1.0f, 0.0f, outer);
+-    for (int k = 0; k < sides; ++k) {
+-        const int next = (k + 1) % sides;
+-        const float *a = at[k], *b = at[next], *c = at[sides];
++    unit3(half);
++    const auto facet = [&](const float *a, const float *b, const float *c, const float *outer, float *rgb, float dim) {  // true: it faces us
+         const float u[3] = {b[0] - a[0], b[1] - a[1], b[2] - a[2]}, w[3] = {c[0] - a[0], c[1] - a[1], c[2] - a[2]};
+         float normal[3] = {u[1] * w[2] - u[2] * w[1], u[2] * w[0] - u[0] * w[2], u[0] * w[1] - u[1] * w[0]};
+-        if (!unit3(normal)) continue;
++        if (!unit3(normal)) std::memcpy(normal, outer, sizeof normal);
+         if (dot3(normal, outer) < 0.0f) for (float &x : normal) x = -x;
+-        const bool inside = dot3(normal, g_debris.ahead) > 0.0f;
+-        if (inside) for (float &x : normal) x = -x;
+         const float lit = std::max(0.0f, dot3(normal, light)), shine = std::pow(std::max(0.0f, dot3(normal, half)), 18.0f);
+-        const float base = (inside ? 0.45f : 1.0f) * (0.26f + 0.80f * lit), glint = (inside ? 0.15f : 0.75f) * shine;
+-        const float rgb[3] = {p.metal[0] * base + glint, p.metal[1] * base + glint, p.metal[2] * base + glint};
+-        corner(out[n++], screen[k], 2, 1.0f, fade, rgb[0], rgb[1], rgb[2]);
+-        corner(out[n++], screen[next], 2, 1.0f, fade, rgb[0], rgb[1], rgb[2]);
+-        corner(out[n++], screen[sides], 2, 0.0f, fade, rgb[0], rgb[1], rgb[2]);
++        for (int i = 0; i < 3; ++i) rgb[i] = p.metal[i] * dim * (0.26f + 0.80f * lit) + dim * 0.75f * shine;
++        return dot3(normal, g_debris.ahead) < 0.0f;
++    };
++    float rgb[3];
++    const float inwards[3] = {-s.outer[0], -s.outer[1], -s.outer[2]};
++    for (int k = 0; k < s.sides; ++k) {
++        const int next = (k + 1) % s.sides;
++        float away[3];
++        for (int i = 0; i < 3; ++i) away[i] = 0.5f * (s.at[0][k][i] + s.at[0][next][i]) - s.at[0][s.sides][i];
++        facet(at[0][k], at[0][next], at[1][k], away, rgb, 1.0f);
++        const float *const c[4] = {screen[0][k], screen[0][next], screen[1][k], screen[1][next]};
++        for (const int q : kQuad) corner(out[n++], c[q], 2, 1.0f, fade, rgb[0], rgb[1], rgb[2]);
++    }
++    for (int k = 0; k < s.sides; ++k) {
++        const int next = (k + 1) % s.sides, middle = s.sides;
++        int f = 0;
++        if (!facet(at[0][k], at[0][next], at[0][middle], s.outer, rgb, 1.0f)) f = 1, facet(at[1][k], at[1][next], at[1][middle], inwards, rgb, 0.45f);
++        corner(out[n++], screen[f][k], 2, 1.0f, fade, rgb[0], rgb[1], rgb[2]);
++        corner(out[n++], screen[f][next], 2, 1.0f, fade, rgb[0], rgb[1], rgb[2]);
++        corner(out[n++], screen[f][middle], 2, 0.0f, fade, rgb[0], rgb[1], rgb[2]);
+     }
+ }
+ 
+@@ -659,7 +720,7 @@
+     constexpr std::uint32_t kAll = kStains + kPieces + kDrops;
+     std::uint32_t &i = g_debris.next, n = 0;
+     if (i >= kAll) return 0;
+-    for (; i < kAll && n + 18 <= gif::kMeshVertices; ++i) {
++    for (; i < kAll && n + 9 * kMostSides <= gif::kMeshVertices; ++i) {
+         const std::uint32_t from = n;
+         std::uint32_t born = 0;
+         if (i < kStains) {
+diff --git a/runtime/src/gs/gpu/hwdraw.wgsl b/runtime/src/gs/gpu/hwdraw.wgsl
+--- a/runtime/src/gs/gpu/hwdraw.wgsl
++++ b/runtime/src/gs/gpu/hwdraw.wgsl
+@@ -390,7 +390,7 @@
+ }
+ fn line(e: f32, w: f32, px: f32) -> f32 {  // a line of half width w at a distance e; thinner than a pixel it fades instead of breaking up
+     let h = max(w, 0.6 * px);
+-    return (1.0 - smoothstep(h - 0.5 * px, h + 0.5 * px, e)) * clamp(w / (0.6 * px), 0.0, 1.0);
++    return (1.0 - smoothstep(h - 0.5 * px, h + 0.5 * px, e)) * sqrt(clamp(w / (0.6 * px), 0.0, 1.0));
+ }
+ fn vein_at(q: vec3<f32>) -> f32 {  // how far the surface where the noise crosses its middle is: a line as wide everywhere
+     let n = noise(q);
+@@ -419,7 +419,7 @@
+         let q = in.dmg.xy / 8.0;
+         let ink = mix(vec3<f32>(0.302, 0.024, 0.043), vec3<f32>(0.510, 0.063, 0.090), clamp(in.col.y / 255.0, 0.0, 1.0));  // dark crimson
+         if (part == 1u) {  // a drop: round ahead, a fine tail behind, soft at its border
+-            let half = select(pow(clamp((q.x + 1.0) / 1.5, 0.0, 1.0), 1.4), sqrt(max(1.0 - pow((q.x - 0.5) / 0.5, 2.0), 0.0)), q.x > 0.5);
++            let half = select(pow(clamp((q.x + 1.0) / 1.5, 0.0, 1.0), 2.0), sqrt(max(1.0 - pow((q.x - 0.5) / 0.5, 2.0), 0.0)), q.x > 0.5);
+             wound_k = (1.0 - smoothstep(0.55, 1.0, abs(q.y) / max(half, 0.02))) * clamp(in.col.x / 255.0, 0.0, 1.0);
+             wound_rgb = ink * (1.0 - 0.35 * abs(q.y)) + 0.16 * smoothstep(0.35, 0.0, length(q - vec2<f32>(0.45, -0.35)));
+         } else if (part == 3u) {  // a stain on the floor
+@@ -441,6 +441,8 @@
+     let across = dpdx(p);
+     let down = dpdy(p);
+     let px = max(0.7 * length(abs(across) + abs(down)), 1e-4);  // one pixel of the screen on the bone
++    let bend = length(fwidth(in.normal)) / px;  // how fast the plate turns: a thigh or an arm has no room for wide lines
++    let thin_limb = 1.0 - 0.55 * smoothstep(0.7, 1.8, bend);
+     let at = setups[in.si * STRIDE + 42u + ((in.dcode >> 8u) & 1u)];
+     if ((in.dcode >> 9u) == 0u || at == 0u) {
+         return;
+@@ -467,6 +469,7 @@
+     let facing = smoothstep(0.10, 0.40, abs(normalize(in.normal).z));  // the lines close up at the edge of the figure
+     let near = facing * (1.0 - smoothstep(0.22, 0.45, px));  // and far away
+     let rough = vec3<f32>(noise(p * 1.7), noise(p * 1.7 + 19.0), noise(p * 1.7 + 37.0)) - 0.5;
++    let groove = metal * 0.09 * light + vec3<f32>(0.016, 0.012, 0.013);  // the dark of a crack keeps a little of the metal
+     // What covers the armour in patches; together they never hide more than half of it
+     if (burn > 0.0) {
+         let n = 0.65 * noise(p * 0.32 + 11.0) + 0.35 * noise(p * 0.95 + 3.0) + 0.12 * rough.x;
+@@ -491,29 +494,38 @@
+         let twig = 1.9 * vein_at(q * 0.95 + 47.0) / 0.95 + 0.08 * smoothstep(0.8, 1.6, vein);
+         ridge = select(9.0, min(vein, twig + 0.02), here > 0.01);
+         let halo = here * exp(-3.2 * ridge);
+-        coat(vec3<f32>(0.20, 0.28, 0.44) * light, 0.62 * halo * (0.75 + 0.5 * rough.z));  // the blue smoke round it
+-        coat(vec3<f32>(0.115, 0.075, 0.050), 0.60 * here * exp(-6.0 * ridge));
+-        dull = max(dull, 0.85 * here * exp(-3.0 * ridge));
++        coat(vec3<f32>(0.26, 0.33, 0.46) * light, 0.42 * halo * (0.75 + 0.5 * rough.z));  // the cold smoke round it
++        coat(vec3<f32>(0.120, 0.085, 0.062), 0.42 * here * exp(-9.0 * ridge));
++        dull = max(dull, 0.85 * here * exp(-7.0 * ridge));  // the metal beside it keeps its shine
+         ridge += 0.10 * (1.0 - here);
+     }
+     wound_k = min(wound_k, 0.5);
+     if (ridge < 1.0) {
+-        coat(vec3<f32>(0.035, 0.030, 0.034), 0.84 * near * line(ridge, 0.035 + 0.040 * bolt, px));
++        // Fine and uneven, as something charred: it swells and dies out along its way, with the metal alive at its edge
++        let w = (0.012 + 0.020 * bolt) * (0.35 + 1.3 * noise(p * 1.1 + 83.0)) * thin_limb;
++        coat(lip, 0.42 * near * line(abs(ridge - 2.4 * w - 0.02), 0.6 * w + 0.008, px));
++        coat(vec3<f32>(0.055, 0.042, 0.040), 0.80 * near * line(ridge, w, px));
+     }
+     // The cracks of the life it has lost
+     if (stage > 0.0) {
+         let q = p + 0.35 * rough;
+         let share = 0.16 + 0.17 * stage + 0.25 * heavy;
+         let long = cells(q * 0.17 + 9.0);
+-        let w = (0.030 + 0.022 * stage + 0.03 * heavy) * smoothstep(0.30, 0.62, noise(p * 0.6 + 57.0));
++        let w = (0.022 + 0.014 * stage + 0.022 * heavy) * smoothstep(0.30, 0.62, noise(p * 0.6 + 57.0)) * thin_limb;
+         let e = long.x / 0.17;
+         let on = near * select(0.0, 1.0, long.y < share);
+         coat(lip, 0.55 * on * line(abs(e - 1.8 * w), w, px) * smoothstep(0.02, 0.05, w));
+-        coat(vec3<f32>(0.022, 0.018, 0.020), 0.94 * on * line(e, w, px));
++        coat(groove, 0.90 * on * line(e, w, px));
+         if (stage > 1.0) {
+             let small = cells(q * 0.42 + 5.1);
++            // Where a plate came off: the same metal, raw and darker, and its broken border catching the light
++            let gone = facing * select(0.0, 1.0, small.z < 0.05 * (stage - 1.0) + 0.05 * heavy);
++            let from_ = small.x / 0.42;
++            coat(metal * 0.36 * light * (0.85 + 0.6 * rough.y), 0.62 * gone * smoothstep(0.03, 0.12, from_));
++            coat(lip, 0.70 * gone * near * line(abs(from_ - 0.07), 0.035, px));
++            dull = max(dull, 0.8 * gone * smoothstep(0.05, 0.15, from_));
+             let v = 0.55 * w;
+-            coat(vec3<f32>(0.030, 0.026, 0.028), 0.85 * near * select(0.0, 1.0, small.y < 0.45 * share) * line(small.x / 0.42, v, px));
++            coat(groove, 0.80 * near * select(0.0, 1.0, small.y < 0.45 * share) * line(small.x / 0.42, v, px));
+         }
+     }
+     // The marks of each blow on this bone
+@@ -543,6 +555,7 @@
+         let side = cross(n, along);
+         let s = vec2<f32>(dot(v, along), dot(v, side));  // down from it, and to a side
+         let front = smoothstep(0.15, 0.55, abs(dot(ng, n))) * smoothstep(1.8, 0.9, abs(dot(v, n))) * facing;
++        let turned_away = smoothstep(0.35, 0.80, abs(dot(ng, n)));  // the long rays end where a thin limb curves away
+         let seed = f32(what >> 16u) + 3.0;
+         if (kind == 2u) {  // the Scarlet Needle: a small round hole, its burnt rim and a little blood
+             let hole = max(size, 1.3 * px);
+@@ -564,14 +577,15 @@
+             let deep = 1.0 - smoothstep(0.0, wide, r + 0.25 * rough.x);
+             coat(vec3<f32>(0.05, 0.043, 0.042), select(0.30, 0.55, big) * front * deep);
+             coat(lip, 0.45 * front * smoothstep(0.75 * wide, wide, r) * (1.0 - smoothstep(wide, 1.2 * wide, r)) * smoothstep(0.0, 1.0, s.x / max(r, 0.01)));
+-            let rays = star(s, select(5.0, 8.0, big), select(1.2, 2.7, big), select(0.045, 0.095, big), 0.55 * rough.y, seed, px);
+-            coat(lip, 0.6 * front * near * rays.y);
+-            coat(vec3<f32>(0.020, 0.016, 0.018), 0.95 * front * near * rays.x);
++            let rays = star(s, select(5.0, 8.0, big), select(1.2, 2.7, big), select(0.034, 0.062, big) * thin_limb, 0.55 * rough.y, seed, px);
++            coat(lip, 0.6 * front * near * rays.y * thin_limb);
++            coat(groove, 0.90 * front * near * rays.x * thin_limb * turned_away);
+         } else if (kind == 3u) {  // where the lightning came in
+             coat(vec3<f32>(0.11, 0.13, 0.19) * light, 0.45 * front * (1.0 - smoothstep(0.4, 1.3, r + rough.x)));
+-            coat(vec3<f32>(0.030, 0.026, 0.030), 0.85 * front * (1.0 - smoothstep(0.18, 0.42, r + 0.4 * rough.y)));
+-            let rays = star(s, 6.0, 2.4, 0.05, 1.1 * rough.z, seed, px);
+-            coat(vec3<f32>(0.035, 0.030, 0.036), 0.9 * front * near * rays.x);
++            coat(vec3<f32>(0.030, 0.026, 0.030), 0.80 * front * (1.0 - smoothstep(0.12, 0.34, r + 0.4 * rough.y)));
++            let rays = star(s, 7.0, 2.4, 0.028, 1.1 * rough.z, seed, px);
++            coat(lip, 0.55 * front * near * rays.y * thin_limb);
++            coat(vec3<f32>(0.060, 0.046, 0.044), 0.82 * front * near * rays.x * thin_limb * turned_away);
+         } else if (kind == 4u) {
+             let k = 1.0 - smoothstep(0.5, 1.7, r + 1.1 * rough.x);
+             coat(vec3<f32>(0.045, 0.038, 0.036), 0.55 * front * k);

@@ -13,9 +13,9 @@ struct SDL_Window;
 
 namespace platform {
 
-enum class Backend { automatic, opengl, vulkan, dx12 };
-std::optional<Backend> parse_backend(const std::string &text);  // "auto", "opengl" (o "gl"), "vulkan", "dx12" (o "d3d12")
-const char *backend_name(Backend backend);                       // el nombre que va en el ini: auto, opengl, vulkan o dx12
+enum class Backend { automatic, opengl, vulkan, dx12, gdi, gl1 };
+std::optional<Backend> parse_backend(const std::string &text);  // "auto", "opengl" (o "gl"), "vulkan", "dx12" (o "d3d12"), "gdi", "gl1"
+const char *backend_name(Backend backend);                       // el nombre que va en el ini: auto, opengl, vulkan, dx12, gdi o gl1
 
 // Estado de un mando, ya en el orden de bits de la consola (0 select, 1 L3, 2 R3, 3 start, 4 arriba, 5 derecha, 6 abajo, 7 izquierda, 8 L2,
 // 9 R2, 10 L1, 11 R1, 12 triángulo, 13 círculo, 14 equis, 15 cuadrado). Ejes: derecho x, y; izquierdo x, y; centro 0x80.

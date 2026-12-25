@@ -1,0 +1,197 @@
+diff --git a/runtime/src/gs/gpu/hwdraw.cpp b/runtime/src/gs/gpu/hwdraw.cpp
+--- a/runtime/src/gs/gpu/hwdraw.cpp
++++ b/runtime/src/gs/gpu/hwdraw.cpp
+@@ -584,6 +584,12 @@
+ inline bool own_alpha(const Look &l) { return g_dsta_write && ((l.dst_a && (l.alpha_two || (l.mask & 8u))) || l.over); }
+ inline bool reads_copy(const Look &l) { return l.dst_a || l.over; }  // the shader reads the picture itself, from its shadow copy
+ // The shapes whose alpha goes over 0x80 (the chip's factor goes over 1.0, the card's stops there) are drawn by the card with the blend in the shader; PS2_NATIVE_RENDER_OVER=0: by the painter.
++std::uint64_t g_sun_copies = 0;
++// PS2_NATIVE_RENDER: a small local copy out of a depth picture goes from the picture to memory in one step (PS2_NATIVE_RENDER_SUN=0: written back, read, written)
++bool sun_on() {
++    static const bool on = std::atoi(os::env("PS2_NATIVE_RENDER").c_str()) != 0 && os::env("PS2_NATIVE_RENDER_SUN") != "0";
++    return on;
++}
+ bool over_on() {
+     static const bool on = std::atoi(os::env("PS2_NATIVE_RENDER").c_str()) != 0 && os::env("PS2_NATIVE_RENDER_OVER") != "0";
+     return on;
+@@ -1973,6 +1979,7 @@
+     WGPUBindGroupLayout render_layout = nullptr, load_layout = nullptr, store_layout = nullptr;
+     WGPUPipelineLayout render_pl = nullptr;
+     WGPUShaderModule render_module = nullptr;
++    WGPUComputePipeline depth_out = nullptr;  // sun_on(): a rectangle of a depth picture into 32-bit memory
+     WGPUComputePipeline load = nullptr, store = nullptr, store_z = nullptr, display = nullptr;  // display: the picture of a target into the display buffer
+     WGPUBindGroupLayout store_z_layout = nullptr;
+     std::map<std::uint32_t, WGPURenderPipeline> pipelines;
+@@ -2260,7 +2267,9 @@
+         return wgpuDeviceCreatePipelineLayout(c.device, &d);
+     };
+     G.render_pl = pipeline_layout({G.render_layout});
+-    const std::string sync_source = std::string(c.gs_shader) + kHwSyncShader;
++    std::string sync_source = std::string(c.gs_shader) + kHwSyncShader;
++    if (!sun_on())
++        if (const auto b = sync_source.find("//SUN_BEGIN"), e = sync_source.find("//SUN_END\n\n"); b != std::string::npos && e != std::string::npos) sync_source.erase(b, e + 11 - b);
+     WGPUShaderSourceWGSL ws = WGPU_SHADER_SOURCE_WGSL_INIT;
+     ws.code = WGPUStringView{sync_source.data(), sync_source.size()};
+     WGPUShaderModuleDescriptor md = WGPU_SHADER_MODULE_DESCRIPTOR_INIT;
+@@ -2271,14 +2280,14 @@
+     scale[0].value = static_cast<double>(c.scale);
+     scale[1].key = sv("SCALE_Y");
+     scale[1].value = static_cast<double>(c.scale);
+-    for (int which = 0; which < 4; ++which) {
++    for (int which = 0; which < (sun_on() ? 5 : 4); ++which) {
+         WGPUComputePipelineDescriptor d = WGPU_COMPUTE_PIPELINE_DESCRIPTOR_INIT;
+-        d.layout = pipeline_layout({c.layout, which == 0 ? G.load_layout : which == 2 ? G.store_z_layout : G.store_layout});
++        d.layout = pipeline_layout({c.layout, which == 0 ? G.load_layout : which == 2 || which == 4 ? G.store_z_layout : G.store_layout});
+         d.compute.module = sync_module;
+-        d.compute.entryPoint = sv(which == 0 ? "hw_load" : which == 1 ? "hw_store" : which == 2 ? "hw_store_z" : "hw_display");
++        d.compute.entryPoint = sv(which == 0 ? "hw_load" : which == 1 ? "hw_store" : which == 2 ? "hw_store_z" : which == 3 ? "hw_display" : "hw_depth_out");
+         d.compute.constantCount = 2;
+         d.compute.constants = scale;
+-        WGPUComputePipeline &p = which == 0 ? G.load : which == 1 ? G.store : which == 2 ? G.store_z : G.display;
++        WGPUComputePipeline &p = which == 0 ? G.load : which == 1 ? G.store : which == 2 ? G.store_z : which == 3 ? G.display : G.depth_out;
+         p = wgpuDeviceCreateComputePipeline(c.device, &d);
+         if (!p) return false;
+     }
+@@ -2973,7 +2982,7 @@
+ };
+ 
+ struct LOp {
+-    enum Kind { Load, Store, StoreZ, LoadZ, Draw, Display, Copy, Blit } kind = Load;
++    enum Kind { Load, Store, StoreZ, LoadZ, Draw, Display, Copy, Blit, DepthOut } kind = Load;
+     std::uint32_t after = 0;  // number of compute commands of the submit that run before it
+     Gen *g = nullptr;
+     Gen *src = nullptr;       // Draw: the picture the shapes marked in setup word 41 sample (g itself: its shadow copy), or none
+@@ -4227,6 +4236,33 @@
+     return span_of(a, al, ah) && span_of(b, bl, bh) && (ah <= bl || bh <= al);
+ }
+ 
++// A small rectangle of a depth picture into 32- or 24-bit memory (the 24 squares of 8x8 with which the game sees whether the sun is covered): one dispatch instead of a
++// write-back and the two halves of the chip's copy. The depth picture stays the newer one. False: the general way.
++bool live_copy_depth(std::uint32_t sbp, std::uint32_t sbw, std::uint32_t spsm, int sx, int sy, std::uint32_t dbp, std::uint32_t dbw, std::uint32_t dpsm, int dx, int dy, int w, int h, std::uint64_t lo, std::uint64_t hi) {
++    using namespace live;
++    if (!LV.on || !g_copy_part || !sun_on() || !g_gpu.depth_out || w <= 0 || h <= 0 || w > 64 || h > 64 || spsm != 0x31 || dpsm > 1 || dx + w > 2048 || dy + h > 2048) return false;
++    Pg ps, pd;
++    pages_of(sbp, sbw, spsm, sx, sy, sx + w - 1, sy + h - 1, ps);
++    pages_of(dbp, dbw, dpsm, dx, dy, dx + w - 1, dy + h - 1, pd);
++    if ((ps & pd).any()) return false;
++    Tgt *src = nullptr;
++    for (auto &t : LV.targets) {
++        if (!t->drawn.empty() && (t->dpages & ps).any()) return false;
++        if (t->zdrawn.empty() || !(t->zdpages & ps).any()) continue;
++        if (src) return false;
++        src = t.get();
++    }
++    Rect r;
++    r.add(sx, sy, sx + w - 1, sy + h - 1);
++    if (!src || !src->g || src->fbw != sbw || src->zbp != sbp || src->zpsm != spsm || sx + w > src->g->w || sy + h > src->g->h || !covers(src->zvalid, r) || inter(src->zstale, r)) return false;
++    live_writer(lo, hi);
++    LOp &o = push_op(LOp::DepthOut, src->g.get());
++    o.param = add_p({dbp, dbw, dpsm, static_cast<std::uint32_t>(dx), static_cast<std::uint32_t>(dy), static_cast<std::uint32_t>(w), static_cast<std::uint32_t>(h), static_cast<std::uint32_t>(sx), static_cast<std::uint32_t>(sy)});
++    o.x = static_cast<std::uint32_t>((w + 7) / 8), o.y = static_cast<std::uint32_t>((h + 7) / 8);
++    ++g_sun_copies;
++    return true;
++}
++
+ bool live_copy_card(std::uint32_t sbp, std::uint32_t sbw, std::uint32_t spsm, int sx, int sy, std::uint32_t dbp, std::uint32_t dbw, std::uint32_t dpsm, int dx, int dy, int w, int h) {
+     using namespace live;
+     if (!LV.on || !g_copy_card || w <= 0 || h <= 0 || spsm != dpsm || spsm != 0) return false;  // 32-bit colour only: the card holds it as it is
+@@ -4784,12 +4820,13 @@
+         case LOp::Load:
+         case LOp::Store:
+         case LOp::StoreZ:
++        case LOp::DepthOut:
+         case LOp::Display: {
+             open();
+             const std::uint32_t offset = op.param * 256u;
+-            wgpuComputePassEncoderSetPipeline(cp, op.kind == LOp::Load ? g_gpu.load : op.kind == LOp::Store ? g_gpu.store : op.kind == LOp::StoreZ ? g_gpu.store_z : g_gpu.display);
++            wgpuComputePassEncoderSetPipeline(cp, op.kind == LOp::Load ? g_gpu.load : op.kind == LOp::Store ? g_gpu.store : op.kind == LOp::StoreZ ? g_gpu.store_z : op.kind == LOp::DepthOut ? g_gpu.depth_out : g_gpu.display);
+             wgpuComputePassEncoderSetBindGroup(cp, 0, LV.group, 1, &offset);
+-            wgpuComputePassEncoderSetBindGroup(cp, 1, op.kind == LOp::Load ? op.g->load_group : op.kind == LOp::StoreZ ? op.g->store_z_group : op.g->store_group, 0, nullptr);
++            wgpuComputePassEncoderSetBindGroup(cp, 1, op.kind == LOp::Load ? op.g->load_group : op.kind == LOp::StoreZ || op.kind == LOp::DepthOut ? op.g->store_z_group : op.g->store_group, 0, nullptr);
+             wgpuComputePassEncoderDispatchWorkgroups(cp, op.x, op.y, 1);
+             break;
+         }
+@@ -5046,7 +5083,8 @@
+     std::fprintf(stderr, "[hw-live] textures that are pictures on the card (PS2_GPU_HW_FEEDBACK=%d): %llu batches sampled another picture, %llu a copy of their own (%llu px copied), %llu refused (written back); %llu 24-bit pictures left on the card for textures of the top byte\n", g_feedback,
+                  static_cast<unsigned long long>(s.fed_other), static_cast<unsigned long long>(s.fed_self), static_cast<unsigned long long>(s.copy_px), static_cast<unsigned long long>(s.fed_refused),
+                  static_cast<unsigned long long>(s.top_byte_kept));
+-    if (g_copy_card) std::fprintf(stderr, "[hw-live] local copies made by the card from one picture to another: %llu (%llu px), %llu into a new picture\n", static_cast<unsigned long long>(g_card_copies), static_cast<unsigned long long>(g_card_copy_px));
++    if (g_copy_card) std::fprintf(stderr, "[hw-live] local copies made by the card from one picture to another: %llu (%llu px), %llu into a new picture\n", static_cast<unsigned long long>(g_card_copies), static_cast<unsigned long long>(g_card_copy_px), static_cast<unsigned long long>(g_card_copy_new));
++    if (sun_on()) std::fprintf(stderr, "[hw-live] small copies of a depth picture made by the card straight into memory: %llu\n", static_cast<unsigned long long>(g_sun_copies));
+     if (g_copy_part) std::fprintf(stderr, "[hw-live] palette loads next to a picture on the card that read none of its bytes: %llu\n", static_cast<unsigned long long>(g_clut_exact));
+     if (g_copy_part) std::fprintf(stderr, "[hw-live] local copies out of a picture on the card: %llu rectangles written back (%llu px), %llu copies took the whole picture\n", static_cast<unsigned long long>(g_copy_parts), static_cast<unsigned long long>(g_copy_part_px), static_cast<unsigned long long>(g_copy_whole));
+     if (g_dsta_write) std::fprintf(stderr, "[hw-live] batches with a shape blended by an alpha over 0x80 that went to the painter: %llu\n", static_cast<unsigned long long>(g_over_alpha));
+@@ -5293,6 +5331,7 @@
+ void live_painter(const LiveBatch &) {}
+ void live_reader(std::uint64_t, std::uint64_t) {}
+ bool live_copy_source(std::uint32_t, std::uint32_t, std::uint32_t, int, int, int, int) { return false; }
++bool live_copy_depth(std::uint32_t, std::uint32_t, std::uint32_t, int, int, std::uint32_t, std::uint32_t, std::uint32_t, int, int, int, int, std::uint64_t, std::uint64_t) { return false; }
+ bool live_page_source(std::uint64_t, std::uint64_t) { return false; }
+ bool live_clut_source(std::uint64_t, std::uint64_t, std::uint32_t, std::uint32_t, std::uint32_t) { return false; }
+ void live_writer(std::uint64_t, std::uint64_t) {}
+diff --git a/runtime/src/gs/gpu/hwdraw.hpp b/runtime/src/gs/gpu/hwdraw.hpp
+--- a/runtime/src/gs/gpu/hwdraw.hpp
++++ b/runtime/src/gs/gpu/hwdraw.hpp
+@@ -99,6 +99,8 @@
+ bool live_copy_source(std::uint32_t bp, std::uint32_t bw, std::uint32_t psm, int x, int y, int w, int h);  // a local copy reads this rectangle here: true when the card wrote just it to memory, false: call live_reader
+ bool live_page_source(std::uint64_t lo, std::uint64_t hi);
+ bool live_clut_source(std::uint64_t lo, std::uint64_t hi, std::uint32_t cbp, std::uint32_t cpsm, std::uint32_t csm);  // a palette load: as above, by its exact bytes
++// true: the card copied the rectangle of one of its depth pictures straight into 32-bit memory at [lo, hi) (what it held newer there went back first)
++bool live_copy_depth(std::uint32_t sbp, std::uint32_t sbw, std::uint32_t spsm, int sx, int sy, std::uint32_t dbp, std::uint32_t dbw, std::uint32_t dpsm, int dx, int dy, int w, int h, std::uint64_t lo, std::uint64_t hi);
+ bool live_copy_card(std::uint32_t sbp, std::uint32_t sbw, std::uint32_t spsm, int sx, int sy, std::uint32_t dbp, std::uint32_t dbw, std::uint32_t dpsm, int dx, int dy, int w, int h);  // true: the card made the copy
+ void live_writer(std::uint64_t lo, std::uint64_t hi);  // someone overwrites graphics memory [lo, hi) here
+ bool live_display(const LiveDisplay &d, const std::uint32_t *params, std::uint32_t count);  // the picture comes from a target (the display op is queued); false: the old way
+diff --git a/runtime/src/gs/gpu/gpu.cpp b/runtime/src/gs/gpu/gpu.cpp
+--- a/runtime/src/gs/gpu/gpu.cpp
++++ b/runtime/src/gs/gpu/gpu.cpp
+@@ -6455,10 +6455,16 @@
+                                      static_cast<std::uint32_t>(buf >> 32) & 0x3FFFu, static_cast<std::uint32_t>(buf >> 48) & 0x3Fu, static_cast<std::uint32_t>(buf >> 56) & 0x3Fu, dx, dy,
+                                      static_cast<int>(w), static_cast<int>(h));
+     }
++    bool depth_out = false;  // the card wrote the destination from one of its depth pictures
+     if (g_live && !on_card) {
+-        if (!hw::live_copy_source(static_cast<std::uint32_t>(buf) & 0x3FFFu, static_cast<std::uint32_t>(buf >> 16) & 0x3Fu, static_cast<std::uint32_t>(buf >> 24) & 0x3Fu, sx, sy, static_cast<int>(w), static_cast<int>(h)))
++        depth_out = !(static_cast<std::uint32_t>(pos >> 59) & 3u) &&
++                    hw::live_copy_depth(static_cast<std::uint32_t>(buf) & 0x3FFFu, static_cast<std::uint32_t>(buf >> 16) & 0x3Fu, static_cast<std::uint32_t>(buf >> 24) & 0x3Fu, sx, sy,
++                                        static_cast<std::uint32_t>(buf >> 32) & 0x3FFFu, static_cast<std::uint32_t>(buf >> 48) & 0x3Fu, static_cast<std::uint32_t>(buf >> 56) & 0x3Fu, dx, dy,
++                                        static_cast<int>(w), static_cast<int>(h), to.lo, to.hi);
++        if (depth_out) {
++        } else if (!hw::live_copy_source(static_cast<std::uint32_t>(buf) & 0x3FFFu, static_cast<std::uint32_t>(buf >> 16) & 0x3Fu, static_cast<std::uint32_t>(buf >> 24) & 0x3Fu, sx, sy, static_cast<int>(w), static_cast<int>(h)))
+             hw::live_reader(from.lo, from.hi);
+-        hw::live_writer(to.lo, to.hi);
++        if (!depth_out) hw::live_writer(to.lo, to.hi);
+         hw::pal_write(static_cast<std::uint32_t>(buf >> 32) & 0x3FFFu, static_cast<std::uint32_t>(buf >> 48) & 0x3Fu, static_cast<std::uint32_t>(buf >> 56) & 0x3Fu, dx, dy, dx + static_cast<int>(w) - 1, dy + static_cast<int>(h) - 1);
+     }
+     if (hwcache::g_on)
+@@ -6475,7 +6481,7 @@
+                           static_cast<int>(pos >> 32) & 0x7FF, static_cast<int>(pos >> 48) & 0x7FF, (static_cast<int>(pos >> 32) & 0x7FF) + static_cast<int>(w) - 1,
+                           (static_cast<int>(pos >> 48) & 0x7FF) + static_cast<int>(h) - 1),
+                     true);
+-    if (on_card) return;
++    if (on_card || depth_out) return;
+     const std::uint32_t read = push_params({static_cast<std::uint32_t>(buf) & 0x3FFFu, static_cast<std::uint32_t>(buf >> 16) & 0x3Fu, static_cast<std::uint32_t>(buf >> 24) & 0x3Fu,
+                                             static_cast<std::uint32_t>(pos) & 0x7FFu, static_cast<std::uint32_t>(pos >> 16) & 0x7FFu, w, h});
+     const std::uint32_t write = push_params({static_cast<std::uint32_t>(buf >> 32) & 0x3FFFu, static_cast<std::uint32_t>(buf >> 48) & 0x3Fu, static_cast<std::uint32_t>(buf >> 56) & 0x3Fu,
+diff --git a/runtime/src/gs/gpu/hwdraw_sync.wgsl b/runtime/src/gs/gpu/hwdraw_sync.wgsl
+--- a/runtime/src/gs/gpu/hwdraw_sync.wgsl
++++ b/runtime/src/gs/gpu/hwdraw_sync.wgsl
+@@ -46,6 +46,19 @@
+     store(addr(fmt_at(prm(0u) + 35u), x, y), 0u, u32(clamp(d * 16777216.0, 0.0, 16777215.0)));
+ }
+ 
++//SUN_BEGIN
++// hw_depth_out: a local copy of a rectangle of the target's depth into 32- or 24-bit memory, in one step (hw_store_z, then the chip's copy, give the same words: a 24-bit read
++// has its top byte 0). Parameters: prm(0), prm(1), prm(2) = base, width and format of the destination, prm(3), prm(4) = x, y there, prm(5), prm(6) = size, prm(7), prm(8) = x, y in the picture.
++@compute @workgroup_size(8, 8)
++fn hw_depth_out(@builtin(global_invocation_id) gid: vec3<u32>) {
++    if (gid.x >= prm(5u) || gid.y >= prm(6u)) {
++        return;
++    }
++    let d = textureLoad(depth_in, vec2<i32>(i32(prm(7u) + gid.x), i32(prm(8u) + gid.y)), 0);
++    write_sample(prm(2u), prm(0u), prm(1u), prm(3u) + gid.x, prm(4u) + gid.y, 0u, u32(clamp(d * 16777216.0, 0.0, 16777215.0)));
++}
++//SUN_END
++
+ // hw_display: the display kernel of gs.wgsl, reading a target's picture instead of graphics memory. Same parameters as `display` (prm 0 to 8);
+ // only for 32-bit and 24-bit pictures without the second read circuit. The scale is 1 on this path.
+ @compute @workgroup_size(8, 8)

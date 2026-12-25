@@ -1,0 +1,32 @@
+diff --git a/runtime/src/vu_native.cpp b/runtime/src/vu_native.cpp
+--- a/runtime/src/vu_native.cpp
++++ b/runtime/src/vu_native.cpp
+@@ -52,6 +52,10 @@
+     return e ? std::atoi(e) : 0;
+ }
+ 
++const std::uint8_t *qw(const std::uint8_t *mem, std::uint32_t q) { return mem + (q & 1023u) * 16; }
++
++enum class End { done, clip, range, shape };
++
+ #if defined(__AVX2__)
+ 
+ using F = __m256;
+@@ -70,8 +74,6 @@
+ inline F flt(I a) { return _mm256_castsi256_ps(a); }
+ inline I all(std::uint32_t v) { return _mm256_set1_epi32(static_cast<int>(v)); }
+ 
+-const std::uint8_t *qw(const std::uint8_t *mem, std::uint32_t q) { return mem + (q & 1023u) * 16; }
+-
+ struct Matrix {
+     F m[4][4];
+     void row(int i, const void *p) {
+@@ -138,8 +140,6 @@
+     std::uint8_t drawn[kMost + 16];
+ };
+ 
+-enum class End { done, clip, range, shape };
+-
+ // ERLENG, 1 / length, as the unit of vu_ops.hpp gives it: squares and sums cut to 24 bits, the root cut or rounded by the parity of the
+ // exponent, its reciprocal rounded. A sum of squares too small
+ // or too large for the shortcut gives a NaN.

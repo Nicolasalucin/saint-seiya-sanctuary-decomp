@@ -1,0 +1,299 @@
+diff --git a/runtime/src/vu_native.cpp b/runtime/src/vu_native.cpp
+--- a/runtime/src/vu_native.cpp
++++ b/runtime/src/vu_native.cpp
+@@ -21,11 +21,16 @@
+ namespace {
+ 
+ constexpr std::uint64_t kSkinless = 0x0284B2EEA31261D6ull;  // position by two matrices, colour and fog from the packet, culling
++constexpr std::uint64_t kLit = 0x3F30F16EC18C55F2ull;       // the same with the colour from three lights on a normal
++constexpr std::uint64_t kFlat = 0x1D0BFF0970085067ull;      // one matrix, culling on the screen, never clips
+ 
+ struct Count {
+-    std::uint64_t key, runs = 0, vertices = 0, clips = 0, range = 0, shape = 0, checked = 0, wrong = 0;
++    std::uint64_t key;
++    std::uint32_t output;  // where the program leaves its packet, in quadwords after TOP
++    bool marks;            // whether it writes the flag of the first two vertices in its input
++    std::uint64_t runs = 0, vertices = 0, clips = 0, range = 0, shape = 0, checked = 0, wrong = 0;
+ };
+-Count g_counts[] = {{kSkinless}};  // only the thread that runs VU1 writes them
++Count g_counts[] = {{kSkinless, 193, true}, {kLit, 193, true}, {kFlat, 217, false}};  // only the thread that runs VU1 writes them
+ 
+ Count *find(std::uint64_t key) {
+     for (Count &c : g_counts)
+@@ -66,6 +71,7 @@
+         for (int c = 0; c < 4; ++c) m[i][c] = _mm256_set1_ps(f[c]);
+     }
+     F operator()(int c, F x, F y, F z) const { return add(add(add(mul(m[0][c], x), mul(m[1][c], y)), mul(m[2][c], z)), m[3][c]); }
++    F turn(int c, F x, F y, F z) const { return add(add(mul(m[0][c], x), mul(m[1][c], y)), mul(m[2][c], z)); }
+ };
+ 
+ // Eight times four words, `step` bytes apart, as four vectors.
+@@ -113,35 +119,73 @@
+     return _mm256_or_si256(_mm256_or_si256(a, b), c);
+ }
+ 
+-constexpr std::uint32_t kMost = 64;  // vertices of a packet: the program writes its output 193 quadwords after the input
++constexpr std::uint32_t kMost = 72;  // vertices of a packet: the programs write their output 193 (64 vertices) or 217 quadwords after the input
+ 
+ // The work of one strip between the passes. Each array has room for the vertices before the first (zero: the first two never draw).
+ struct alignas(32) Work {
+     float px[kMost + 16], py[kMost + 16], pz[kMost + 16];
+     float ex[kMost + 16], ey[kMost + 16], ez[kMost + 16];
+     std::uint32_t code[kMost + 16], stop[kMost + 16];
++    std::uint8_t drawn[kMost + 16];
+ };
+ 
+ enum class End { done, clip, range, shape };
+ 
+-// kSkinless. Input at TOP: the GIF tag, then position (w: flags, 0x8000 = does not draw), ST and colour of each vertex.
+-End skinless(const Vu0Regs &r, const std::uint8_t *mem, std::uint32_t top, std::uint8_t *out, std::uint32_t &count) {
++// ERLENG, 1 / length, as the unit of vu_ops.hpp gives it: squares and sums cut to 24 bits, the root cut or rounded by the parity of the
++// exponent, its reciprocal rounded. A sum of squares too small
++// or too large for the shortcut gives a NaN.
++inline __m256d rounded(__m256d d) {
++    const I b = _mm256_castpd_si256(d);
++    const I odd = _mm256_and_si256(_mm256_srli_epi64(b, 29), _mm256_set1_epi64x(1));
++    return _mm256_castsi256_pd(_mm256_and_si256(_mm256_add_epi64(_mm256_add_epi64(b, _mm256_set1_epi64x(0x0FFFFFFF)), odd), _mm256_set1_epi64x(~0x1FFFFFFFll)));
++}
++inline __m128 inverse_length(__m128 x, __m128 y, __m128 z) {
++    const __m256d cut = _mm256_castsi256_pd(_mm256_set1_epi64x(~0x1FFFFFFFll));
++    const auto square = [&](__m128 v) {
++        const __m256d d = _mm256_cvtps_pd(v);
++        return _mm256_and_pd(_mm256_mul_pd(d, d), cut);
++    };
++    const __m256d s = _mm256_and_pd(_mm256_add_pd(_mm256_and_pd(_mm256_add_pd(square(x), square(y)), cut), square(z)), cut);
++    const __m256d root = _mm256_sqrt_pd(s);
++    const I odd = _mm256_slli_epi64(_mm256_castpd_si256(s), 11);  // the parity of the exponent in the sign
++    const __m256d used = _mm256_blendv_pd(_mm256_and_pd(root, cut), rounded(root), _mm256_castsi256_pd(odd));
++    const __m256d good = _mm256_and_pd(_mm256_cmp_pd(s, _mm256_set1_pd(0x1p-90), _CMP_GE_OQ), _mm256_cmp_pd(s, _mm256_set1_pd(0x1p90), _CMP_LE_OQ));
++    const __m256d nan = _mm256_castsi256_pd(_mm256_set1_epi64x(0x7FF8000000000000ll));
++    return _mm256_cvtpd_ps(_mm256_blendv_pd(nan, rounded(_mm256_div_pd(_mm256_set1_pd(1.0), used)), good));  // not good: a NaN, seen by bad()
++}
++
++// kSkinless and kLit. Input at TOP: the GIF tag, then position (w: flags, 0x8000 = does not draw), ST and colour of each vertex, or
++// position, normal and ST.
++template <bool Lit>
++End model(const Vu0Regs &r, const std::uint8_t *mem, std::uint32_t top, std::uint8_t *out, std::uint32_t &count) {
+     top &= 1023u;
+     const std::uint8_t *const tag = qw(mem, top);
+     const std::uint32_t n = gif::mesh_count(tag);
+-    if (n < 3 || n > kMost || top + 194 + n * 3 > 1024) return End::shape;
++    if (n < 3 || n > 64 || top + 194 + n * 3 > 1024) return End::shape;
++    if constexpr (Lit) {
++        std::uint16_t extra;  // another effect over the colour, rare
++        std::memcpy(&extra, qw(mem, 32), 2);
++        if (extra) return End::shape;
++    }
+     count = n;
+     const std::uint8_t *const in = tag + 16;
+     const Daz daz;
+ 
+-    Matrix world, clip, screen;
++    Matrix world, clip, screen, turned, lights, colours;
+     for (int i = 0; i < 4; ++i) {
++        if constexpr (Lit) {
++            turned.row(i, qw(mem, 35 + i));
++            lights.row(i, qw(mem, 20 + i));
++            colours.row(i, qw(mem, 24 + i));
++        }
+         world.row(i, qw(mem, 96 + i));
+         clip.row(i, qw(mem, 100 + i));
+         screen.row(i, &r.vf[28 + i]);
+     }
+     float f[4];
+     std::memcpy(f, qw(mem, 91), 16);
++    if constexpr (Lit)
++        for (float &v : f) v *= 128.0f;
+     const F tint[4] = {_mm256_set1_ps(f[0]), _mm256_set1_ps(f[1]), _mm256_set1_ps(f[2]), _mm256_set1_ps(f[3])};
+     std::memcpy(f, qw(mem, 19), 16);
+     const F fog_add = _mm256_set1_ps(f[2]), fog_scale = _mm256_set1_ps(f[3]);
+@@ -160,8 +204,23 @@
+         const I valid = _mm256_cmpgt_epi32(all(n - k), lanes);
+         F x, y, z, flags, ts, tt, tq, tw, cr, cg, cb, ca;
+         load(at, 48, x, y, z, flags);
+-        load(at + 16, 48, ts, tt, tq, tw);
+-        load(at + 32, 48, cr, cg, cb, ca);
++        load(at + (Lit ? 32 : 16), 48, ts, tt, tq, tw);
++        I out_of = _mm256_setzero_si256();
++        if constexpr (Lit) {
++            F a, b, c, unused;
++            load(at + 16, 48, a, b, c, unused);
++            F nx = turned.turn(0, a, b, c), ny = turned.turn(1, a, b, c), nz = turned.turn(2, a, b, c);
++            const F length = _mm256_insertf128_ps(
++                _mm256_castps128_ps256(inverse_length(_mm256_castps256_ps128(nx), _mm256_castps256_ps128(ny), _mm256_castps256_ps128(nz))),
++                inverse_length(_mm256_extractf128_ps(nx, 1), _mm256_extractf128_ps(ny, 1), _mm256_extractf128_ps(nz, 1)), 1);
++            nx = mul(nx, length), ny = mul(ny, length), nz = mul(nz, length);
++            const F la = lights.turn(0, nx, ny, nz), lb = lights.turn(1, nx, ny, nz), lc = lights.turn(2, nx, ny, nz);
++            out_of = _mm256_or_si256(_mm256_or_si256(bad(length), bad(la)), _mm256_or_si256(bad(lb), bad(lc)));
++            const F xa = _mm256_max_ps(la, none), xb = _mm256_max_ps(lb, none), xc = _mm256_max_ps(lc, none);
++            cr = colours(0, xa, xb, xc), cg = colours(1, xa, xb, xc), cb = colours(2, xa, xb, xc), ca = colours(3, xa, xb, xc);
++        } else {
++            load(at + 32, 48, cr, cg, cb, ca);
++        }
+         const F px = world(0, x, y, z), py = world(1, x, y, z), pz = world(2, x, y, z);
+         _mm256_store_ps(s.px + 8 + k, px);
+         _mm256_store_ps(s.py + 8 + k, py);
+@@ -175,7 +234,7 @@
+         const F fog = add(mul(fog_scale, q), fog_add);
+         const F os = mul(ts, q), ot = mul(tt, q), oq = mul(tq, q);
+         const F kr = mul(cr, tint[0]), kg = mul(cg, tint[1]), kb = mul(cb, tint[2]), ka = mul(ca, tint[3]);
+-        I out_of = _mm256_or_si256(_mm256_or_si256(bad(px), bad(py)), bad(pz));
++        out_of = _mm256_or_si256(out_of, _mm256_or_si256(_mm256_or_si256(bad(px), bad(py)), bad(pz)));
+         out_of = _mm256_or_si256(out_of, _mm256_or_si256(_mm256_or_si256(bad(cx), bad(cy)), _mm256_or_si256(bad(cz), bad(cw))));
+         out_of = _mm256_or_si256(out_of, _mm256_or_si256(_mm256_or_si256(bad(sw), bad(q)), _mm256_or_si256(zero(sw), zero(q))));
+         out_of = _mm256_or_si256(out_of, _mm256_or_si256(_mm256_or_si256(bad(ox), bad(oy)), _mm256_or_si256(bad(oz), bad(fog))));
+@@ -235,8 +294,104 @@
+     return _mm256_testz_si256(wrong, wrong) ? End::done : End::range;
+ }
+ 
++// kFlat. Input at TOP: the GIF tag, then position (w: flags), ST and colour of each vertex. A triangle with a vertex outside a box around
++// the screen is dropped whole, and the faces are told by their turn on the screen.
++End flat(const Vu0Regs &r, const std::uint8_t *mem, std::uint32_t top, std::uint8_t *out, std::uint32_t &count) {
++    top &= 1023u;
++    const std::uint8_t *const tag = qw(mem, top);
++    const std::uint32_t n = gif::mesh_count(tag);
++    if (n < 3 || n > kMost || top + 218 + n * 3 > 1024) return End::shape;
++    std::uint16_t mode, first, second;
++    std::memcpy(&mode, qw(mem, 88), 2);
++    std::memcpy(&first, tag + 16 + 12, 2);
++    std::memcpy(&second, tag + 16 + 48 + 12, 2);
++    // The edges of the first two would come from the strip before, and the bits 4 to 11 of the mode would reach the fog.
++    if (!(first & second & 0x8000u) || (mode & 0x0FF0u)) return End::shape;
++    float f[4];
++    std::memcpy(f, qw(mem, 18), 16);
++    if (f[1] != 255.0f) return End::shape;
++    const Daz daz;
++    const F centre = _mm256_set1_ps(f[2]), reach = _mm256_set1_ps(f[3] + f[2]);
++    count = n;
++    const std::uint8_t *const in = tag + 16;
++
++    Matrix screen;
++    for (int i = 0; i < 4; ++i) screen.row(i, &r.vf[28 + i]);
++    std::memcpy(f, qw(mem, 91), 16);
++    const F tint[4] = {_mm256_set1_ps(f[0]), _mm256_set1_ps(f[1]), _mm256_set1_ps(f[2]), _mm256_set1_ps(f[3])};
++    std::memcpy(f, qw(mem, 19), 16);
++    const F fog_add = _mm256_set1_ps(f[2]), fog_scale = _mm256_set1_ps(f[3]);
++
++    static thread_local Work s;
++    const F none = _mm256_setzero_ps(), top_byte = _mm256_set1_ps(255.0f), sixteen = _mm256_set1_ps(16.0f);
++    std::memcpy(out, tag, 16);
++    std::uint8_t *const vertices = out + 16;
++    std::uint8_t *const draws = vertices + n * 40;
++    const I lanes = _mm256_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7);
++    s.px[7] = s.py[7] = s.ex[7] = s.ey[7] = 0.0f;
++    s.code[6] = s.code[7] = 0;
++    const I turn = (mode & 1u) ? _mm256_setr_epi32(INT32_MIN, 0, INT32_MIN, 0, INT32_MIN, 0, INT32_MIN, 0)
++                               : _mm256_setr_epi32(0, INT32_MIN, 0, INT32_MIN, 0, INT32_MIN, 0, INT32_MIN);
++    const I cull = (mode & 0x8000u) ? all(~0u) : _mm256_setzero_si256();
++    I wrong = _mm256_setzero_si256();
++    for (std::uint32_t k = 0; k < n; k += 8) {
++        const std::uint32_t i = k + 8;
++        const std::uint8_t *const at = in + k * 48;
++        const I valid = _mm256_cmpgt_epi32(all(n - k), lanes);
++        F x, y, z, flags, ts, tt, tq, tw, cr, cg, cb, ca;
++        load(at, 48, x, y, z, flags);
++        load(at + 16, 48, ts, tt, tq, tw);
++        load(at + 32, 48, cr, cg, cb, ca);
++        const F sx = screen(0, x, y, z), sy = screen(1, x, y, z), sz = screen(2, x, y, z), sw = screen(3, x, y, z);
++        const F q = reciprocal(sw);
++        const F ox = mul(sx, q), oy = mul(sy, q), oz = mul(sz, q);
++        const F fog = add(mul(fog_scale, q), fog_add);
++        const F os = mul(ts, q), ot = mul(tt, q), oq = mul(tq, q);
++        const F kr = mul(cr, tint[0]), kg = mul(cg, tint[1]), kb = mul(cb, tint[2]), ka = mul(ca, tint[3]);
++        const F bx = add(ox, centre), by = add(oy, centre), bz = add(sw, centre);
++        _mm256_store_ps(s.px + i, ox);
++        _mm256_store_ps(s.py + i, oy);
++        const F ax = sub(ox, _mm256_loadu_ps(s.px + i - 1)), ay = sub(oy, _mm256_loadu_ps(s.py + i - 1));
++        _mm256_store_ps(s.ex + i, ax);
++        _mm256_store_ps(s.ey + i, ay);
++        const F d = sub(mul(_mm256_loadu_ps(s.ex + i - 1), ay), mul(ax, _mm256_loadu_ps(s.ey + i - 1)));
++        I out_of = _mm256_or_si256(_mm256_or_si256(bad(sw), bad(q)), _mm256_or_si256(zero(sw), zero(q)));
++        out_of = _mm256_or_si256(out_of, _mm256_or_si256(_mm256_or_si256(bad(ox), bad(oy)), _mm256_or_si256(bad(oz), bad(fog))));
++        out_of = _mm256_or_si256(out_of, _mm256_or_si256(_mm256_or_si256(bad(os), bad(ot)), _mm256_or_si256(bad(oq), bad(d))));
++        out_of = _mm256_or_si256(out_of, _mm256_or_si256(_mm256_or_si256(bad(kr), bad(kg)), _mm256_or_si256(bad(kb), bad(ka))));
++        wrong = _mm256_or_si256(wrong, _mm256_and_si256(out_of, valid));
++
++        const auto byte = [&](F v, int shift) { return _mm256_slli_epi32(_mm256_cvttps_epi32(_mm256_min_ps(_mm256_max_ps(v, none), top_byte)), shift); };
++        const I rgba = _mm256_or_si256(_mm256_or_si256(byte(kr, 0), byte(kg, 8)), _mm256_or_si256(byte(kb, 16), byte(ka, 24)));
++        const I ix = _mm256_and_si256(to_int(mul(ox, sixteen)), all(0xFFFFu)), iy = _mm256_and_si256(to_int(mul(oy, sixteen)), all(0xFFFFu));
++        const I iz = _mm256_and_si256(_mm256_srli_epi32(to_int(mul(oz, sixteen)), 4), all(0xFFFFFFu));
++        store(vertices + k * 40, 40, flt(ix), flt(iy), flt(iz), flt(rgba));
++        store(vertices + k * 40 + 16, 40, flush(oq), flush(os), flush(ot), none);
++        alignas(32) std::uint32_t f8[8];
++        _mm256_store_si256(reinterpret_cast<I *>(f8), _mm256_cvttps_epi32(_mm256_min_ps(_mm256_max_ps(fog, none), top_byte)));
++
++        const I c0 = clip_bits(bx, by, bz, reach);
++        _mm256_store_si256(reinterpret_cast<I *>(s.code + i), c0);
++        const I c1 = _mm256_loadu_si256(reinterpret_cast<const I *>(s.code + i - 1)), c2 = _mm256_loadu_si256(reinterpret_cast<const I *>(s.code + i - 2));
++        const I inside = _mm256_cmpeq_epi32(_mm256_and_si256(_mm256_or_si256(_mm256_or_si256(c0, c1), c2), all(0x2Fu)), _mm256_setzero_si256());
++        const I away = bits(_mm256_cmp_ps(flt(_mm256_xor_si256(bits(d), turn)), none, _CMP_LT_OQ));
++        const I dropped = _mm256_and_si256(_mm256_or_si256(away, _mm256_xor_si256(inside, all(~0u))), cull);
++        const I kept = _mm256_cmpeq_epi32(_mm256_and_si256(bits(flags), all(0x8000u)), _mm256_setzero_si256());
++        const unsigned mask = static_cast<unsigned>(_mm256_movemask_ps(flt(_mm256_andnot_si256(dropped, kept))));
++        for (int j = 0; j < 8; ++j) s.drawn[k + j] = (mask >> j) & 1u;
++        for (int j = 0; j < 8; ++j) {
++            const std::uint64_t tail = static_cast<std::uint64_t>(f8[j]) << 32;  // v = 0, f
++            std::memcpy(vertices + (k + j) * 40 + 32, &tail, 8);
++        }
++    }
++    std::memcpy(draws, s.drawn, n);
++    return _mm256_testz_si256(wrong, wrong) ? End::done : End::range;
++}
++
+ End build(std::uint64_t key, const Vu0Regs &r, const std::uint8_t *mem, std::uint32_t top, std::uint8_t *out, std::uint32_t &count) {
+-    if (key == kSkinless) return skinless(r, mem, top, out, count);
++    if (key == kSkinless) return model<false>(r, mem, top, out, count);
++    if (key == kLit) return model<true>(r, mem, top, out, count);
++    if (key == kFlat) return flat(r, mem, top, out, count);
+     return End::shape;
+ }
+ 
+@@ -292,19 +447,27 @@
+     return ready && find(key);
+ }
+ 
++// Every mesh program ends with these two constants in vi5 and vi9, and the one of the lit meshes reads vi9 at its start, before it sets
++// it: without it the first vertex loses its flag and the program goes to clip a triangle that does not exist.
++void leave(Vu0Regs &r) {
++    r.vi[5] = 0x7FFF;
++    r.vi[9] = 0x8000;
++}
++
+ bool run(std::uint64_t key, Vu0Regs &r, std::uint8_t *mem, std::uint32_t top, std::uint32_t) {
+     Count &c = *find(key);
+     std::uint32_t n = 0;
+     const End end = build(key, r, mem, top, gif::mesh_buffer(), n);
+     tally(c, end, n);
+     if (end != End::done) return false;
+-    mark_first_two(mem, top);
++    if (c.marks) mark_first_two(mem, top);
++    leave(r);
+     gif::mesh_send(n);
+     return true;
+ }
+ 
+-// =1: the program draws and what run() would have drawn is compared. =2: run() draws, and everything the program would have left changed
+-// (registers and memory) is filled with rubbish instead: a later program that read any of it would change the picture.
++// =1: the program draws and what run() would have drawn is compared. =2: everything the program left changed and run() would not (registers
++// and memory) is filled with rubbish: a later program that read any of it would change the picture.
+ void check(std::uint64_t key, Vu0Regs &r, std::uint8_t *mem, std::uint32_t top, void (*fn)(Vu0Regs &, std::uint8_t *)) {
+     static const int mode = level("PS2_NATIVE_VIF_CHECK");
+     alignas(32) static thread_local std::uint8_t mine[gif::kMeshBytes], theirs[gif::kMeshBytes];
+@@ -318,7 +481,7 @@
+     fn(r, mem);
+     if (end != End::done) return;
+     ++c.checked;
+-    gif::mesh_build(mem + ((top + 193) & 1023u) * 16, n, theirs);
++    gif::mesh_build(mem + ((top + c.output) & 1023u) * 16, n, theirs);
+     std::uint32_t first = ~0u;
+     for (std::uint32_t i = 0; i < n && first == ~0u; ++i)
+         if (std::memcmp(mine + 16 + i * 40, theirs + 16 + i * 40, 37) || mine[16 + n * 40 + i] != theirs[16 + n * 40 + i]) first = i;
+@@ -343,6 +506,8 @@
+     std::memcpy(&marks[1], mem + ((top + 4) & 1023u) * 16 + 12, 4);
+     spoil(&r, &before, sizeof r);
+     spoil(mem, kept, sizeof kept);
++    leave(r);
++    if (!c.marks) return;
+     std::memcpy(mem + ((top + 1) & 1023u) * 16 + 12, &marks[0], 4);
+     std::memcpy(mem + ((top + 4) & 1023u) * 16 + 12, &marks[1], 4);
+ }

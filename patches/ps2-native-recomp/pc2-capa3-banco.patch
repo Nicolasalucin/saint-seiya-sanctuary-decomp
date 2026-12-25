@@ -1,0 +1,43 @@
+diff --git a/runtime/src/gs/gpu/gpu.cpp b/runtime/src/gs/gpu/gpu.cpp
+--- a/runtime/src/gs/gpu/gpu.cpp
++++ b/runtime/src/gs/gpu/gpu.cpp
+@@ -3013,6 +3013,7 @@
+ constexpr std::uint32_t kMostWords = 32u << 20;  // 128 MB
+ constexpr std::uint64_t kIdleFrames = 120;       // a picture unused for this long may be dropped
+ constexpr std::uint64_t kShortIdle = 20;         // the same when there is no room left
++constexpr std::uint32_t kSmallBits = 14;         // up to 128x128 a decode is cheap: the second read is enough
+ constexpr std::size_t kMostColours = 65536;      // groups of 16
+ 
+ struct Kept {
+@@ -3028,7 +3029,7 @@
+ std::unordered_map<std::uint64_t, std::array<std::uint32_t, 16>> g_colours;  // a palette group by its number (g_id.slot): the 16 entries as memory has them
+ struct {
+     std::uint64_t asked = 0, hits = 0, first = 0, decoded = 0, words = 0, drawn = 0, format = 0, full = 0, dropped = 0;
+-    std::uint64_t direct = 0, loads = 0, read = 0, read_direct = 0, no_palette = 0;
++    std::uint64_t direct = 0, loads = 0, read = 0, read_direct = 0, no_palette = 0, same_frame = 0;
+ } g_count;
+ 
+ // After texmods::init(): the pool comes behind its words.
+@@ -3209,6 +3210,11 @@
+         return;
+     }
+     Kept &k = it->second;
++    // A large picture whose pixels or colours change every frame is read a few times and never again: decoding it costs more than it saves.
++    if (!k.size && tw + th > kSmallBits && k.frame == frame_count()) {
++        ++g_count.same_frame;
++        return;
++    }
+     if (!k.size) {
+         static std::vector<std::uint32_t> words;
+         const std::uint32_t size = 1u << (tw + th);
+@@ -3252,8 +3258,8 @@
+                  n(g_count.decoded));
+     std::fprintf(stderr, "[native-render] palette loads %llu: read %llu (%llu from their upload), colours the GS drew %llu\n", n(g_count.loads), n(g_count.read), n(g_count.read_direct),
+                  n(g_count.no_palette));
+-    std::fprintf(stderr, "[native-render] set-ups %llu: kept %llu, decoded %llu (%.1f MB), first seen %llu, drawn by the GS %llu, other format %llu, no room %llu; dropped %llu\n", n(g_count.asked),
+-                 n(g_count.hits), n(g_count.decoded), static_cast<double>(g_count.words) * 4e-6, n(g_count.first), n(g_count.drawn), n(g_count.format), n(g_count.full), n(g_count.dropped));
++    std::fprintf(stderr, "[native-render] set-ups %llu: kept %llu, decoded %llu (%.1f MB), first seen %llu, drawn by the GS %llu, other format %llu, no room %llu, of this frame only %llu; dropped %llu\n", n(g_count.asked),
++                 n(g_count.hits), n(g_count.decoded), static_cast<double>(g_count.words) * 4e-6, n(g_count.first), n(g_count.drawn), n(g_count.format), n(g_count.full), n(g_count.same_frame), n(g_count.dropped));
+ }
+ }  // namespace nativetex
+ 

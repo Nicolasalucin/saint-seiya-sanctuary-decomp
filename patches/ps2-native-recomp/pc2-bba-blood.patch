@@ -1,0 +1,74 @@
+diff --git a/runtime/src/vu_native.cpp b/runtime/src/vu_native.cpp
+--- a/runtime/src/vu_native.cpp
++++ b/runtime/src/vu_native.cpp
+@@ -579,8 +579,52 @@
+             std::memcpy(f.seen[j], f.at, sizeof f.at);
+             f.next = (j + 1) % 15, f.count = std::min<std::uint32_t>(15u, f.count + 1);
+         }
++        if (f.spill) f.blood = g_frames.load() + 1, f.seed = mix32(f.seed + f.blood), std::memcpy(f.spot, f.at, sizeof f.at);
+     }
+-    return n;
++    // The blood: 24 drops and 12 splinters, thrown away from the rival and up, falling; drawn once a frame on one strip of the fighter
++    constexpr std::uint32_t kDrops = 24, kBits = 36, kAge = 54;
++    const std::uint32_t now = g_frames.load();
++    if (!gs::bba_blood() || !f.blood || now + 1 - f.blood >= kAge || f.drawn == now || n + kBits * 3 > gif::kMeshVertices) return n;
++    f.drawn = now;
++    const float age = static_cast<float>(now + 1 - f.blood) / 60.0f;
++    std::uint8_t *const draws = reinterpret_cast<std::uint8_t *>(vertices + n), *const moved = reinterpret_cast<std::uint8_t *>(vertices + n + kBits * 3);
++    std::memmove(moved, draws, n);
++    const gs::Vertex model = vertices[0];
++    const float uv_s = model.q != 0.0f ? model.s / model.q : 0.0f, uv_t = model.q != 0.0f ? model.t / model.q : 0.0f;
++    const auto project = [&](const float *p, float *out) {  // GS pixels x and y, z and q
++        float c[4];
++        for (int i = 0; i < 4; ++i) c[i] = p[0] * at(92)[i] + p[1] * at(93)[i] + p[2] * at(94)[i] + at(95)[i];
++        if (!(c[3] > 1e-3f)) return false;
++        out[0] = c[0] / c[3], out[1] = c[1] / c[3], out[2] = c[2] / c[3], out[3] = 1.0f / c[3];
++        return out[0] > 0.0f && out[0] < 4095.0f && out[1] > 0.0f && out[1] < 4095.0f && out[2] >= 0.0f && out[2] < 16777215.0f;
++    };
++    for (std::uint32_t i = 0; i < kBits; ++i) {
++        const bool drop = i < kDrops;
++        const std::uint32_t h = mix32(f.seed * 131u + i);
++        float dir[3] = {unit_hash(h) * 2.0f - 1.0f, -0.4f - unit_hash(h ^ 0x51u) * 0.9f, unit_hash(h ^ 0xA7u) * 2.0f - 1.0f};  // y down
++        for (int a = 0; a < 3; a += 2) dir[a] = 0.8f * dir[a] - 0.7f * f.toward[a];
++        const float speed = (drop ? 4.0f : 6.0f) + 5.0f * unit_hash(h ^ 0x3Cu), size = drop ? 0.10f + 0.06f * unit_hash(h ^ 0x77u) : 0.13f;
++        float p[3], s[4], e[4], edge[3];
++        for (int a = 0; a < 3; ++a) p[a] = f.spot[a] + dir[a] * speed * age + (a == 1 ? 12.5f * age * age : 0.0f);
++        for (int a = 0; a < 3; ++a) edge[a] = p[a] + right[a] * size;
++        const bool seen = project(p, s) && project(edge, e);
++        const float r = std::clamp(std::hypot(e[0] - s[0], e[1] - s[1]), 1.0f, 14.0f) * (1.0f - 0.5f * age);
++        const float turn = unit_hash(h ^ 0x99u) * 6.2832f + age * (drop ? 1.0f : 9.0f);
++        for (int c = 0; c < 3; ++c) {
++            gs::Vertex &v = vertices[n + i * 3 + c];
++            v = model;
++            const float a = turn + c * 2.0944f, stretch = !drop && c == 0 ? 2.2f : 1.0f;
++            v.x = static_cast<std::uint32_t>(std::clamp((s[0] + std::cos(a) * r * stretch) * 16.0f, 0.0f, 65535.0f));
++            v.y = static_cast<std::uint32_t>(std::clamp((s[1] + std::sin(a) * r * stretch) * 16.0f, 0.0f, 65535.0f));
++            v.z = seen ? static_cast<std::uint32_t>(s[2]) : 0u;
++            v.q = seen ? s[3] : model.q, v.s = uv_s * v.q, v.t = uv_t * v.q;
++            v.r = v.g = v.b = static_cast<std::uint8_t>(80 + (h >> (8 * c) & 47u));
++            v.u = 0x80000000u | (drop ? 0xDFFu : 0xFFFu);  // all of field and mark: not armour
++            v.v = 0x80000000u | 128u | 128u << 8;  // a normal that faces the camera
++            moved[n + i * 3 + c] = seen && c == 2;
++        }
++    }
++    return n + kBits * 3;
+ }
+ 
+ }  // namespace
+diff --git a/runtime/src/gs/gpu/hwdraw.wgsl b/runtime/src/gs/gpu/hwdraw.wgsl
+--- a/runtime/src/gs/gpu/hwdraw.wgsl
++++ b/runtime/src/gs/gpu/hwdraw.wgsl
+@@ -315,6 +315,13 @@
+ fn wound(in: VOut, c: vec3<f32>) -> vec3<f32> {
+     let d = in.dmg;
+     let shade = clamp(in.col.x / 128.0, 0.0, 1.0);
++    if (d.x > 0.99 && d.y > 0.99 && d.w > 2.5) {  // a drop of blood or a splinter of the armour (PS2_BBA_BLOOD)
++        cover = 1.0;
++        if (d.z < 0.5) {
++            return vec3<f32>(0.34, 0.025, 0.04) * (0.55 + 0.45 * shade);  // dark crimson, as the anime painted it
++        }
++        return mix(whole, vec3<f32>(0.62, 0.64, 0.68), 0.35) * (0.45 + 0.75 * shade);  // the metal of this armour
++    }
+     let pit = vec3<f32>(0.045, 0.035, 0.04);
+     if (d.y > 0.62) {  // where the blow went in: a dark hole, red inside for the Scarlet Needle
+         cover = 1.0;

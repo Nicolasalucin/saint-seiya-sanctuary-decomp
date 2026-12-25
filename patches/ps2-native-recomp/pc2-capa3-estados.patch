@@ -1,0 +1,464 @@
+--- a/runtime/src/gs/gpu/hwdraw.cpp
++++ b/runtime/src/gs/gpu/hwdraw.cpp
+@@ -532,6 +532,7 @@
+     bool fix = false;          // the chip's factor C is FIX (setup word 9) and not the shape's alpha
+     bool dst_a = false;        // the chip's factor C is the alpha already in the picture: the shader reads it from a copy of the picture made just before the run
+     bool over = false;         // the shape's alpha goes over 0x80: the shader blends by itself, over a copy of the picture (PS2_NATIVE_RENDER)
++    bool whole = false;        // with `over`: the set-up itself asks for it (in_shader), whatever the alpha of the shape
+     std::uint32_t ztest = 0;  // 0 always, 1 greater or equal, 2 greater
+     std::uint32_t mask = 15;  // colour write mask: 1 red, 2 green, 4 blue, 8 alpha
+     float constant = 0;
+@@ -607,11 +608,34 @@
+ bool over_on() { return native_parts().over; }
+ std::uint64_t g_over_card = 0, g_over_shapes = 0, g_over_wait = 0;
+ 
++// What the chip does to a pixel and the card's own units cannot: the test of the alpha that is there, blending only the pixels with the top bit of alpha, results
++// that wrap around instead of stopping at 255, masks that keep some bits of a channel, and the blend equations that blend_of() refuses or the card rounds. The live path gives them to the
++// shader, which has the picture's copy at hand (OVER in hwdraw.wgsl), with the same whole numbers as gs.wgsl. nullptr: the set-up needs none of it.
++const char *in_shader(const std::uint32_t *s) {
++    const std::uint32_t flags = s[0], blends = flags & 8u;
++    if (flags & 128u) return "destination alpha test";
++    if (blends && (flags & 1024u)) return "per-pixel alpha blend";
++    for (int i = 0; i < (s[3] == 0 ? 4 : 3); ++i)
++        if (const std::uint32_t m = (s[4] >> (8 * i)) & 0xFFu; m != 0 && m != 0xFF) return "partial frame mask";
++    if (blends && !(flags & 2048u)) return "colour wrap-around (clamp off) with blending";
++    if (!blends) return nullptr;
++    Look l;
++    if (!blend_of(s, l)) return l.why;
++    // The forms that multiply what is there: the card's factor stops at 1.0 (0x80) and its result is rounded. Kept on the card is the one the game lives on,
++    // Cs * C + Cd * (1 - C), off by 1 of 255 at most: by the shape's alpha (over 0x80 batch() sees it, shape by shape), by a fixed factor up to 0x80, or by the
++    // alpha of the picture. That last one can be over 0x80 too, and then it is wrong; the game's never is (F-0244: the same pixels as in the shader), and in the
++    // shader each shape that overlaps another needs a copy of the picture: 38 to 66 % more time for a frame.
++    if (!l.blend || l.premul || l.src == kZero || l.src == kOne) return nullptr;
++    if (l.fix && s[9] > 128) return "fixed blend factor over 1";
++    return l.src == kSrcA || l.src == kConst ? (l.op ? "blend equation, rounded by the card" : nullptr) : "blend equation, rounded by the card";
++}
++
+ Look classify(const std::uint32_t *s, bool decodable) {
+     Look l;
+     const std::uint32_t flags = s[0], modes = s[7], fpsm = s[3];
+-    if (flags & 128u) { l.why = "destination alpha test"; return l; }
+-    if (flags & 1024u) { l.why = "per-pixel alpha blend"; return l; }
++    if (fpsm <= 1 && g_dsta_write && over_on()) l.whole = in_shader(s) != nullptr;
++    if ((flags & 128u) && !l.whole) { l.why = "destination alpha test"; return l; }
++    if ((flags & 1024u) && !l.whole && (flags & 8u)) { l.why = "per-pixel alpha blend"; return l; }
+     if ((modes >> 28) & 3u) { l.why = "scan mask"; return l; }
+     if (fpsm != 0 && fpsm != 1 && fpsm != 2 && fpsm != 0x0A) { l.why = "frame format"; return l; }
+     const bool zte = flags & 512u;
+@@ -621,7 +645,7 @@
+     if (fpsm <= 1) {
+         for (int i = 0; i < 4; ++i) {
+             const std::uint32_t m = (s[4] >> (8 * i)) & 0xFFu;
+-            if (m == 0) l.mask |= 1u << i;
++            if (m == 0 || (l.whole && m != 0xFF)) l.mask |= 1u << i;
+             else if (m != 0xFF) { l.why = "partial frame mask"; return l; }
+         }
+         if (fpsm == 1) l.mask &= 7u;
+@@ -641,6 +665,7 @@
+         } else if (atst != 1) {  // decided per pixel
+             if (afail == 2) { l.why = "alpha test, depth only on failure"; return l; }
+             if ((afail == 1 || afail == 3) && zwrite) l.two_pass = true;  // colour always, depth only where it passed: two draws
++            if (l.two_pass && (flags & 128u)) { l.why = "destination alpha test, depth in its own draw"; return l; }  // the first draw may have changed that alpha
+             keep_alpha = afail == 3;
+         }
+     }
+@@ -650,7 +675,10 @@
+         l.ztest = ztst == 1 ? 0 : ztst == 2 ? 1 : 2;
+     }
+     l.zwrite = zwrite;
+-    if (flags & 8u) {
++    if (l.whole) {
++        l.over = true;
++        l.blend = l.alpha_out = (flags & 8u) != 0;
++    } else if (flags & 8u) {
+         if (!(flags & 2048u) && l.mask != 0) {  // the card's blend saturates; with the clamp off the chip wraps around (the game adds to one channel that way)
+             l.why = "colour wrap-around (clamp off) with blending";
+             return l;
+@@ -3016,7 +3044,7 @@
+     std::uint64_t by_reader = 0, by_writer = 0, by_overlap = 0, by_read = 0, by_load = 0, by_grow = 0, by_painter = 0, by_eager = 0, by_other = 0;
+     std::uint64_t fallbacks = 0, sent_bytes = 0;  // sent_bytes: vertices, setups and parameters (live_prepare)
+     std::uint64_t fed_other = 0, fed_self = 0, copy_px = 0, fed_refused = 0, top_byte_kept = 0, dsta_copies = 0;  // batches that sampled another picture, or a copy of their own, instead of a write-back; refused: a picture was there but a rule said no
+-    std::map<std::string, std::uint64_t> refused, batches_left;  // why the painter drew: set-ups (painter_takes) and batches the card had started (batch)
++    std::map<std::string, std::uint64_t> refused, batches_left, whole;  // why the painter drew: set-ups (painter_takes) and batches the card had started (batch); whole: set-ups the shader blends (in_shader)
+     std::map<std::string, std::pair<std::uint64_t, std::uint64_t>> kinds;  // PS2_GPU_HW_LOG=1: what the card draws (target, depth use, texture, blend), batches and shapes
+ };
+ 
+@@ -3380,13 +3408,6 @@
+ 
+ namespace live {
+ 
+-bool decodable_of(const std::uint32_t *s) {
+-    if (!(s[0] & 2u)) return true;
+-    const std::uint32_t tw = s[15] & 0xFFu, th = s[15] >> 8, mu = (s[7] >> 24) & 3u, mv = (s[7] >> 26) & 3u;
+-    const auto inside = [](std::uint32_t mode, std::uint32_t region, std::uint32_t size) { return mode < 2 || ((region & 0x3FFu) < (1u << size) && (region >> 16) < (1u << size)); };
+-    return inside(mu, s[18], tw) && inside(mv, s[19], th);
+-}
+-
+ Rect meet(const Rect &a, const Rect &b) {
+     Rect r;
+     if (inter(a, b)) r.add(std::max(a.x0, b.x0), std::max(a.y0, b.y0), std::min(a.x1, b.x1), std::min(a.y1, b.y1));
+@@ -3532,7 +3553,7 @@
+     std::uint32_t c[kSetupWords];
+     std::memcpy(c, s, sizeof c);
+     c[0] &= ~64u;
+-    alt = classify(c, decodable_of(c));
++    alt = classify(c, true);
+     return alt.ok && !alt.skip && !split_draws(alt);
+ }
+ struct LookEntry {
+@@ -3564,7 +3585,7 @@
+     LookEntry &e = g_look_cache[(h ^ (h >> 29)) & 511u];
+     if (!e.used || std::memcmp(e.words, s, sizeof e.words) != 0) {
+         std::memcpy(e.words, s, sizeof e.words);
+-        e.look = classify(s, decodable_of(s));
++        e.look = classify(s, true);
+         e.used = true;
+         e.refine = refinable(s, e.look);
+         if (e.refine) fill_alt(e, s);
+@@ -3811,7 +3832,7 @@
+             may[r[0]] = 0;
+         }
+         for (std::uint32_t i = 0; i < nset && over; ++i) {
+-            if (!looks[i].over) continue;
++            if (!looks[i].over || looks[i].whole) continue;
+             has_alt[i] = pipelines_ok(alts[i]) ? 2 : 0;
+             const bool can = over_on() && b.fpsm <= 1, ready = can && pipelines_ok(looks[i]);
+             if (ready) continue;
+@@ -4200,7 +4221,7 @@
+ const char *painter_takes(const std::uint32_t *s, Look &l) {
+     using namespace live;
+     if (!s[2] || s[2] * 64 > 4096) return "picture width";
+-    l = classify(s, decodable_of(s));
++    l = classify(s, true);  // no texture is refused here: the ones nobody decoded (a window past their size) are read from graphics memory
+     if (!l.ok) return l.why;
+     if (l.skip) return nullptr;
+     if (left_out_live(s, l)) return "left out by a test variable";
+@@ -4222,6 +4243,7 @@
+     }
+     g_pre_last = PRE.on ? pre_set_id(pre_look_id(l), -1, AlphaRange()) : -1;
+     if (l.skip) return 2;
++    if (l.whole) ++LV.st.whole[in_shader(s)];
+     if (PRE.on && refinable(s, l)) {  // the shapes of this setup that pass the alpha test everywhere are drawn without it (see entry_of)
+         LookEntry e;
+         e.refine = true;
+@@ -5309,6 +5331,7 @@
+     std::fprintf(stderr, "[hw-live] palette record: %llu palette loads, %llu with every entry known; %llu shapes of refinable setups looked at, %llu proved to pass the alpha test (one pass, no check)\n", static_cast<unsigned long long>(pal::n_loads),
+                  static_cast<unsigned long long>(pal::n_loads_known), static_cast<unsigned long long>(pal::n_shapes_tried), static_cast<unsigned long long>(pal::n_shapes_pass));
+     for (const auto &kv : s.kinds) std::fprintf(stderr, "[hw-live] card draws %llu batches (%llu shapes): %s\n", static_cast<unsigned long long>(kv.second.first), static_cast<unsigned long long>(kv.second.second), kv.first.c_str());
++    for (const auto &kv : s.whole) std::fprintf(stderr, "[hw-live] blended by the shader: %s (%llu setups)\n", kv.first.c_str(), static_cast<unsigned long long>(kv.second));
+     for (const auto &kv : s.batches_left) std::fprintf(stderr, "[hw-live] batch left to the painter: %s (%llu)\n", kv.first.c_str(), static_cast<unsigned long long>(kv.second));
+     for (const auto &kv : s.refused) std::fprintf(stderr, "[hw-live] painter keeps: %s (%llu setups)\n", kv.first.c_str(), static_cast<unsigned long long>(kv.second));
+ }
+--- a/runtime/src/gs/gpu/hwdraw.wgsl
++++ b/runtime/src/gs/gpu/hwdraw.wgsl
+@@ -60,6 +60,11 @@
+ //SHEEN_END
+ //OVER_BEGIN
+ override OVER: bool = false;  // PS2_NATIVE_RENDER, a shape whose alpha goes over 0x80: the whole blend of the chip is computed here, over the picture's copy bound as src_tex, and the card only writes
++const F_ABE: u32 = 8u;
++const F_DATE: u32 = 128u;
++const F_DATM: u32 = 256u;
++const F_PABE: u32 = 1024u;
++const F_COLCLAMP: u32 = 2048u;
+ //OVER_END
+ override DEPTH_ONLY: bool = false;  // the second draw of a shape whose depth write depends on its alpha test: depth only, discards what failed
+ 
+@@ -943,13 +948,26 @@
+ //OVER_BEGIN
+     if (OVER) {  // ((A - B) * C >> 7) + D with whole numbers, C up to 255 (0x80 = 1.0): the card's factor stops at 1.0
+         let old = vec4<i32>(textureLoad(src_tex, vec2<i32>(in.pos.xy), 0) * 255.0 + 0.5);
++        let had = select(old.a, 128, setups[b + 3u] == 1u);  // a 24-bit picture has no alpha of its own: the chip reads 0x80
++        if ((flags & F_DATE) != 0u && (had >= 128) != ((flags & F_DATM) != 0u)) {  // the test of the alpha that is there
++            discard;
++        }
+         let modes = setups[b + 7u];
+         let cs = vec3<i32>(levels);
+         let ca = select(select(vec3<i32>(0), old.rgb, ((modes >> 12u) & 3u) == 1u), cs, ((modes >> 12u) & 3u) == 0u);
+         let cb = select(select(vec3<i32>(0), old.rgb, ((modes >> 14u) & 3u) == 1u), cs, ((modes >> 14u) & 3u) == 0u);
+         let cd = select(select(vec3<i32>(0), old.rgb, ((modes >> 18u) & 3u) == 1u), cs, ((modes >> 18u) & 3u) == 0u);
+-        s.rgb = vec3<f32>(clamp((((ca - cb) * fa) >> vec3<u32>(7u)) + cd, vec3<i32>(0), vec3<i32>(255))) / 255.0;
+-        s.alpha = select(s.alpha, f32(old.a) / 255.0, keep_alpha);
++        let kind = (modes >> 16u) & 3u;
++        let cf = select(select(i32(setups[b + 9u]), had, kind == 1u), fa, kind == 0u);
++        var rgb = cs;
++        if ((flags & F_ABE) != 0u && ((flags & F_PABE) == 0u || (a & 128) != 0)) {
++            rgb = (((ca - cb) * cf) >> vec3<u32>(7u)) + cd;
++        }
++        rgb = select(rgb & vec3<i32>(255), clamp(rgb, vec3<i32>(0), vec3<i32>(255)), (flags & F_COLCLAMP) != 0u);
++        let kept = vec4<i32>(unpack(setups[b + 4u]));  // the bits of the picture the shape may not write (FBMSK)
++        let new_a = select(i32(s.alpha * 255.0 + 0.5), old.a, keep_alpha);
++        s.rgb = vec3<f32>((rgb & ~kept.rgb) | (old.rgb & kept.rgb)) / 255.0;
++        s.alpha = f32((new_a & ~kept.a) | (old.a & kept.a)) / 255.0;
+         s.factor = s.alpha;
+     }
+ //OVER_END
+diff --git a/tests/hwlive.cpp b/tests/hwlive.cpp
+new file mode 100644
+--- /dev/null
++++ b/tests/hwlive.cpp
+@@ -0,0 +1,246 @@
++// The live card path with PS2_NATIVE_RENDER=1 against the compute painter, for the states the card's own units cannot do and the shader takes over
++// (in_shader() in hwdraw.cpp): the test of the alpha that is there, PABE, masks that keep some bits of a channel, results that wrap around, and every
++// blend equation.
++//
++//   ninja -C build/native-<game> ps2hwlive && build/native-<game>/ps2hwlive [--cases N] [--seed S] [--row text]
++//
++// The program runs itself twice, once with the painter (PS2_GPU_HW=0) and once with the card, on the same random frames; each run writes the colour and
++// the depth it ends with to a file, and the two are compared pixel by pixel. The data is random, nothing comes from any game. It returns 1 when a pixel of
++// a row differs or the painter had to draw something in the card's run.
++#include "gs/gpu/gpu.hpp"
++#include "gs/gs.hpp"
++
++#include <cstdint>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <fstream>
++#include <functional>
++#include <iterator>
++#include <random>
++#include <string>
++#include <vector>
++
++#ifdef _WIN32
++#define setenv(name, value, overwrite) _putenv_s(name, value)
++#endif
++
++using namespace ps2::gs;
++
++namespace {
++
++constexpr int kSize = 64;
++constexpr std::uint32_t kTexture = 4 * 32;  // blocks: page 4
++constexpr std::uint32_t kZbp = 2;  // the frame is page 0 and 1, the depth pages 2 and 3
++
++struct Row {
++    std::string name;
++    std::uint32_t fpsm = PSMCT32, mask = 0;
++    bool sprite = true, blend = false, pabe = false, clamp = true, date = false, datm = false, fba = false;
++    int a = 0, b = 1, c = 0, d = 1;
++    bool ate = false;  // the alpha test GEQUAL 0x40
++    int afail = 0;
++    bool zmask = false;
++    int window = -1;  // a texture of 16 x 16 inside one of 64 x 64: 0 the whole of it, 1 a window (REGION_CLAMP) that goes past it, 2 bits (REGION_REPEAT) that do
++    bool linear = false;
++};
++
++std::vector<Row> make_rows() {
++    std::vector<Row> rows;
++    const auto add = [&](std::string name, const std::function<void(Row &)> &set) {
++        for (const std::uint32_t fpsm : {PSMCT32, PSMCT24})
++            for (const bool sprite : {true, false}) {
++                Row r;
++                r.fpsm = fpsm, r.sprite = sprite;
++                set(r);
++                r.name = name + (fpsm == PSMCT32 ? " / CT32" : " / CT24") + (sprite ? " sprites" : " triangles");
++                rows.push_back(r);
++            }
++    };
++    add("plain (control)", [](Row &) {});
++    for (const bool m : {false, true}) {
++        const std::string n = m ? "DATM 1" : "DATM 0";
++        add("DATE " + n, [=](Row &r) { r.date = true, r.datm = m; });
++        add("DATE " + n + " blend", [=](Row &r) { r.date = r.blend = true, r.datm = m; });
++        add("DATE " + n + " FBA", [=](Row &r) { r.date = r.fba = true, r.datm = m; });
++        add("DATE " + n + " alpha test KEEP", [=](Row &r) { r.date = r.ate = true, r.datm = m; });
++        add("DATE " + n + " alpha test RGB_ONLY, no depth write", [=](Row &r) { r.date = r.ate = r.zmask = true, r.datm = m, r.afail = 3; });
++    }
++    add("PABE", [](Row &r) { r.blend = r.pabe = true; });
++    add("PABE without blend", [](Row &r) { r.pabe = true; });
++    add("partial mask", [](Row &r) { r.mask = 0x3C0FF07Fu; });
++    add("partial mask blend", [](Row &r) { r.mask = 0x800F0701u, r.blend = true; });
++    add("partial mask alpha test RGB_ONLY", [](Row &r) { r.mask = 0x0F000F00u, r.ate = r.zmask = true, r.afail = 3; });
++    add("wrap blend", [](Row &r) { r.blend = true, r.clamp = false; });
++    add("wrap add", [](Row &r) { r.blend = true, r.clamp = false, r.b = 2; });
++    add("wrap subtract", [](Row &r) { r.blend = true, r.clamp = false, r.a = 2, r.b = 0; });
++    add("everything", [](Row &r) { r.date = r.blend = r.pabe = r.fba = true, r.clamp = false, r.mask = 0x40030300u; });
++    for (const int window : {0, 1, 2})
++        for (const bool linear : {false, true})
++            add(std::string("texture ") + (window == 0 ? "16 x 16" : window == 1 ? "window past its size" : "repeat past its size") + (linear ? ", bilinear" : ""),
++                [=](Row &r) { r.window = window, r.linear = linear; });
++    for (int a = 0; a < 3; ++a)
++        for (int b = 0; b < 3; ++b)
++            for (int c = 0; c < 3; ++c)
++                for (int d = 0; d < 3; ++d) {
++                    static const char *source[] = {"Cs", "Cd", "0"}, *factor[] = {"As", "Ad", "FIX"};
++                    Row r;
++                    r.blend = true, r.a = a, r.b = b, r.c = c, r.d = d;
++                    r.name = std::string("equation (") + source[a] + "-" + source[b] + ")*" + factor[c] + "+" + source[d];
++                    rows.push_back(r);
++                }
++    return rows;
++}
++
++std::mt19937 g_rng;
++std::uint32_t rnd(std::uint32_t n) { return static_cast<std::uint32_t>(g_rng() % n); }
++
++State g_s;
++
++void upload(std::uint32_t dbp, std::uint32_t dpsm, const std::vector<std::uint32_t> &words) {
++    g_s.bitbltbuf = static_cast<std::uint64_t>(dbp) << 32 | 1ull << 48 | static_cast<std::uint64_t>(dpsm) << 56;
++    g_s.trxpos = 0;
++    g_s.trxreg = static_cast<std::uint64_t>(kSize) | static_cast<std::uint64_t>(kSize) << 32;
++    g_s.trxdir = 0;
++    gpu::image_begin(g_s);
++    gpu::image_data(reinterpret_cast<const std::uint8_t *>(words.data()), words.size() * 4);
++}
++
++// One random frame: the picture and the depth come from memory, then 12 shapes that overlap, each of one colour (what is tested is what happens to a pixel, not
++// the interpolation, which the card rounds in its own way).
++void draw_frame(const Row &r) {
++    std::vector<std::uint32_t> colour(kSize * kSize), depth(kSize * kSize);
++    // The one blend by the alpha of the picture that stays on the card is right up to 1.0 (0x80), which is what the game has there: in_shader() in hwdraw.cpp
++    const auto one_at_most = [&](std::uint32_t w) { return r.blend && r.c == 1 ? (w & 0xFFFFFFu) | (w >> 24) % 0x81u << 24 : w; };
++    for (auto &w : colour) w = one_at_most(static_cast<std::uint32_t>(g_rng()));
++    for (auto &w : depth) w = rnd(0x1000000);
++    upload(0, PSMCT32, colour);
++    upload(kZbp * 32, PSMZ32, depth);
++    std::memset(&g_s.ctx[0], 0, sizeof(Context));
++    Context &x = g_s.ctx[0];
++    const bool textured = r.window >= 0;
++    if (textured) {
++        for (auto &w : colour) w = static_cast<std::uint32_t>(g_rng());
++        upload(kTexture, PSMCT32, colour);
++        x.tex0 = kTexture | 1ull << 14 | static_cast<std::uint64_t>(PSMCT32) << 20 | 4ull << 26 | 4ull << 30 | 1ull << 34 | 1ull << 35;  // as it is, no shade
++        x.tex1 = r.linear ? 1ull << 5 | 1ull << 6 : 0;
++        const std::uint64_t low = r.window == 1 ? 5 : 0x13, high = r.window == 1 ? 40 : 0x24;
++        if (r.window) x.clamp = (r.window == 1 ? 2ull | 2ull << 2 : 3ull | 3ull << 2) | low << 4 | high << 14 | low << 24 | high << 34;
++    }
++    x.frame = 1ull << 16 | static_cast<std::uint64_t>(r.fpsm) << 24 | static_cast<std::uint64_t>(r.mask) << 32;
++    x.zbuf = kZbp | 1ull << 24 | static_cast<std::uint64_t>(r.zmask) << 32;
++    x.test = (r.ate ? 1ull : 0ull) | 5ull << 1 | 0x40ull << 4 | static_cast<std::uint64_t>(r.afail) << 12 | static_cast<std::uint64_t>(r.date) << 14 |
++             static_cast<std::uint64_t>(r.datm) << 15 | 1ull << 16 | 2ull << 17;
++    x.alpha = static_cast<std::uint64_t>(r.a | r.b << 2 | r.c << 4 | r.d << 6) | static_cast<std::uint64_t>(rnd(256)) << 32;
++    x.scissor = static_cast<std::uint64_t>(kSize - 1) << 16 | static_cast<std::uint64_t>(kSize - 1) << 48;
++    x.fba = r.fba;
++    g_s.prim = (r.sprite ? 6u : 3u) | (r.blend ? 1u << 6 : 0u) | (textured ? 1u << 4 | 1u << 8 : 0u);
++    g_s.prmodecont = 1;
++    g_s.colclamp = r.clamp;
++    g_s.pabe = r.pabe;
++    ++g_setup_generation;
++    for (int n = 0; n < 12; ++n) {
++        Vertex v[3]{};
++        const std::uint32_t z = rnd(0x1000000), rgba = one_at_most(static_cast<std::uint32_t>(g_rng()));
++        const int x0 = static_cast<int>(rnd(40)), y0 = static_cast<int>(rnd(40));
++        for (int i = 0; i < 3; ++i) {
++            v[i].x = 16 * (r.sprite ? x0 + (i ? 8 + rnd(16) : 0) : rnd(kSize)), v[i].y = 16 * (r.sprite ? y0 + (i ? 8 + rnd(16) : 0) : rnd(kSize));
++            v[i].z = z, v[i].q = 1.0f;
++            v[i].u = v[i].x + 8, v[i].v = v[i].y + 8;  // the middle of a texel: on its edge the two interpolations can fall on either side
++            v[i].r = static_cast<std::uint8_t>(rgba), v[i].g = static_cast<std::uint8_t>(rgba >> 8), v[i].b = static_cast<std::uint8_t>(rgba >> 16), v[i].a = static_cast<std::uint8_t>(rgba >> 24);
++        }
++        gpu::draw(g_s, v, r.sprite ? 2 : 3);
++    }
++}
++
++// One of the two runs: every frame of every row, its colour and depth to `path`.
++int side(const std::string &path, int cases, unsigned seed, const std::string &only) {
++    init();
++    if (gpu::mode() != gpu::Mode::primary) {
++        std::fprintf(stderr, "no graphics card could be opened\n");
++        return 2;
++    }
++    std::ofstream out(path, std::ios::binary);
++    for (const Row &r : make_rows()) {
++        if (r.name.find(only) == std::string::npos) continue;
++        g_rng.seed(seed);
++        for (int n = 0; n < cases; ++n) {
++            draw_frame(r);
++            gpu::download(memory());
++            for (const bool z : {false, true})
++                for (int y = 0; y < kSize; ++y)
++                    for (int x = 0; x < kSize; ++x) {
++                        const std::uint32_t p = z ? read_pixel(PSMZ24, kZbp * 32, 1, x, y) : read_pixel(PSMCT32, 0, 1, x, y);
++                        out.write(reinterpret_cast<const char *>(&p), 4);
++                    }
++        }
++    }
++    gpu::stats();
++    return out ? 0 : 2;
++}
++
++std::vector<std::uint32_t> words_of(const std::string &path) {
++    std::ifstream in(path, std::ios::binary);
++    const std::vector<char> bytes((std::istreambuf_iterator<char>(in)), {});
++    std::vector<std::uint32_t> words(bytes.size() / 4);
++    if (!words.empty()) std::memcpy(words.data(), bytes.data(), words.size() * 4);
++    return words;
++}
++
++}  // namespace
++
++int main(int argc, char **argv) {
++    int cases = 4;
++    unsigned seed = 1;
++    std::string only, out;
++    for (int i = 1; i + 1 < argc; i += 2) {
++        const std::string a = argv[i];
++        if (a == "--cases") cases = std::atoi(argv[i + 1]);
++        else if (a == "--seed") seed = static_cast<unsigned>(std::atoi(argv[i + 1]));
++        else if (a == "--row") only = argv[i + 1];
++        else if (a == "--side") out = argv[i + 1];
++    }
++    if (!out.empty()) return side(out, cases, seed, only);
++    setenv("PS2_ONE_THREAD", "1", 1);
++    setenv("PS2_GPU_HW_ASYNC", "0", 1);  // a program is made the first time it is needed, so the painter never draws in its place
++    setenv("PS2_GPU_HW_INDEP_MAX", "all", 1);
++    setenv("PS2_NATIVE_RENDER", "1", 1);
++    const std::string self = std::string("\"") + argv[0] + "\"", rest = " --cases " + std::to_string(cases) + " --seed " + std::to_string(seed) + " --row \"" + only + "\"";
++    std::vector<std::uint32_t> got[2];
++    for (int k = 0; k < 2; ++k) {
++        setenv("PS2_GPU_HW", k ? "1" : "0", 1);
++        const std::string name = k ? "hwlive_card" : "hwlive_painter";
++        std::string command = self + " --side " + name + ".bin" + rest + " 2> " + name + ".log";
++#ifdef _WIN32
++        command = '"' + command + '"';  // cmd takes the first and the last quote off
++#endif
++        if (std::system(command.c_str())) {
++            std::fprintf(stderr, "the run with the %s failed: see %s.log\n", k ? "card" : "painter", name.c_str());
++            return 2;
++        }
++        got[k] = words_of(name + ".bin");
++    }
++    std::size_t at = 0, bad_rows = 0, rows = 0;
++    std::printf("| row | pixels | colour differs | depth differs | worst channel |\n|---|---|---|---|---|\n");
++    for (const Row &r : make_rows()) {
++        if (r.name.find(only) == std::string::npos) continue;
++        std::size_t differ[2] = {};
++        int worst = 0;
++        for (int n = 0; n < cases; ++n)
++            for (int z = 0; z < 2; ++z)
++                for (int i = 0; i < kSize * kSize; ++i, ++at) {
++                    if (at >= got[0].size() || at >= got[1].size()) return std::fprintf(stderr, "a run ended early\n"), 2;
++                    const std::uint32_t p = got[0][at], c = got[1][at];
++                    differ[z] += p != c;
++                    for (int k = 0; k < 4 && !z; ++k) worst = std::max(worst, std::abs(static_cast<int>(p >> 8 * k & 255) - static_cast<int>(c >> 8 * k & 255)));
++                }
++        ++rows, bad_rows += worst > 1 || differ[1];  // 1: the rounding of the card, in the blend it keeps
++        std::printf("| %s | %d | %zu | %zu | %d |\n", r.name.c_str(), cases * kSize * kSize, differ[0], differ[1], worst);
++    }
++    std::ifstream log("hwlive_card.log");
++    std::size_t left = 0;
++    for (std::string line; std::getline(log, line);)
++        if (line.find("painter keeps") != std::string::npos || line.find("left to the painter") != std::string::npos) ++left, std::printf("%s\n", line.c_str());
++    std::printf("%zu rows, %zu wrong, %zu kinds left to the painter\n", rows, bad_rows, left);
++    return bad_rows || left ? 1 : 0;
++}
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -357,6 +357,16 @@
+     endif()
+ endif()
+ 
++# The live card path against the painter, for the states the shader blends by itself: ninja ps2hwlive
++if(NOT EMSCRIPTEN AND EXISTS "${PS2_WGPU_DIR}/lib/libwgpu_native.a")
++    add_executable(ps2hwlive EXCLUDE_FROM_ALL tests/hwlive.cpp)
++    target_include_directories(ps2hwlive PRIVATE runtime/src "${PS2_WGPU_DIR}/include")
++    target_link_libraries(ps2hwlive PRIVATE ps2runtime)
++    if(WIN32)
++        target_link_libraries(ps2hwlive PRIVATE synchronization)
++    endif()
++endif()
++
+ # Stand-alone measurements of what the card path asks of a graphics card: ninja ps2hwprobe. Uses wgpu only, not the runtime.
+ if(NOT EMSCRIPTEN AND EXISTS "${PS2_WGPU_DIR}/lib/libwgpu_native.a")
+     add_executable(ps2hwprobe EXCLUDE_FROM_ALL tests/hwprobe.cpp)

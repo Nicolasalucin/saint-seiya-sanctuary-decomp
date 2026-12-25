@@ -59,6 +59,8 @@ std::optional<Backend> parse_backend(const std::string &text) {
     if (text == "opengl" || text == "gl") return Backend::opengl;
     if (text == "vulkan") return Backend::vulkan;
     if (text == "dx12" || text == "d3d12") return Backend::dx12;
+    if (text == "gdi") return Backend::gdi;
+    if (text == "gl1") return Backend::gl1;
     return std::nullopt;
 }
 
@@ -67,6 +69,8 @@ const char *backend_name(Backend backend) {
     case Backend::opengl: return "opengl";
     case Backend::vulkan: return "vulkan";
     case Backend::dx12: return "dx12";
+    case Backend::gdi: return "gdi";
+    case Backend::gl1: return "gl1";
     default: return "auto";
     }
 }

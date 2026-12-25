@@ -1,0 +1,29 @@
+diff --git a/runtime/src/vu_wounds.inc b/runtime/src/vu_wounds.inc
+--- a/runtime/src/vu_wounds.inc
++++ b/runtime/src/vu_wounds.inc
+@@ -582,7 +582,9 @@
+     Mark &m = f.marks[needle ? f.needles++ % dmg::kNeedles : dmg::kNeedles + f.others++ % dmg::kOthers];
+     m.type = 255;
+     const std::uint32_t h = mix32(g_blows * 77u + f.needles * 5u + f.others);
+-    const float slip = std::sqrt(apart(a.local, a.near)), along = slip > 1e-4f ? std::min(0.1f + 0.5f * unit_hash(h), 0.8f / slip) : 0.0f;
++    const float slip = std::sqrt(apart(a.local, a.near));
++    float along = slip > 1e-4f ? std::min(0.1f + 0.5f * unit_hash(h), 0.8f / slip) : 0.0f;
++    if (a.best > 50.0f && a.near[0] < -2.0f) along = std::min(along, (a.local[0] + 2.0f) / (a.local[0] - a.near[0]));  // nor on the way to a horn
+     float d[3] = {a.d[0], a.d[1], a.d[2]};
+     if (a.type == dmg::kCut || a.shape == dmg::kStraightCut) {  // down and to a side
+         const float side[3] = {a.d[1] * a.n[2] - a.d[2] * a.n[1], a.d[2] * a.n[0] - a.d[0] * a.n[2], a.d[0] * a.n[1] - a.d[1] * a.n[0]};
+diff --git a/runtime/src/gs/gpu/hwdraw.wgsl b/runtime/src/gs/gpu/hwdraw.wgsl
+--- a/runtime/src/gs/gpu/hwdraw.wgsl
++++ b/runtime/src/gs/gpu/hwdraw.wgsl
+@@ -665,8 +665,9 @@
+             let gap = 0.44 + select(0.0, 0.13, kind == 6u) * s.x;  // claws go together; thorns open out
+             let middle = 0.5 * (many - 1.0);
+             let j = clamp(round(s.y / max(gap, 0.1) + middle), 0.0, many - 1.0) - middle;
+-            let long = select(1.25, 2.6, alone);
+-            let x = (s.x - 0.25 * j) / long;
++            let own = fract(0.618034 * (f32(what >> 28u) + 5.0 * j + 6.0));  // no two of them as long, nor starting at the same height
++            let long = select(1.25, 2.6, alone) * (0.85 + 0.30 * own);
++            let x = (s.x - 0.25 * j - 0.45 * (own - 0.5)) / long;
+             let t = clamp(1.0 - x * x, 0.0, 1.0);
+             let e = abs(s.y - j * gap);
+             let w = select(0.050, 0.070, alone) * t;

@@ -2,7 +2,8 @@
 //
 // Un mod es una carpeta con las mismas rutas que el juego (las de assets/DATA/AFSDATA, sin ese prefijo). Dentro de ella:
 //   RUTA/NOMBRE.EXT        reemplaza el archivo tal cual
-//   RUTA/NOMBRE.wav u .ogg reemplaza el sonido RUTA/NOMBRE.ADX
+//   RUTA/NOMBRE.wav, .ogg o .flac  reemplaza el sonido RUTA/NOMBRE.ADX
+//   SE/SE_BATTLEVOICE_05/12.wav, .ogg o .flac  reemplaza la muestra 12 del banco de gritos 05 (docs/SE_BATTLEVOICE_OVERRIDE.md)
 //   RUTA/NOMBRE.png        reemplaza la imagen de RUTA/NOMBRE.TPL o .TM2; .1.png, .2.png... las siguientes del mismo archivo
 //   RUTA/NOMBRE.EXT.N.png  reemplaza la imagen N de cualquier otro archivo
 #pragma once
@@ -32,11 +33,18 @@ struct Plan {
         std::filesystem::path source;  // de donde sale la imagen que hay que reconocer: el original o el reemplazo
         std::filesystem::path png;
     };
+    struct Bank {
+        std::string key;               // el banco de gritos del combate
+        std::filesystem::path source;  // el original o el reemplazo entero de otro mod
+        std::size_t limit = 0;         // hasta cuantos bytes puede ocupar
+        std::map<std::size_t, std::filesystem::path> samples;
+    };
     std::map<std::string, std::filesystem::path> files;  // clave en minusculas -> archivo que va tal cual
     std::vector<Sound> sounds;
     std::vector<Picture> pictures;
+    std::vector<Bank> banks;
     std::vector<std::string> notes;
-    bool empty() const { return files.empty() && sounds.empty() && pictures.empty(); }
+    bool empty() const { return files.empty() && sounds.empty() && pictures.empty() && banks.empty(); }
 };
 
 // Si sirve como nombre de un mod: una carpeta dentro de mods/, nunca otra ruta.

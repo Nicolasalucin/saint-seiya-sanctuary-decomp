@@ -1796,7 +1796,7 @@ bool object_set_mat4_then_call_00160DC0(Cpu &c, std::uint32_t depth) {
 }
 
 // FUN_00160E00: *(a0 + 48) = *a1 y devuelve a0.
-bool set_vec4_48_return_object(Cpu &c, std::uint32_t) {
+bool set_vec4_48_return_object_00160E00(Cpu &c, std::uint32_t) {
     ld128(reg(c, a1) & ~15u, c.r[v1]);
     move(c, v0, a0);
     c.budget -= 4;

@@ -1,0 +1,22 @@
+--- a/runtime/src/gs/gpu/hwdraw.wgsl
++++ b/runtime/src/gs/gpu/hwdraw.wgsl
+@@ -619,7 +619,7 @@
+         let turned_away = smoothstep(0.35, 0.80, abs(dot(ng, n)));  // the long rays end where a thin limb curves away
+         let seed = f32(what >> 16u) + 3.0;
+         if (kind == 2u) {  // the Scarlet Needle: a small prick that glows like a ruby, a fine dark rim round it and a thread of blood
+-            let hole = clamp(1.5 * px, size, 2.0 * size);
++            let hole = clamp(1.2 * px, size, 1.2 * size);
+             let r = length(vec3<f32>(s, 0.7 * dot(v, n)));  // the armour curves away under it
+             let run = (s.x - hole) / 0.34;
+             let drip = line(abs(s.y + 0.05 * rough.x), 0.034 * (1.0 - 0.6 * clamp(run, 0.0, 1.0)), px);
+--- a/runtime/src/vu_wounds.inc
++++ b/runtime/src/vu_wounds.inc
+@@ -312,7 +312,7 @@
+     f.marked = now + 1;
+     ++g_blows;
+     const std::uint32_t count = std::max<std::uint32_t>(1u, blow.marks), first = f.sent;
+-    f.sent += count;  // by blow and not by free aim, so that both PCs of an online fight agree
++    f.sent += blow.marks;  // by blow and not by free aim, so that both PCs of an online fight agree
+     for (std::uint32_t i = 0; i < count; ++i) {
+         Aim *aim = nullptr;
+         for (Aim &a : f.aims) if (a.left == 0) { aim = &a; break; }

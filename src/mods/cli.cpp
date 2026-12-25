@@ -26,6 +26,8 @@ int main(int argc, char **argv) {
             for (const auto &[key, path] : p.files) std::printf("archivo\t%s\t%s\n", key.c_str(), assets::utf8(path).c_str());
             for (const auto &s : p.sounds) std::printf("sonido\t%s\t%s\n", s.key.c_str(), assets::utf8(s.file).c_str());
             for (const auto &s : p.pictures) std::printf("imagen\t%s\t%zu\t%s\n", s.key.c_str(), s.index, assets::utf8(s.png).c_str());
+            for (const auto &b : p.banks)
+                for (const auto &[index, path] : b.samples) std::printf("banco\t%s\t%zu\t%s\n", b.key.c_str(), index, assets::utf8(path).c_str());
             for (const std::string &note : p.notes) std::printf("nota\t%s\n", note.c_str());
             return 0;
         }

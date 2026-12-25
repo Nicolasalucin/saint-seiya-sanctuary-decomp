@@ -1,0 +1,58 @@
+diff --git a/runtime/src/gs/armor_damage_types.hpp b/runtime/src/gs/armor_damage_types.hpp
+--- a/runtime/src/gs/armor_damage_types.hpp
++++ b/runtime/src/gs/armor_damage_types.hpp
+@@ -2,6 +2,10 @@
+ #pragma once
+ 
+ #include <cstdint>
++#include <cstdio>
++#include <cstdlib>
++#include <string>
++#include <vector>
+ 
+ // What each blow does to an armour (PS2_ARMOR_DAMAGE, PS2_BBA_BLOOD). To add a character, or to change what an attack leaves, edit a row
+ // of kKnights: nothing else knows who is who. The effects of a type only add up: a blow never takes away what another one left.
+@@ -64,7 +68,43 @@
+     {23, {.46f, .56f, .72f}, kPunch, kSmash, {kFinish, kFinish, kFinish}},                                            // Ushio
+ };
+ 
++// The rows of PS2_CHARACTERS (saintseiya.exe writes it from mods/characters, docs/MODDING_PERSONAJES.md): "id,base,r,g,b,N,T,1,2,3;...", where each
++// blow is type.grows.marks.bleeds.sheds, or - for the one of `base`. A row for one of the 24 of the game replaces it. Without the variable, none.
++inline std::vector<Knight> read_knights(const char *text) {
++    std::vector<Knight> rows;
++    for (std::string all = text ? text : ""; !all.empty();) {
++        const std::string row = all.substr(0, all.find(';'));
++        all.erase(0, row.size() + 1);
++        unsigned id = 0, base = 0;
++        float c[3] = {};
++        char blow[5][24] = {};
++        if (std::sscanf(row.c_str(), "%u,%u,%f,%f,%f,%23[^,],%23[^,],%23[^,],%23[^,],%23[^,]", &id, &base, &c[0], &c[1], &c[2], blow[0], blow[1], blow[2],
++                        blow[3], blow[4]) != 10 || id > 255) {
++            std::fprintf(stderr, "[personajes] fila que no se entiende: %s\n", row.c_str());
++            continue;
++        }
++        Knight k = kKnights[0];
++        for (const Knight &from : kKnights)
++            if (from.id == base) k = from;
++        k.id = static_cast<std::uint8_t>(id);
++        for (int i = 0; i < 3; ++i)
++            if (c[i] >= 0.f) k.metal[i] = c[i];
++        Blow *const to[5] = {&k.normal, &k.tech, &k.bba[0], &k.bba[1], &k.bba[2]};
++        for (int i = 0; i < 5; ++i) {
++            unsigned v[5];
++            if (std::sscanf(blow[i], "%u.%u.%u.%u.%u", &v[0], &v[1], &v[2], &v[3], &v[4]) != 5 || v[0] >= kTypes) continue;
++            const auto top = [](unsigned value, unsigned most) { return static_cast<std::uint8_t>(value < most ? value : most); };
++            *to[i] = {static_cast<Type>(v[0]), top(v[1], 15), top(v[2], 15), top(v[3], 1), top(v[4], 96)};
++        }
++        rows.push_back(k);
++    }
++    return rows;
++}
++
+ inline const Knight &knight(std::uint32_t id) {
++    static const std::vector<Knight> more = read_knights(std::getenv("PS2_CHARACTERS"));
++    for (const Knight &k : more)
++        if (k.id == id) return k;
+     for (const Knight &k : kKnights)
+         if (k.id == id) return k;
+     return kKnights[0];

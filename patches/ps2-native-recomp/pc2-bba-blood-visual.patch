@@ -1,0 +1,154 @@
+diff --git a/runtime/src/vu_native.cpp b/runtime/src/vu_native.cpp
+--- a/runtime/src/vu_native.cpp
++++ b/runtime/src/vu_native.cpp
+@@ -442,11 +442,13 @@
+     std::uint32_t base = 0, id = 0, bba = 0, hits = 0;  // hits: the Big Bang Attacks it took
+     float hp = 100.0f, last = -1.0f, root[3]{}, toward[3]{}, height = 0.0f, top = 0.0f;
+     float aim = 0.0f, lift = 0.6f;  // where on the trunk the pending blow lands: across, and how far up
+-    std::uint32_t topframe = 0;  // toward: the rival, flat; height: the mean of its vertices
++    std::uint32_t topframe = 0;
++    float slide[20][2]{};  // where it was, by V-blank, since it began to bleed  // toward: the rival, flat; height: the mean of its vertices
+     Mark marks[15]{};  // 240 bytes; the oldest goes first
+     float seen[15][3]{};  // where the vertex of each was in the world when it last passed
+     float downs[15][3]{};  // which way was down in the bone of each when it fell: the blood of Milo's holes runs that way
+-    std::uint32_t count = 0, next = 0, blood = 0, seed = 0, drawn = ~0u;  // blood: the frame of the last Big Bang Attack it took, + 1
++    std::uint32_t count = 0, next = 0, blood = 0, seed = 0, drawn = ~0u, armed = 0;  // blood: the frame of the last Big Bang Attack it
++    // took, + 1; armed: the V-blank + 1 when one began
+     int pending = 0;  // packets left to find the vertex nearest the blow
+     bool spill = false;  // the blow that is pending also bleeds
+     float best = -1e30f, at[3]{}, local[3]{}, spot[3]{}, down[3]{};  // spot: where the blood flies from
+@@ -489,16 +491,20 @@
+         float x = rival.root[0] - f.root[0], z = rival.root[2] - f.root[2];
+         const float length = std::sqrt(x * x + z * z);
+         if (length > 1e-4f) f.toward[0] = x / length, f.toward[1] = 0.0f, f.toward[2] = z / length;
+-        if (f.hp >= 99.9f && f.last >= 0.0f && f.last < 99.9f) f.count = f.next = f.hits = 0, f.blood = 0;  // a new round
++        if (f.hp >= 99.9f && f.last >= 0.0f && f.last < 99.9f) f.count = f.next = f.hits = 0, f.blood = f.armed = 0;  // a new round
+         const std::uint32_t bba = ram<std::uint32_t>(f.base + 16996);
+         const bool big = bba != f.bba && bba != 0 && f.last >= 0.0f;  // the first look only learns the value
+         f.bba = bba;
+-        if (big) ++f.hits;
+-        if ((f.last >= 0.0f && f.hp < f.last - 0.01f) || big) {
++        // The counter changes when the attack's cinematic begins; the bar drops some 200 frames later, when it lands: bleed then
++        if (big) ++f.hits, f.armed = g_frames.load() + 1;
++        const bool drop = f.last >= 0.0f && f.hp < f.last - 0.01f;
++        const bool lands = drop && f.armed != 0 && g_frames.load() + 1 - f.armed < 1200u;
++        if (lands) f.armed = 0;
++        if (drop) {
+             f.pending = 48, f.best = -1e30f, f.type = rival.id == 10 ? 0 : 1;
+             const std::uint32_t h = mix32(g_frames.load() * 31u + f.next);  // the needles scatter over the trunk, both sides
+             f.aim = (static_cast<float>(h & 255u) / 127.5f - 1.0f) * 2.5f, f.lift = 0.95f + static_cast<float>(h >> 8 & 255u) / 850.0f;
+-            f.spill = gs::bba_blood() && (big || gs::bba_blood() >= 2);  // 2: every blow bleeds (to look at it)
++            f.spill = gs::bba_blood() && (lands || gs::bba_blood() >= 2);  // 2: every blow bleeds (to look at it)
+         }
+         f.last = f.hp;
+     }
+@@ -607,13 +613,16 @@
+             if (log) std::fprintf(stderr, "[marca] cuadro %u tipo %u alto=%.2f tope=%.2f medio=%.2f\n", g_frames.load(), f.type, f.at[1] - f.root[1], f.top, f.height - f.root[1]);
+         }
+         if (f.spill) f.blood = g_frames.load() + 1, f.seed = mix32(f.seed + f.blood), std::memcpy(f.spot, f.at, sizeof f.at);
++        if (f.spill) for (auto &at : f.slide) at[0] = f.root[0], at[1] = f.root[2];
+     }
+-    // The blood: 24 drops and 12 splinters, thrown away from the rival and up, falling; drawn once a frame on one strip of the fighter
+-    constexpr std::uint32_t kDrops = 24, kBits = 36, kAge = 54;
+-    const std::uint32_t now = g_frames.load();
+-    if (!gs::bba_blood() || !f.blood || now + 1 - f.blood >= kAge || f.drawn == now || n + kBits * 3 > gif::kMeshVertices) return n;
++    // The blood: 26 drops of two triangles and 14 splinters of one, thrown away from the rival and up during a quarter of a second while the
++    // body slides; they fall and stay on the floor. Drawn once a frame on one strip of the fighter
++    constexpr std::uint32_t kDrops = 26, kSplinters = 14, kBits = kDrops * 2 + kSplinters, kAge = 84;
++    const std::uint32_t now = g_frames.load(), since = now + 1 - f.blood;
++    if (!gs::bba_blood() || !f.blood || since >= kAge) return n;
++    for (std::uint32_t k = std::min(since, 19u); k < 20; ++k) if (since < 20) f.slide[k][0] = f.root[0], f.slide[k][1] = f.root[2];
++    if (f.drawn == now || n + kBits * 3 > gif::kMeshVertices) return n;
+     f.drawn = now;
+-    const float age = static_cast<float>(now + 1 - f.blood) / 60.0f;
+     std::uint8_t *const draws = reinterpret_cast<std::uint8_t *>(vertices + n), *const moved = reinterpret_cast<std::uint8_t *>(vertices + n + kBits * 3);
+     std::memmove(moved, draws, n);
+     const gs::Vertex model = vertices[0];
+@@ -625,28 +634,51 @@
+         out[0] = c[0] / c[3], out[1] = c[1] / c[3], out[2] = c[2] / c[3], out[3] = 1.0f / c[3];
+         return out[0] > 0.0f && out[0] < 4095.0f && out[1] > 0.0f && out[1] < 4095.0f && out[2] >= 0.0f && out[2] < 16777215.0f;
+     };
++    const float floor = f.root[1] - 0.1f;
+     for (std::uint32_t i = 0; i < kBits; ++i) {
+-        const bool drop = i < kDrops;
+-        const std::uint32_t h = mix32(f.seed * 131u + i);
+-        float dir[3] = {unit_hash(h) * 2.0f - 1.0f, -0.4f - unit_hash(h ^ 0x51u) * 0.9f, unit_hash(h ^ 0xA7u) * 2.0f - 1.0f};  // y down
+-        for (int a = 0; a < 3; a += 2) dir[a] = 0.8f * dir[a] - 0.7f * f.toward[a];
+-        const float speed = (drop ? 4.0f : 6.0f) + 5.0f * unit_hash(h ^ 0x3Cu), size = drop ? 0.10f + 0.06f * unit_hash(h ^ 0x77u) : 0.13f;
+-        float p[3], s[4], e[4], edge[3];
+-        for (int a = 0; a < 3; ++a) p[a] = f.spot[a] + dir[a] * speed * age + (a == 1 ? 12.5f * age * age : 0.0f);
++        const bool drop = i < kDrops * 2;
++        const std::uint32_t part = drop ? i / 2 : i - kDrops, h = mix32(f.seed * 131u + part);
++        const std::uint32_t born = drop ? (part < 12 ? part % 3u : (part * 5u) % 16u) : part % 4u;
++        const float age = static_cast<float>(since > born ? since - born : 0u) / 60.0f, big = unit_hash(h ^ 0x77u);
++        const float dir[3] = {(unit_hash(h) * 2.0f - 1.0f) * 0.8f - 0.5f * f.toward[0], -0.4f - unit_hash(h ^ 0x51u) * 0.9f,
++                              (unit_hash(h ^ 0xA7u) * 2.0f - 1.0f) * 0.8f - 0.5f * f.toward[2]};  // y down
++        const float speed = (drop ? 5.0f : 10.0f) + 13.0f * unit_hash(h ^ 0x3Cu), size = drop ? 0.26f + 0.7f * big * big : 0.5f + 0.7f * big;
++        const float from[3] = {f.spot[0] + f.slide[born][0] - f.slide[0][0], std::min(f.spot[1] + (floor - f.spot[1]) * born / 24.0f, floor),
++                               f.spot[2] + f.slide[born][1] - f.slide[0][1]};
++        const float up = -dir[1] * speed, lands = (up + std::sqrt(up * up + 120.0f * (floor - from[1]))) / 60.0f, t = std::min(age, lands);
++        const bool lying = age >= lands;  // on the floor: it stays where it fell, and leaves no trail
++        const auto place = [&](float when, float *p) {
++            for (int a = 0; a < 3; ++a) p[a] = from[a] + dir[a] * speed * when + (a == 1 ? 30.0f * when * when : 0.0f);
++        };
++        float p[3], s[4]{}, e[4]{}, edge[3], tail[3], tl[4];
++        place(t, p), place(std::max(0.0f, t - 0.06f), tail);  // tail: where it was 4 frames ago
+         for (int a = 0; a < 3; ++a) edge[a] = p[a] + right[a] * size;
+-        const bool seen = project(p, s) && project(edge, e);
+-        const float r = std::clamp(std::hypot(e[0] - s[0], e[1] - s[1]), 1.0f, 14.0f) * (1.0f - 0.5f * age);
+-        const float turn = unit_hash(h ^ 0x99u) * 6.2832f + age * (drop ? 1.0f : 9.0f);
++        const bool seen = since > born && project(p, s) && project(edge, e);
++        const float r = std::clamp(std::hypot(e[0] - s[0], e[1] - s[1]), 1.5f, 16.0f);
++        float ux = 1.0f, uy = 0.0f, back = 2.2f * r, front = 2.2f * r, wide = 0.8f * r;  // a drop on the floor is flat
++        if (seen && drop && !lying) {  // in the air it is a tear, its point where it was
++            const float d = project(tail, tl) ? std::hypot(tl[0] - s[0], tl[1] - s[1]) : 0.0f;
++            if (d > 0.5f) ux = (s[0] - tl[0]) / d, uy = (s[1] - tl[1]) / d;
++            back = std::max(d, 1.4f * r), front = wide = 1.42f * r;
++        }
++        const float turn = unit_hash(h ^ 0x99u) * 6.2832f + t * 9.0f;
+         for (int c = 0; c < 3; ++c) {
+             gs::Vertex &v = vertices[n + i * 3 + c];
+             v = model;
+-            const float a = turn + c * 2.0944f, stretch = !drop && c == 0 ? 2.2f : 1.0f;
+-            v.x = static_cast<std::uint32_t>(std::clamp((s[0] + std::cos(a) * r * stretch) * 16.0f, 0.0f, 65535.0f));
+-            v.y = static_cast<std::uint32_t>(std::clamp((s[1] + std::sin(a) * r * stretch) * 16.0f, 0.0f, 65535.0f));
++            const float a = turn + c * 2.0944f, stretch = c == 0 ? 2.0f : 0.3f + 0.6f * unit_hash(h ^ (0x1Du + c));
++            float x = s[0] + std::cos(a) * r * stretch, y = s[1] + std::sin(a) * r * stretch;
++            if (drop) {
++                const float along = c != 0 ? 0.0f : (i & 1u) != 0 ? front : -back, side = c == 0 ? 0.0f : c == 1 ? wide : -wide;
++                x = s[0] + ux * along - uy * side, y = s[1] + uy * along + ux * side;
++            }
++            v.x = static_cast<std::uint32_t>(std::clamp(x * 16.0f, 0.0f, 65535.0f));
++            v.y = static_cast<std::uint32_t>(std::clamp(y * 16.0f, 0.0f, 65535.0f));
+             v.z = seen ? static_cast<std::uint32_t>(s[2]) : 0u;
+             v.q = seen ? s[3] : model.q, v.s = uv_s * v.q, v.t = uv_t * v.q;
+-            v.r = v.g = v.b = static_cast<std::uint8_t>(80 + (h >> (8 * c) & 47u));
+-            v.u = 0x80000000u | 4096u | 4096u << 13 | 7u << 26;  // not armour: the last stage, no blow of Milo
++            v.r = v.g = v.b = drop ? static_cast<std::uint8_t>(c == 0 ? 72 : 110) : static_cast<std::uint8_t>(40.0f + 87.0f * (1.0f + std::cos(a)));  // a splinter flashes as it turns
++            // Not armour: the last stage, no blow of Milo. Of a drop, the place in it instead of the bone's (the shader rounds it): 1024 a radius
++            const std::uint32_t qx = drop && c == 0 ? ((i & 1u) != 0 ? 4096u + 1448u : 4096u - 1448u) : 4096u, qy = drop && c != 0 ? (c == 1 ? 4096u + 1448u : 4096u - 1448u) : 4096u;
++            v.u = 0x80000000u | qx | qy << 13 | 7u << 26;
+             v.v = 0x80000000u | 128u | 128u << 8 | (4096u | (drop ? 1u : 2u) << 13) << 16;  // a normal that faces the camera
+             moved[n + i * 3 + c] = seen && c == 2;
+         }
+diff --git a/runtime/src/gs/gpu/hwdraw.wgsl b/runtime/src/gs/gpu/hwdraw.wgsl
+--- a/runtime/src/gs/gpu/hwdraw.wgsl
++++ b/runtime/src/gs/gpu/hwdraw.wgsl
+@@ -371,9 +371,15 @@
+     if (part != 0u) {  // a drop of blood (1) or a splinter of the armour (2) (PS2_BBA_BLOOD)
+         cover = 1.0;
+         if (part == 1u) {
+-            return vec3<f32>(0.34, 0.025, 0.04) * (0.55 + 0.45 * shade);  // dark crimson, as the anime painted it
++            let q = in.dmg.xy * 0.25;  // along its flight and across: round ahead, a point behind
++            if (abs(q.y) > 1.0 || (q.x > 0.0 && length(q) > 1.0)) {
++                discard;
++            }
++            return vec3<f32>(0.38, 0.012, 0.03) * (0.55 + 0.45 * shade) + 0.10 * smoothstep(0.45, 0.10, length(q - vec2<f32>(0.3, -0.35)));  // dark crimson, as the anime painted it
+         }
+-        return mix(whole, vec3<f32>(0.62, 0.64, 0.68), 0.35) * (0.45 + 0.75 * shade);  // the metal of this armour
++        let lit = clamp(in.col.x / 255.0, 0.0, 1.0);
++        let warm = smoothstep(0.03, 0.15, (whole.x - whole.z) / max(whole.x, 0.05));  // gold, or silver
++        return mix(mix(whole, vec3<f32>(0.62, 0.64, 0.68), 0.35), vec3<f32>(0.70, 0.49, 0.16), warm) * (0.35 + 0.8 * lit) + vec3<f32>(0.9, 0.85, 0.7) * pow(lit, 6.0);  // the metal of this armour, and its glint
+     }
+     let p = in.dmg.xyz * 0.45;
+     let px = max(0.7 * length(fwidth(p)), 1e-4);  // one pixel of the screen in units of p: the marks keep their width in pixels at any distance

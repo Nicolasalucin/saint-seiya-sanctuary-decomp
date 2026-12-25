@@ -65,8 +65,9 @@ bool installed(const fs::path &home) {
 }
 
 bool Options::operator==(const Options &o) const {
-    return fullscreen == o.fullscreen && wide == o.wide && scale == o.scale && sixty == o.sixty && fps_counter == o.fps_counter && audio_hd == o.audio_hd &&
-           textures == o.textures && mods == o.mods && keyboard_p2 == o.keyboard_p2 && renderer == o.renderer && keys == o.keys;
+    return fullscreen == o.fullscreen && wide == o.wide && scale == o.scale && sixty == o.sixty && fps_counter == o.fps_counter && audio_hd == o.audio_hd && light_particles == o.light_particles &&
+           textures == o.textures && mods == o.mods && keyboard_p2 == o.keyboard_p2 && renderer == o.renderer && keys == o.keys &&
+           armor_sheen == o.armor_sheen && armor_damage == o.armor_damage && blood == o.blood && sheen_percent == o.sheen_percent;
 }
 
 namespace {
@@ -119,9 +120,13 @@ Options read_options(const std::string &ini) {
         else if (key == "aspecto" && (value == "16:9" || value == "4:3")) o.wide = value == "16:9";
         else if (key == "escala" && (value == "1x" || value == "1.5x" || value == "2x" || value == "3x" || value == "4x")) o.scale = value;
         else if (key == "interpolacion" && (value == "si" || value == "no")) o.sixty = value == "si";
-        else if (key == "graficos" && (value == "auto" || value == "vulkan" || value == "dx12" || value == "opengl")) o.renderer = value;
-        else if ((key == "contador_fps" || key == "audio_hd" || key == "teclado_2p") && (value == "si" || value == "no"))
-            (key == "contador_fps" ? o.fps_counter : key == "audio_hd" ? o.audio_hd : o.keyboard_p2) = value == "si";
+        else if (key == "graficos" && (value == "auto" || value == "vulkan" || value == "dx12" || value == "opengl" || value == "gdi" || value == "gl1")) o.renderer = value;
+        else if ((key == "contador_fps" || key == "audio_hd" || key == "efectos_ligeros" || key == "teclado_2p") && (value == "si" || value == "no"))
+            (key == "contador_fps" ? o.fps_counter : key == "audio_hd" ? o.audio_hd : key == "efectos_ligeros" ? o.light_particles : o.keyboard_p2) = value == "si";
+        else if ((key == "brillo_armaduras" || key == "danio_armaduras" || key == "sangre") && (value == "si" || value == "no"))
+            (key == "brillo_armaduras" ? o.armor_sheen : key == "danio_armaduras" ? o.armor_damage : o.blood) = value == "si";
+        else if (key == "brillo_intensidad" && !value.empty() && value.size() <= 3 && value.find_first_not_of("0123456789") == std::string::npos && std::stoi(value) <= 100)
+            o.sheen_percent = std::stoi(value);
         else if (key.rfind("tecla_", 0) == 0 && find_button(key.substr(6)) && !value.empty()) o.keys[key.substr(6)] = value;
         else if (key == "mods") {
             o.textures = o.mods = false;
@@ -167,7 +172,12 @@ std::string write_options(const std::string &ini, const Options &o, const std::v
     if (o.renderer != was.renderer) set.emplace_back("graficos", o.renderer);
     if (o.fps_counter != was.fps_counter) set.emplace_back("contador_fps", yes_no(o.fps_counter));
     if (o.audio_hd != was.audio_hd) set.emplace_back("audio_hd", yes_no(o.audio_hd));
+    if (o.light_particles != was.light_particles) set.emplace_back("efectos_ligeros", yes_no(o.light_particles));
     if (o.keyboard_p2 != was.keyboard_p2) set.emplace_back("teclado_2p", yes_no(o.keyboard_p2));
+    if (o.armor_sheen != was.armor_sheen) set.emplace_back("brillo_armaduras", yes_no(o.armor_sheen));
+    if (o.sheen_percent != was.sheen_percent) set.emplace_back("brillo_intensidad", std::to_string(o.sheen_percent));
+    if (o.armor_damage != was.armor_damage) set.emplace_back("danio_armaduras", yes_no(o.armor_damage));
+    if (o.blood != was.blood) set.emplace_back("sangre", yes_no(o.blood));
     std::string names;
     for (const std::string &name : active_mods(o, folders)) names += (names.empty() ? "" : ", ") + name;
     set.emplace_back("mods", names);

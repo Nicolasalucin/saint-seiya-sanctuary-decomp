@@ -1,0 +1,362 @@
+diff --git a/runtime/src/gs/gpu/motion_match.hpp b/runtime/src/gs/gpu/motion_match.hpp
+--- a/runtime/src/gs/gpu/motion_match.hpp
++++ b/runtime/src/gs/gpu/motion_match.hpp
+@@ -12,6 +12,7 @@
+ #include <cstddef>
+ #include <cstdint>
+ #include <cstring>
++#include <emmintrin.h>
+ #include <utility>
+ #include <vector>
+ 
+@@ -97,13 +98,17 @@
+     if (!fst && debris(v)) return 0xDEB0000000000000ull | (v.v >> 29 & 3u) << 24 | static_cast<std::uint32_t>(v.wear[0] << 16 | v.wear[1] << 8 | v.wear[2]);
+     if (fst) return (static_cast<std::uint64_t>(v.u) << 32) | v.v;
+     const float q = v.q != 0.0f ? v.q : 1.0f;
+-    const auto quant = [](float x) {
+-        const double k = std::floor(static_cast<double>(x) * 1024.0 + 0.37);
+-        return static_cast<std::uint64_t>(static_cast<std::int64_t>(std::clamp(k, -1.0e9, 1.0e9)));
++    const auto quant = [](float x) {  // rounded down; std::floor is a call to the library here
++        const double k = std::clamp(static_cast<double>(x) * 1024.0 + 0.37, -1.0e9, 1.0e9);
++        const std::int64_t t = static_cast<std::int64_t>(k);
++        return static_cast<std::uint64_t>(t - (k < static_cast<double>(t)));
+     };
+     return (quant(v.s / q) << 32) ^ (quant(v.t / q) & 0xFFFFFFFFull);
+ }
+ 
++// std::lround for what fits: halves away from zero.
++inline std::int32_t nearest(float x) { return static_cast<std::int32_t>(static_cast<double>(x) + (x < 0 ? -0.5 : 0.5)); }
++
+ class Matcher {
+ public:
+     static constexpr std::int64_t kReach = 16;      // candidates looked at on each side of the expected one
+@@ -120,6 +125,8 @@
+         loose_.assign(b.prims.size(), 0);
+         used_.assign(a.prims.size(), 0);
+         way_.assign(b.prims.size(), Pace{});
++        shape(a, form_a_);
++        shape(b, form_b_);
+         pass(a, b, shown, 0);
+         pass(a, b, shown, 1);
+         pass(a, b, shown, 2);
+@@ -142,7 +149,15 @@
+     };
+     std::vector<Entry> order_, order_b_, spare_;
+     std::vector<Choice> choices_;
+-    std::vector<std::uint32_t> first_choice_, taken_by_;
++    std::vector<std::uint32_t> taken_by_, waiting_, again_;
++    std::vector<std::pair<std::uint32_t, std::uint32_t>> ranges_;
++    std::vector<float> fit_;
++    struct Near {
++        Pace way;
++        bool is = false;
++    };
++    std::vector<Near> near_;
++    std::vector<std::uint8_t> stale_;
+     std::vector<std::uint8_t> swarm_;
+     std::vector<std::int32_t> pick_;
+     std::vector<std::uint64_t> setup_a_, setup_b_;
+@@ -161,6 +176,32 @@
+         return h;
+     }
+ 
++    // What consider() asks of a primitive, side by side: its corners in 1/16 pixel (XYOFFSET taken off, the last one repeated up to 4)
++    // and their colours.
++    struct Form {
++        alignas(16) std::int32_t at[8];
++        alignas(16) std::uint8_t light[16];
++    };
++    std::vector<Form> form_a_, form_b_;
++    std::vector<std::uint8_t> flat_;  // of each set-up of the later picture: sprites
++    void shape(const Geometry &g, std::vector<Form> &to) {
++        to.resize(g.prims.size());
++        std::uint32_t setup = ~0u;
++        std::int32_t x = 0, y = 0;
++        for (std::size_t i = 0; i < g.prims.size(); ++i) {
++            const Prim &p = g.prims[i];
++            if (p.setup != setup) setup = p.setup, offsets(g.setups[setup].state(), x, y);
++            Form &f = to[i];
++            for (int k = 0; k < 4; ++k) {
++                const bool real = k < p.count;
++                const Vertex &v = g.vertices[p.first + (real ? k : p.count - 1)];
++                f.at[2 * k] = static_cast<std::int32_t>(v.x) - x, f.at[2 * k + 1] = static_cast<std::int32_t>(v.y) - y;
++                if (real) std::memcpy(f.light + 4 * k, &v.r, 4);
++                else std::memset(f.light + 4 * k, 0, 4);
++            }
++        }
++    }
++
+     static void offsets(const State &s, std::int32_t &x, std::int32_t &y) {
+         const Context &c = context(s);
+         x = static_cast<std::int32_t>(c.xyoffset & 0xFFFFu);
+@@ -199,11 +240,13 @@
+         sorted(b, setup_b_, [&](std::uint32_t i) { return partner_[i] >= 0; }, kind, order_b_);
+ 
+         choices_.clear();
+-        first_choice_.assign(b.prims.size() + 1, 0);
+         swarm_.assign(b.prims.size(), 0);
+         pick_.assign(b.prims.size(), -1);
+         std::size_t at_a = 0;
+-        std::vector<std::pair<std::uint32_t, std::uint32_t>> ranges(b.prims.size(), {0, 0});
++        std::vector<std::pair<std::uint32_t, std::uint32_t>> &ranges = ranges_;
++        ranges.assign(b.prims.size(), {0, 0});
++        flat_.resize(b.setups.size());
++        for (std::size_t i = 0; i < b.setups.size(); ++i) flat_[i] = (attributes(b.setups[i].state()) & 7u) == 6;
+         for (std::size_t at_b = 0; at_b < order_b_.size();) {
+             const std::uint64_t k = order_b_[at_b].key;
+             std::size_t end_b = at_b + 1;
+@@ -216,11 +259,11 @@
+                 const std::uint32_t i = order_b_[at_b + r].prim;
+                 const std::uint32_t from = static_cast<std::uint32_t>(choices_.size());
+                 if (kind == 2) {
+-                    if (n == nb) consider(a, b, order_[at_a + r].prim, i, 0);
++                    if (n == nb) consider(b, order_[at_a + r].prim, i, 0);
+                 } else {
+                     for (std::int64_t c = std::max<std::int64_t>(0, std::min(r, r + n - nb) - kReach); c < std::min(n, std::max(r, r + n - nb) + kReach + 1); ++c) {
+                         const std::int64_t skew = std::min(std::abs(c - r), std::abs((n - c) - (nb - r)));
+-                        consider(a, b, order_[at_a + c].prim, i, static_cast<float>(skew));
++                        consider(b, order_[at_a + c].prim, i, static_cast<float>(skew));
+                     }
+                 }
+                 ranges[i] = {from, static_cast<std::uint32_t>(choices_.size())};
+@@ -231,24 +274,32 @@
+         }
+ 
+         for (std::uint32_t i = 0; i < b.prims.size(); ++i) choose(i, ranges[i], nullptr);
++        stale_.assign(b.prims.size(), 1);
++        near_.resize(b.prims.size());
+         for (int round = 0; round < 3; ++round)
+             for (std::uint32_t i = 0; i < b.prims.size(); ++i) {
+                 if (ranges[i].second - ranges[i].first < 2) continue;
++                if (!stale_[i]) continue;  // nothing near it changed since: it would choose the same
+                 Pace p;
+-                if (around(b, i, p)) choose(i, ranges[i], &p);
++                if (!about(b, i, p)) continue;
++                const std::int32_t before = pick_[i];
++                choose(i, ranges[i], &p);
++                if (pick_[i] != before) touch(i);
+             }
+ 
+         // One earlier primitive serves one later one: the better suited keeps it, the other looks again among the free ones.
+         taken_by_.assign(a.prims.size(), ~0u);
+-        std::vector<float> fit(b.prims.size(), 0.0f);
+-        std::vector<std::uint32_t> waiting, again;
++        std::vector<float> &fit = fit_;
++        fit.assign(b.prims.size(), 0.0f);
++        std::vector<std::uint32_t> &waiting = waiting_, &again = again_;
++        waiting.clear();
+         for (std::uint32_t i = 0; i < b.prims.size(); ++i)
+             if (pick_[i] >= 0) waiting.push_back(i);
+         for (int round = 0; round < 4 && !waiting.empty(); ++round) {
+             again.clear();
+             for (const std::uint32_t i : waiting) {
+                 Pace p = way_[i];
+-                around(b, i, p);
++                about(b, i, p);
+                 std::int32_t best = -1;
+                 float lowest = 1e30f;
+                 for (std::uint32_t c = ranges[i].first; c < ranges[i].second; ++c) {
+@@ -256,27 +307,28 @@
+                     const std::uint32_t owner = taken_by_[choices_[c].prim];
+                     if (cost < lowest && (owner == ~0u || fit[owner] > cost)) lowest = cost, best = static_cast<std::int32_t>(c);
+                 }
++                if (pick_[i] != best) touch(i);
+                 pick_[i] = best;
+                 if (best < 0) continue;
+                 way_[i] = choices_[best].way;
+                 fit[i] = lowest;
+                 std::uint32_t &owner = taken_by_[choices_[best].prim];
+-                if (owner != ~0u) pick_[owner] = -1, again.push_back(owner);
++                if (owner != ~0u) pick_[owner] = -1, touch(owner), again.push_back(owner);
+                 owner = i;
+             }
+             waiting.swap(again);
+         }
+-        for (const std::uint32_t i : waiting) pick_[i] = -1;
++        for (const std::uint32_t i : waiting) pick_[i] = -1, touch(i);
+ 
+         for (std::uint32_t i = 0; i < b.prims.size(); ++i) {
+             if (pick_[i] < 0) continue;
+             Pace p;
+-            if (around(b, i, p)) {  // unlike everything near it: the real one was not drawn in the earlier picture
++            if (about(b, i, p)) {  // unlike everything near it: the real one was not drawn in the earlier picture
+                 const float off = apart(way_[i], p);
+-                if (kind_of(b, b.prims[i]) == 6 || swarm_[i]) {
+-                    if (swarm_[i] && off > 32 * kPixel && length(way_[i].x, way_[i].y) > 32 * kPixel) pick_[i] = -1;
++                if (flat_[b.prims[i].setup] || swarm_[i]) {
++                    if (swarm_[i] && off > 32 * kPixel && length(way_[i].x, way_[i].y) > 32 * kPixel) pick_[i] = -1, touch(i);
+                 } else if (off > 14 * kPixel + 0.5f * length(p.x, p.y)) {
+-                    pick_[i] = -1;
++                    pick_[i] = -1, touch(i);
+                 }
+             }
+         }
+@@ -288,17 +340,27 @@
+         }
+     }
+ 
+-    void consider(const Geometry &a, const Geometry &b, std::uint32_t other, std::uint32_t i, float skew) {
+-        float spread, size;
+-        Pace w;
+-        const Prim &pa = a.prims[other], &pb = b.prims[i];
+-        if (!distance(a, b, pa, pb, w, spread, size)) return;
+-        if (kind_of(b, pb) != 6 && spread > size + 8 * kPixel) return;  // it would not be the same shape
+-        float tint = 0;
+-        for (int k = 0; k < pb.count; ++k) {
+-            const Vertex &va = a.vertices[pa.first + k], &vb = b.vertices[pb.first + k];
+-            tint += static_cast<float>(std::abs(va.r - vb.r) + std::abs(va.g - vb.g) + std::abs(va.b - vb.b) + std::abs(va.a - vb.a));
+-        }
++    void consider(const Geometry &b, std::uint32_t other, std::uint32_t i, float skew) {
++        const Form &fa = form_a_[other], &fb = form_b_[i];
++        const Prim &pb = b.prims[i];
++        const auto load = [](const void *p) { return _mm_load_si128(static_cast<const __m128i *>(p)); };
++        const auto least = [](__m128i x, __m128i y) { const __m128i m = _mm_cmplt_epi32(x, y); return _mm_or_si128(_mm_and_si128(m, x), _mm_andnot_si128(m, y)); };
++        const auto most = [](__m128i x, __m128i y) { const __m128i m = _mm_cmplt_epi32(y, x); return _mm_or_si128(_mm_and_si128(m, x), _mm_andnot_si128(m, y)); };
++        // The way back of each corner, and over all of them the least and the most: x, y of the way, x, y of the place.
++        const __m128i b0 = load(fb.at), b1 = load(fb.at + 4), d0 = _mm_sub_epi32(load(fa.at), b0), d1 = _mm_sub_epi32(load(fa.at + 4), b1);
++        const auto ends = [&](const auto &pick, __m128i p, __m128i q, __m128i r, __m128i s) { return pick(pick(_mm_unpacklo_epi64(p, r), _mm_unpackhi_epi64(p, r)), pick(_mm_unpacklo_epi64(q, s), _mm_unpackhi_epi64(q, s))); };
++        const __m128i low = ends(least, d0, d1, b0, b1), high = ends(most, d0, d1, b0, b1);
++        alignas(16) std::int32_t l[4], h[4], way[8];
++        _mm_store_si128(reinterpret_cast<__m128i *>(l), low), _mm_store_si128(reinterpret_cast<__m128i *>(h), high);
++        if (l[0] < -kFar || h[0] > kFar || l[1] < -kFar || h[1] > kFar) return;
++        const float spread = static_cast<float>(h[0] - l[0] + h[1] - l[1]), size = static_cast<float>(h[2] - l[2] + h[3] - l[3]);
++        if (!flat_[pb.setup] && spread > size + 8 * kPixel) return;  // it would not be the same shape
++        _mm_store_si128(reinterpret_cast<__m128i *>(way), d0), _mm_store_si128(reinterpret_cast<__m128i *>(way + 4), d1);
++        std::int32_t sx = 0, sy = 0;
++        for (int k = 0; k < pb.count; ++k) sx += way[2 * k], sy += way[2 * k + 1];
++        const Pace w{static_cast<float>(sx) / pb.count, static_cast<float>(sy) / pb.count};
++        const __m128i unlike = _mm_sad_epu8(load(fa.light), load(fb.light));
++        const float tint = static_cast<float>(_mm_cvtsi128_si32(unlike) + _mm_cvtsi128_si32(_mm_unpackhi_epi64(unlike, unlike)));
+         choices_.push_back({static_cast<std::int32_t>(other), w, 0.4f * length(w.x, w.y) + 0.5f * spread + 4.0f * skew + 0.5f * tint / pb.count});
+     }
+ 
+@@ -310,6 +372,17 @@
+         }
+     }
+ 
++    // around(), kept until something near changes: touch().
++    bool about(const Geometry &b, std::uint32_t i, Pace &to) {
++        if (stale_[i]) near_[i].is = around(b, i, near_[i].way), stale_[i] = 0;
++        if (near_[i].is) to = near_[i].way;
++        return near_[i].is;
++    }
++    void touch(std::uint32_t i) {
++        const std::size_t from = i > kAround ? i - kAround : 0, to = std::min<std::size_t>(i + kAround + 1, stale_.size());
++        std::memset(&stale_[from], 1, to - from);
++    }
++
+     // The middle way of the pieces of the same material drawn just before and after this one.
+     bool around(const Geometry &b, std::uint32_t i, Pace &to) const {
+         static_assert(kAround == 6);
+@@ -334,27 +407,6 @@
+         return true;
+     }
+ 
+-    // The mean way back of the vertices (1/16 pixel), how much they differ among themselves, and the size of the shape.
+-    static bool distance(const Geometry &a, const Geometry &b, const Prim &pa, const Prim &pb, Pace &way, float &spread, float &size) {
+-        std::int32_t ax, ay, bx, by;
+-        offsets(a.setups[pa.setup].state(), ax, ay);
+-        offsets(b.setups[pb.setup].state(), bx, by);
+-        std::int32_t sx = 0, sy = 0, d[4] = {1 << 30, -(1 << 30), 1 << 30, -(1 << 30)}, box[4] = {1 << 30, -(1 << 30), 1 << 30, -(1 << 30)};
+-        const auto grow = [](std::int32_t *range, std::int32_t v) { range[0] = std::min(range[0], v), range[1] = std::max(range[1], v); };
+-        for (int k = 0; k < pb.count; ++k) {
+-            const Vertex &va = a.vertices[pa.first + k], &vb = b.vertices[pb.first + k];
+-            const std::int32_t x = static_cast<std::int32_t>(vb.x) - bx, y = static_cast<std::int32_t>(vb.y) - by;
+-            const std::int32_t dx = static_cast<std::int32_t>(va.x) - ax - x, dy = static_cast<std::int32_t>(va.y) - ay - y;
+-            if (std::abs(dx) > kFar || std::abs(dy) > kFar) return false;
+-            sx += dx, sy += dy;
+-            grow(d, dx), grow(d + 2, dy), grow(box, x), grow(box + 2, y);
+-        }
+-        way = {static_cast<float>(sx) / pb.count, static_cast<float>(sy) / pb.count};
+-        spread = static_cast<float>(d[1] - d[0] + d[3] - d[2]);
+-        size = static_cast<float>(box[1] - box[0] + box[3] - box[2]);
+-        return true;
+-    }
+-
+     // Another digit of a counter or another cell of an animated texture: what lies between the two is no picture of either.
+     static bool texels_apart(const Geometry &a, const Geometry &b, const Prim &pa, const Prim &pb) {
+         const std::uint64_t attr = attributes(b.setups[pb.setup].state());
+@@ -383,12 +435,14 @@
+         std::uint16_t known = 0, torn = 0, edges = 0, gifts = 0;
+     };
+     std::vector<Place> places_;
+-    std::vector<std::uint32_t> table_, spot_;  // spot_: vertex -> its place
++    std::vector<std::uint32_t> table_, spot_, corners_;  // spot_: vertex -> its place; corners_: the places of each triangle
+ 
+     // An edge whose two ends go back by ways that differ more than its length explains.
+     static bool tears(const Place &p, const Place &q) {
+         const float dx = p.dx - q.dx, dy = p.dy - q.dy, lx = static_cast<float>(p.x - q.x), ly = static_cast<float>(p.y - q.y);
+-        const float gap = std::sqrt(dx * dx + dy * dy), length = std::sqrt(lx * lx + ly * ly);
++        const float square = dx * dx + dy * dy;
++        if (square <= 36 * kPixel * kPixel) return false;  // the usual case, without the roots
++        const float gap = std::sqrt(square), length = std::sqrt(lx * lx + ly * ly);
+         return gap > length + 6 * kPixel;
+     }
+ 
+@@ -444,22 +498,25 @@
+                 else --q.known;  // the majority keeps the place
+             }
+         }
++        corners_.clear();
++        for (const Prim &p : b.prims)
++            if (p.count == 3 && spot_[p.first] != ~0u) corners_.insert(corners_.end(), &spot_[p.first], &spot_[p.first] + 3);
+         const auto edges = [&](const auto &each) {
+-            for (const Prim &p : b.prims) {
+-                if (p.count != 3 || spot_[p.first] == ~0u) continue;
+-                for (int k = 0; k < 3; ++k) each(places_[spot_[p.first + k]], places_[spot_[p.first + (k + 1) % 3]]);
++            for (std::size_t i = 0; i < corners_.size(); i += 3) {
++                Place &p = places_[corners_[i]], &q = places_[corners_[i + 1]], &r = places_[corners_[i + 2]];
++                each(p, q), each(q, r), each(r, p);
+             }
+         };
+         for (int round = 0; round < 6; ++round) {
+             for (Place &q : places_) q.torn = q.edges = q.gifts = 0, q.sx = q.sy = 0, q.sz = 0;
+-            bool lost = false;
++            bool lost = false, news = false;
+             edges([&](Place &p, Place &q) {
+                 if (!p.known || !q.known) return;
+                 const bool t = tears(p, q);
+                 ++p.edges, ++q.edges, p.torn += t, q.torn += t;
+             });
+             for (Place &q : places_) {
+-                if (q.known && q.torn * 2 > q.edges) q.known = 0;
++                if (q.known && q.torn * 2 > q.edges) q.known = 0, news = true;
+                 lost = lost || !q.known;
+             }
+             if (!lost) break;
+@@ -471,7 +528,8 @@
+                 give(q, p);
+             });
+             for (Place &q : places_)
+-                if (!q.known && q.gifts) q.dx = q.sx / q.gifts, q.dy = q.sy / q.gifts, q.dz = q.sz / q.gifts, q.known = 1;
++                if (!q.known && q.gifts) q.dx = q.sx / q.gifts, q.dy = q.sy / q.gifts, q.dz = q.sz / q.gifts, q.known = 1, news = true;
++            if (!news) break;  // another turn would find the same
+         }
+ 
+         std::int64_t last = -1;
+@@ -481,7 +539,7 @@
+             const Place *q[3] = {&places_[spot_[p.first]], &places_[spot_[p.first + 1]], &places_[spot_[p.first + 2]]};
+             const bool all = q[0]->known && q[1]->known && q[2]->known;
+             Match::Back *r = &out.back[p.first];
+-            const auto put = [&](int k, float dx, float dy, double dz) { r[k].dx = static_cast<std::int32_t>(std::lround(dx)), r[k].dy = static_cast<std::int32_t>(std::lround(dy)), r[k].dz = dz; };
++            const auto put = [&](int k, float dx, float dy, double dz) { r[k].dx = nearest(dx), r[k].dy = nearest(dy), r[k].dz = dz; };
+             if (all && !tears(*q[0], *q[1]) && !tears(*q[1], *q[2]) && !tears(*q[2], *q[0])) {
+                 for (int k = 0; k < 3; ++k) put(k, q[k]->dx, q[k]->dy, q[k]->dz);
+                 last = static_cast<std::int64_t>(i);
+@@ -504,14 +562,14 @@
+     const float rest = 1.0f - alpha;
+     Vertex v = b;
+     const auto move = [&](std::uint32_t from, double by, double top) {
+-        return static_cast<std::uint32_t>(std::clamp(std::floor(static_cast<double>(from) + by * rest + 0.5), 0.0, top));
++        return static_cast<std::uint32_t>(std::clamp(static_cast<double>(from) + by * rest + 0.5, 0.0, top));
+     };
+     if (back.dx) v.x = move(b.x, back.dx, 65535.0);
+     if (back.dy) v.y = move(b.y, back.dy, 65535.0);
+     if (back.dz != 0) v.z = move(b.z, back.dz, 4294967295.0);
+     if (!a) return v;
+     const auto mixf = [&](float to, float from) { return to + (from - to) * rest; };
+-    const auto mixb = [&](std::uint8_t to, std::uint8_t from) { return static_cast<std::uint8_t>(to + static_cast<int>(std::lround((from - to) * rest))); };
++    const auto mixb = [&](std::uint8_t to, std::uint8_t from) { return static_cast<std::uint8_t>(to + nearest((from - to) * rest)); };
+     v.q = mixf(b.q, a->q);
+     v.s = mixf(b.s, a->s);
+     v.t = mixf(b.t, a->t);

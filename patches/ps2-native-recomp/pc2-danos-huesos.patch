@@ -1,0 +1,252 @@
+diff --git a/runtime/src/vu_wounds.inc b/runtime/src/vu_wounds.inc
+--- a/runtime/src/vu_wounds.inc
++++ b/runtime/src/vu_wounds.inc
+@@ -19,12 +19,18 @@
+ 
+ struct Aim {  // a mark on its way: the packets of some frames are searched for the vertex nearest to where it should land
+     int left = 0;
+-    float best = -1e30f, across = 0.0f, lift = 1.0f, tall = 0.0f, local[3]{}, near[3]{}, world[3]{}, n[3]{}, d[3]{};
++    float best = -1e30f, across = 0.0f, up = 0.0f, local[3]{}, near[3]{}, world[3]{}, n[3]{}, d[3]{};  // up: 0 at the belt, 1 under the head
+     std::uint16_t bone = 0;
+     std::uint8_t type = 0;
+-    bool marks = false, spills = false;
++    bool marks = false, spills = false, helmet = false;
+ };
+ 
++struct Pose {  // where some bones of a fighter were in the world: skull is the middle of the hit box of its head, and size, how big
++    float waist[3]{}, chest[3]{}, head[3]{}, skull[3]{}, size = 0.0f;
++};
++constexpr std::uint32_t kPoses = 8;
++Pose g_poses[kPoses][2];  // of the last V-blanks: with threads the drawing goes a frame of the game behind its memory
++
+ constexpr std::uint8_t kNothing = 255;  // Fighter::attack, out of a cinematic
+ struct Fighter {
+     std::uint32_t base = 0, id = 0, hits = 0;  // hits: the Big Bang Attacks that broke its armour
+@@ -44,6 +50,8 @@
+     float strip = 0.0f, away = 0.0f;  // the last strip drawn: how high it was, and how far from it (squared)
+     dmg::Blow blow{};
+     Aim aims[8];
++    Pose pose;  // the one it was last drawn with, while a mark looks for its place
++    std::uint32_t unseen = 0;  // the strips since the blow without a bone of any pose
+     bool settled = false;  // its life has moved since the fight began: until then it can be what the last one left
+     bool dirty = true;
+     std::uint32_t shed = 0, bleeding = 0;  // pieces, and V-blanks of blood, still to come out
+@@ -292,12 +300,31 @@
+     }
+ }
+ 
+-// Each needle goes to the widest gap the ones before left on the trunk (steps of the plastic number). A function of its own, without a branch at its
+-// call: normals() takes strike() in, and with another way through it would lose its profile (config/pgo).
+-[[gnu::noinline]] void spread(Aim &a, std::uint32_t k) noexcept {
+-    if (a.type != dmg::kNeedle) return;
+-    const float at = static_cast<float>(k % 64u), x = 0.5f + at * 0.7548777f, y = 0.5f + at * 0.5698403f;
+-    a.across = ((x - std::floor(x)) * 2.0f - 1.0f) * 2.1f, a.lift = 0.66f + 0.60f * (y - std::floor(y));
++// Each mark goes to the widest gap the ones before left on the trunk (steps of the plastic number): the needles from one blow to the next, and those of
++// another blow from a place of its own (`h`).
++void spread(Aim &a, const dmg::Blow &blow, std::uint32_t k, std::uint32_t h) noexcept {
++    const bool needle = blow.type == dmg::kNeedle;
++    const float at = static_cast<float>(k % 64u);
++    float x = (needle ? 0.5f : unit_hash(h)) + at * 0.7548777f, y = (needle ? 0.5f : unit_hash(h ^ 1u)) + at * 0.5698403f;
++    x -= std::floor(x), y -= std::floor(y);
++    a.helmet = blow.zone == dmg::kOnHead;
++    if (a.helmet) x = 0.5f, y = 0.8f;  // and the chest, should there be no metal there
++    a.across = (x * 2.0f - 1.0f) * (needle ? 2.1f : blow.marks > 2 ? 2.2f : 1.4f) * (0.45f + 0.55f * y), a.up = y;  // the belly is narrow
++}
++
++// The bones of a fighter, as the game has them now in the model (fighter+192): how many at +1058, where at +1060, 272 bytes each with the matrix in the
++// world at +64. The waist is the one at +1056, and the head, the one its first hit box hangs from (+7136: how big; +7600: where on the bone; +7680: which).
++// The chest is the bone the one of the head hangs from (+164 of it).
++void remember(std::uint32_t base, Pose &pose) {
++    const std::uint32_t waist = ram<std::uint16_t>(base + 1056), head = ram<std::uint16_t>(base + 7680), bones = ram<std::uint32_t>(base + 1060);
++    pose = Pose{};
++    if (!bones || std::max(waist, head) >= ram<std::uint16_t>(base + 1058)) return;
++    const std::uint32_t w = bones + 272 * waist + 64, h = bones + 272 * head + 64, c = bones + 272 * ram<std::uint16_t>(h + 100) + 64;
++    pose.size = std::clamp(ram<float>(base + 7136), 1.1f, 1.5f);
++    for (std::uint32_t i = 0; i < 3; ++i) {
++        pose.waist[i] = ram<float>(w + 48 + 4 * i), pose.chest[i] = ram<float>(c + 48 + 4 * i), pose.skull[i] = pose.head[i] = ram<float>(h + 48 + 4 * i);
++        for (std::uint32_t k = 0; k < 3; ++k) pose.skull[i] += ram<float>(base + 7600 + 4 * k) * ram<float>(h + 16 * k + 4 * i);
++    }
+ }
+ 
+ // A blow took `lost` of its life. `again`: another hit of the attack that has just left its marks.
+@@ -324,14 +351,11 @@
+         Aim *aim = nullptr;
+         for (Aim &a : f.aims) if (a.left == 0) { aim = &a; break; }
+         if (!aim) break;
+-        const std::uint32_t h = mix32((g_blows * 31u + f.needles + f.others) * 8u + i);
+         *aim = Aim{};
+-        aim->tall = lands ? f.height : 0.0f;  // the mean moves with each strip: fast after a cinematic, and a needle ended up on a horn
+         aim->left = 48, aim->type = blow.type, aim->marks = blow.marks != 0 && gs::armor_damage(), aim->spills = spills && i == 0;
+-        aim->across = (static_cast<float>(h & 255u) / 127.5f - 1.0f) * (count > 2 ? 2.2f : 1.4f);
+-        aim->lift = (count > 2 ? 0.62f : 0.85f) + static_cast<float>(h >> 8 & 255u) / (count > 2 ? 360.0f : 640.0f);
+-        spread(*aim, first + i);
++        spread(*aim, blow, blow.type == dmg::kNeedle ? first + i : i, g_blows * 31u + f.needles + f.others);
+     }
++    f.pose = Pose{}, f.unseen = 0;
+ }
+ 
+ // Whether the blow of a cinematic has to wait. It falls with the last pose of the cinematic still on its way here, far from where the fight goes on and
+@@ -456,7 +480,12 @@
+ }  // namespace
+ 
+ void tick() {
+-    g_frames.fetch_add(1, std::memory_order_relaxed);
++    if (gs::armor_damage() || gs::bba_blood())
++        if (const std::uint32_t combat = ram<std::uint32_t>(0x4EE0C8))
++            for (std::uint32_t t = 0; t < 2; ++t)
++                if (const std::uint32_t base = ram<std::uint32_t>(combat + 276 + 132 * t + 64))
++                    remember(base, g_poses[(g_frames.load(std::memory_order_relaxed) + 1) % kPoses][t]);
++    g_frames.fetch_add(1, std::memory_order_release);
+     if (!gs::armor_damage() && !gs::bba_blood()) return;
+     // Leaving for the menu puts the fight's pointer at 0 until the next is made. A rematch keeps the same one: it comes
+     // after phase 4, the pose of who won and the menu under it. A K.O. and getting up again are phases 1 and 3, so they
+@@ -493,6 +522,23 @@
+     return dot3(d, d);
+ }
+ 
++// Whether the pose of the frame that is being drawn is known: the one with its waist, its chest or its head right where a bone of this strip is. The
++// first strips of a frame have one; a body without those bones ends up with a pose of zeros, and its marks go by the mean height of its vertices.
++bool posed(Fighter &f, const std::uint16_t *bone, std::uint32_t n) {
++    const std::uint32_t now = g_frames.load(std::memory_order_acquire), side = static_cast<std::uint32_t>(&f - g_fighters);
++    for (std::uint32_t k = 0; k < n; ++k) {
++        if (k && bone[k] == bone[k - 1]) continue;
++        for (std::uint32_t age = 0; age < kPoses - 2; ++age) {
++            const Pose &p = g_poses[(now - age) % kPoses][side];
++            const float *at = vu_at(bone[k] + 38);
++            if (p.size == 0.0f || !(std::min({apart(at, p.waist), apart(at, p.chest), apart(at, p.head)}) < 1e-4f)) continue;
++            f.pose = p;
++            return true;
++        }
++    }
++    return f.pose.size != 0.0f || ++f.unseen > 160;
++}
++
+ // Whether the bone that this packet has at b is the one of the mark: `v` is its first vertex.
+ bool carries(Mark &m, const Fighter &f, std::uint16_t b, std::uint32_t v, std::uint32_t n, const float (*local)[3],
+              const std::uint16_t *bone) {
+@@ -566,6 +612,9 @@
+         std::fprintf(stderr, "[marca] cuadro %u id %u tipo %u grupo %u hueso %u alto=%.2f medio=%.2f puntaje=%.2f p=%.2f,%.2f,%.2f\n",
+                      g_frames.load(), f.id, static_cast<unsigned>(m.type), static_cast<unsigned>(m.group), static_cast<unsigned>(m.bone),
+                      a.world[1], f.height - f.root[1], a.best, m.p[0], m.p[1], m.p[2]);
++    if (logging() && f.pose.size != 0.0f)
++        std::fprintf(stderr, "[hueso] cuadro %u id %u cintura %.2f cabeza %.2f casco %s\n", g_frames.load(), f.id, f.pose.waist[1] - f.root[1],
++                     f.pose.head[1] - f.root[1], a.best > 50.0f ? "si" : a.helmet ? "no tiene" : "no va");
+ }
+ 
+ // Gives each vertex of a fighter's armour its damage: in `u`, under the top bit, x and y of its place on its bone (13 bits
+@@ -614,19 +663,37 @@
+         std::memcpy(g_debris.axis, axis, sizeof g_debris.axis), std::memcpy(g_debris.ahead, ahead, sizeof g_debris.ahead);
+     }
+ 
++    int looks = 0;
++    for (const Aim &a : f.aims) looks = std::max(looks, a.left);
++    if (looks > 0 && !posed(f, bone, n)) looks = 0;
+     for (Aim &a : f.aims) {
+-        if (a.left <= 0) continue;
+-        const float middle = a.lift * (a.tall != 0.0f ? a.tall : f.height) + (1.0f - a.lift) * f.root[1];
++        if (!looks || a.left <= 0) continue;
++        // From the waist to 1.1 under the bone of the head. The belt hides the first 0.9, and the plates of the skirt what is lower
++        const Pose &pose = f.pose;
++        float at[3] = {f.root[0], f.root[1] + (0.95f + 0.35f * a.up) * (f.height - f.root[1]), f.root[2]}, belt = 1e9f;
++        if (pose.size != 0.0f) {
++            float spine[3];
++            for (int i = 0; i < 3; ++i) spine[i] = pose.head[i] - pose.waist[i];
++            const float tall = std::max(std::sqrt(dot3(spine, spine)), 2.0f), from = 0.9f / tall;
++            for (int i = 0; i < 3; ++i) at[i] = pose.waist[i] + (from + a.up * (1.0f - 1.1f / tall - from)) * spine[i];
++            belt = pose.waist[1] + from * spine[1];
++        }
+         for (std::uint32_t k = 0; k < n; ++k) {  // the metal of the trunk that faces the rival, not a hand thrown at it
+-            const float dx = world[k][0] - f.root[0], dz = world[k][2] - f.root[2], front = dx * f.toward[0] + dz * f.toward[2];
+-            float score = std::min(front, 1.6f) - std::fabs(dx * f.toward[2] - dz * f.toward[0] - a.across) -
+-                          2.0f * std::fabs(world[k][1] - middle) - 2.0f * std::max(0.0f, std::sqrt(dx * dx + dz * dz) - 3.2f);
++            const float dx = world[k][0] - at[0], dz = world[k][2] - at[2], front = dx * f.toward[0] + dz * f.toward[2];
++            float score = std::min(front, 1.6f) - std::fabs(dx * f.toward[2] - dz * f.toward[0] - a.across) - 2.0f * std::fabs(world[k][1] - at[1]) -
++                          2.0f * std::max(0.0f, std::sqrt(dx * dx + dz * dz) - 3.2f) - 4.0f * std::max(0.0f, world[k][1] - belt);
++            // The helmet goes before the chest: what hangs from the bone of the head itself, not a collar beside it, and no more than 2 over it, where there
++            // are only horns and crests
++            if (a.helmet && world[k][1] > pose.head[1] - 2.0f && apart(vu_at(bone[k] + 38), pose.head) < 1e-4f)
++                if (const float far = apart(world[k], pose.skull); far < pose.size * pose.size)
++                    score = 100.0f - far + (world[k][0] - pose.skull[0]) * f.toward[0] + (world[k][2] - pose.skull[2]) * f.toward[2];
+             if (score + 1.2f <= a.best) continue;
+             const std::uint16_t b = bone[k];
+             const float *raw = vu_at(top + 1 + k * stride + (two ? 2 : 1) + second[k]);
+             float normal[3] = {raw[0], raw[1], raw[2]};
+             if (!unit3(normal)) continue;
+             for (int i = 0; i < 3; ++i) score += 1.2f * normal[i] * dot3(vu_at(b + 35 + i), f.toward);
++            for (std::uint32_t j = k > 2 ? k - 2 : 0; j < std::min(k + 3, n); ++j) score -= bone[j] != b ? 0.4f : 0.0f;  // between two bones it would not show
+             if (score <= a.best) continue;
+             a.best = score, a.bone = b;
+             const std::uint32_t mate = k + 1 < n && bone[k + 1] == b ? k + 1 : k > 0 && bone[k - 1] == b ? k - 1 : k;
+@@ -663,7 +730,7 @@
+     }
+ 
+     for (Aim &a : f.aims) {
+-        if (a.left <= 0 || --a.left > 0 || a.best < -1e29f) continue;
++        if (!looks || a.left <= 0 || --a.left > 0 || a.best < -1e29f) continue;
+         if (a.spills) std::memcpy(f.spot, a.world, sizeof f.spot), f.bleeding = 14;
+         if (a.marks) place(f, a);
+     }
+diff --git a/runtime/src/gs/armor_damage_types.hpp b/runtime/src/gs/armor_damage_types.hpp
+--- a/runtime/src/gs/armor_damage_types.hpp
++++ b/runtime/src/gs/armor_damage_types.hpp
+@@ -32,12 +32,16 @@
+ }
+ static_assert(step_of(25.0f) == 0 && step_of(30.0f) == 1 && step_of(70.0f) == 2 && step_of(95.0f) == 3);
+ 
++// Where on the body the marks of a blow go; a rival without a helmet takes on the chest what goes to the head
++enum Zone : std::uint8_t { kOnTrunk, kOnHead };
++
+ struct Blow {
+     Type type;
+     std::uint8_t grows;   // how much of the type's effect over the whole armour it adds, up to 15
+     std::uint8_t marks;   // places it leaves on the trunk
+     std::uint8_t bleeds;  // 1: with PS2_BBA_BLOOD, a Big Bang Attack of this row bleeds
+     std::uint8_t sheds;   // pieces of armour it tears off
++    Zone zone = kOnTrunk;
+ };
+ 
+ struct Knight {
+@@ -51,9 +55,10 @@
+     kFrost{kIce, 3, 1, 0, 2}, kFreeze{kIce, 9, 2, 1, 18}, kSlash{kCut, 1, 1, 0, 2}, kSever{kCut, 5, 4, 1, 20};
+ // A throw has a cinematic too, but it is no Big Bang Attack: whoever does it, the stone of the floor dents one plate and some chips fly. It never bleeds.
+ inline constexpr Blow kThrow{kHeavy, 2, 1, 0, 3};
++inline constexpr Blow kCrush{kHeavy, 5, 1, 1, 22, kOnHead};  // the Pegasus Rolling Crush drives the head into the floor
+ 
+ inline constexpr Knight kKnights[] = {
+-    {0, {.78f, .80f, .86f}, kPunch, kSmash, {kFinish, kFinish, kFinish}},                                             // Seiya
++    {0, {.78f, .80f, .86f}, kPunch, kSmash, {kFinish, kCrush, kFinish}},                                              // Seiya: Meteor, Rolling Crush, Comet
+     {1, {.30f, .55f, .45f}, kPunch, kSmash, {kFinish, kFinish, kFinish}},                                             // Shiryu
+     {2, {.70f, .80f, .90f}, kPunch, kFrost, {kFreeze, kFreeze, kFreeze}},                                             // Hyoga
+     {3, {.80f, .45f, .50f}, kPunch, kPunch, {kFinish, kStorm, kFinish}},                                              // Shun
+@@ -72,7 +77,7 @@
+     {16, {.66f, .68f, .74f}, kPunch, kSmash, {kFinish, kFinish, kFinish}},                                            // Marin
+     {17, {.50f, .40f, .62f}, kSlash, kShock, {kStorm, kStorm, kStorm}},                                               // Shaina
+     {18, {.86f, .64f, .24f}, kPunch, kSmash, {kFinish, kFinish, {kHeavy, 7, 4, 1, 28}}},                              // Dohko
+-    {19, {.88f, .66f, .24f}, kPunch, kSmash, {kFinish, kFinish, kFinish}},                                            // Seiya of Sagittarius
++    {19, {.88f, .66f, .24f}, kPunch, kSmash, {kFinish, kCrush, kFinish}},                                             // Seiya of Sagittarius: the same three
+     {20, {.62f, .55f, .72f}, kPunch, kSmash, {kFinish, kFinish, kFinish}},                                            // Misty
+     {21, {.58f, .60f, .66f}, kPunch, kSmash, {kFinish, kFinish, kFinish}},                                            // Sho
+     {22, {.66f, .60f, .46f}, kPunch, kSmash, {kFinish, kFinish, kFinish}},                                            // Daichi
+diff --git a/tests/armor_damage.cpp b/tests/armor_damage.cpp
+--- a/tests/armor_damage.cpp
++++ b/tests/armor_damage.cpp
+@@ -20,6 +20,7 @@
+         check(b->type < kTypes, "the type", k.id);
+         check(b->grows <= 15, "what it adds has 4 bits", k.id);
+         check(b->marks <= 15 && b->bleeds <= 1 && b->sheds <= 96, "marks, blood and pieces inside their pools", k.id);
++        check(b->zone == kOnTrunk || (b->zone == kOnHead && b->marks != 0), "a blow to the head leaves a mark there", k.id);
+         check(b->type != kMental || (b->marks == 0 && b->bleeds == 0 && b->sheds == 0), "an attack on the mind leaves nothing on the metal", k.id);
+     }
+     for (const float c : k.metal) check(c > 0.0f && c <= 1.0f, "the colour of the metal", k.id);
+@@ -40,6 +41,11 @@
+     check(milo.normal.type == kNeedle && milo.tech.type == kNeedle && milo.bba[1].type == kNeedle && milo.bba[2].type == kNeedle, "Milo leaves needles", 10);
+     check(milo.bba[1].marks == 6 && milo.bba[2].marks == 8, "6 and 8 needles in his Big Bang Attacks", 10);
+ 
++    for (const std::uint8_t seiya : {0, 19}) {
++        const Knight &k = knight(seiya);
++        check(k.bba[1].zone == kOnHead && k.bba[0].zone == kOnTrunk && k.bba[2].zone == kOnTrunk, "only the Rolling Crush goes to the head", seiya);
++    }
++
+     std::uint32_t last = 0;
+     for (int lost = 0; lost <= 100; ++lost) {
+         const std::uint32_t step = step_of(static_cast<float>(lost));

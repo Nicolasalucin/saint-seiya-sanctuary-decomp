@@ -5,14 +5,14 @@
 namespace clean {
 
 // FUN_001C7690: 1 si la palabra a0+88 no es 0. Confianza: alta.
-bool word_nonzero(Cpu &c, std::uint32_t offset) {
+bool word_nonzero_001C7690(Cpu &c, std::uint32_t offset) {
     set32(c.r[v0], ld32(argument(c, 0) + offset));
     cost(c, 3);
     return return_unsigned(c, c.r[v0].d[0] != 0 ? 1u : 0u);
 }
 
 // FUN_001C7880: pone en 0 las palabras +0, +4 y +8 y devuelve a0. Confianza: alta.
-bool clear_three_words_return_self(Cpu &c) {
+bool clear_three_words_return_self_001C7880(Cpu &c) {
     const std::uint32_t object = argument(c, 0);
     st32(object, 0u);
     st32(object + 4u, 0u);
@@ -27,7 +27,7 @@ bool clear_three_words_return_self(Cpu &c) {
 // hud_life_bar_set_life_001C9000: pone la vida de la barra +100 en *a1 recortada a [0, 200]. Si cambio y la barra no estaba
 // marcada (+120) con el contador +108 en 0 o menos, sale ahi; si no, borra la marca, guarda la vida anterior en +104 y pone
 // +108 en 0. Tiene un punto de corte cuando la vida queda en 0. Confianza: media en el sentido de +104/+108.
-bool set_life_bar_value(Cpu &c) {
+bool hud_life_bar_set_life_001C9000(Cpu &c) {
     constexpr std::uint32_t kMaxLife = 0x43480000u;  // 200.0
     const std::uint32_t bar = argument(c, 0);
     c.f[1] = ld32(c.r[a1].w[0]);
@@ -106,7 +106,7 @@ bool clock_expired(Cpu &c) {
 // FUN_00492750: carga las tablas de decimales del hud en 0x4680D0: (51, 64, 4032, 1.0, 462, 64, 4032, 1.0) y, desde
 // 0x468100, 24 valores entre 0, 0.1, 0.5, 0.9 y 1.0. v1 queda en 1.0. Confianza: alta en lo que hace; el uso de cada valor
 // no esta visto.
-bool load_hud_float_tables(Cpu &c) {
+bool load_hud_float_tables_00492750(Cpu &c) {
     constexpr std::uint32_t kOne = 0x3F800000u;
     constexpr std::uint32_t kNineTenths = 0x3F666666u;  // 0.9
     constexpr std::uint32_t kHalf = 0x3F000000u;

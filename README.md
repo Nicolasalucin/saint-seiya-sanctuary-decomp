@@ -1,6 +1,6 @@
-# Saint Seiya: The Sanctuary — port nativo para PC (v0.8.1, Beta Pública, Windows x64)
+# Saint Seiya: The Sanctuary — port nativo para PC (v0.9, Beta, Windows x64)
 
-> **Avance de la decompilación a C++20:** 2773 de 10786 funciones escritas a mano en C++ (25,7 %, `tools/re/progress.py`); el resto corre traducido automáticamente. El registro anterior queda en [saint-seiya-sanctuary-decomp-archivo](https://github.com/Nicolasalucin/saint-seiya-sanctuary-decomp-archivo) (archivado).
+> **Avance de la decompilación a C++20:** 6927 de 10786 funciones escritas a mano en C++ (64,2 %); el resto corre traducido automáticamente. El registro anterior queda en [saint-seiya-sanctuary-decomp-archivo](https://github.com/Nicolasalucin/saint-seiya-sanctuary-decomp-archivo) (archivado).
 
 Recompilación estática de la versión europea (PAL) de *Saint Seiya: The Sanctuary* (PlayStation 2, `SLES-53201`) a un programa nativo
 de Windows, construida sobre [`ps2-native-recomp`](https://github.com/exoteric33/ps2-native-recomp).
@@ -8,7 +8,7 @@ de Windows, construida sobre [`ps2-native-recomp`](https://github.com/exoteric33
 Código fuente y descargas: <https://github.com/Nicolasalucin/saint-seiya-sanctuary-decomp>
 
 **Es una beta pública: se puede jugar, pero falta probarla en muchos equipos.** Notas de esta versión, paso a paso y problemas
-conocidos: [`docs/RELEASE_v0.8.md`](docs/RELEASE_v0.8.md). Ver también el [roadmap](#roadmap).
+conocidos: [`docs/RELEASE_v0.9.md`](docs/RELEASE_v0.9.md). Ver también el [roadmap](#roadmap).
 
 ## Modos de juego
 
@@ -43,13 +43,17 @@ Los valores de referencia están en `config/reference.json`. Otras versiones del
 
 ## Requisitos
 
-- Windows 10 u 11 de 64 bits y un procesador con **AVX2** (Intel desde 2013, AMD desde 2015): `saintseiya.exe` viene compilado así.
-- Una placa de video con Direct3D 12, Vulkan 1.1 u OpenGL 3.3. Con OpenGL el juego se dibuja por software (en el procesador) y la
-  placa solo muestra la imagen: anda en equipos viejos o de gama baja, pero más lento.
+- Windows 10 u 11 de 64 bits y un procesador con **SSE4.1** (Intel desde 2008, AMD desde 2011). `saintseiya.exe` usa AVX2 y, si tu procesador no lo tiene,
+  abre solo `saintseiya_sse41.exe`: los dos tienen que quedar en la misma carpeta.
+- Una placa de video con alguna de estas opciones:
+  - **Direct3D 12 o Vulkan:** lo recomendado. Es lo único que admite el mod de gráficos (brillo, daño y sangre).
+  - **OpenGL 3.3 o GDI:** el procesador dibuja todo, mucho más lento.
+  - **OpenGL 1.1** (launcher, **Video**, Renderizador **GL 1.1**): experimental, para placas muy viejas. Dibuja la placa, con una imagen
+    menos fiel. Hay que elegirlo a mano: **Auto** no llega hasta ahí. No se probó en una placa que solo tenga OpenGL 1.1.
 - Unos 2 GB libres para los archivos del juego que se copian de tu imagen (`assets/`, una sola vez).
 - Nada más: ni Git, ni Python, ni compiladores, ni conexión a internet (solo ONLINE la usa).
 
-Probado en la PC de desarrollo (i7-7500U, GeForce 940MX, Windows 10/11).
+La v0.9 se probó en una sola PC: Ryzen 5 6600U con Radeon integrada y Windows 11.
 
 ## Cómo jugar
 
@@ -63,7 +67,8 @@ Las opciones se guardan en `saves/saintseiya.ini` en cuanto las cambiás, y el j
 
 | Pestaña | Opciones |
 |---|---|
-| **Video** | Modo (Ventana / Pantalla completa), relación de aspecto (4:3 Original / 16:9 Panorámico), resolución interna (1x Nativa / 2x / 3x / 4x), velocidad (50 FPS Original / 60 FPS), mostrar contador de FPS, renderizador (Auto / Vulkan / Direct3D 12 / OpenGL 3.3) |
+| **Video** | Modo (Ventana / Pantalla completa), relación de aspecto (4:3 Original / 16:9 Panorámico), resolución interna (1x Nativa / 2x / 3x / 4x), velocidad (50 FPS Original / 60 FPS), renderizador (Auto / Vulkan / DX12 / GL 3.3 / GDI / GL 1.1), mostrar contador de FPS |
+| **Mod de gráficos** | Brillo de las armaduras y su intensidad, daño de las armaduras y sangre, cada uno por separado |
 | **Audio y Mods** | Audio HD, texturas personalizadas (`mods/textures`), audio y subtítulos personalizados (las demás carpetas de `mods/`) |
 | **Controles** | Indica si hay un mando conectado, la tabla de teclas del jugador 1 (pulsá una fila y después la tecla nueva) y «Jugador 2 en teclado» |
 
@@ -72,9 +77,9 @@ Con «Jugador 2 en teclado» y un mando conectado, el mando es el jugador 1 y el
 
 Si el juego se cierra con un error, el launcher lo avisa; el registro queda en `saves/saintseiya.log`.
 
-**Renderizador.** En Auto el juego usa WebGPU sobre Direct3D 12 o Vulkan y, si no encuentra una placa que sirva, pasa solo a OpenGL 3.3
-con dibujo por software. Se puede forzar desde el launcher, con `saintseiya.exe --backend auto|vulkan|dx12|opengl`, con la variable
-`PS2_GPU_BACKEND=vulkan|dx12|opengl` o con `graficos = ...` en `saves/saintseiya.ini`.
+**Renderizador.** En Auto el juego usa Direct3D 12 o Vulkan y, si no encuentra una placa que sirva, pasa solo a OpenGL 3.3 con dibujo
+por software. Se puede forzar desde el launcher, con `saintseiya.exe --backend auto|vulkan|dx12|opengl|gdi|gl1`, con la variable
+`PS2_GPU_BACKEND` o con `graficos = ...` en `saves/saintseiya.ini`.
 
 ## `saintseiya.exe`
 
@@ -226,12 +231,12 @@ cada dos. La mejora es chica. Medido solo en una i7-7500U, en ventana y con entr
 de 31 a 34 cuadros por segundo en la GeForce 940MX (dos corridas) y de 12,5 a 14 en la Intel HD 620 (una corrida); en otra ruptura no mejoró.
 En la HD 620 los menús 3D siguen en unos 17. Detalle en [docs/OPCIONES-DE-JUEGO.md](docs/OPCIONES-DE-JUEGO.md).
 
-## Problemas conocidos (v0.8)
+## Problemas conocidos (v0.9)
 
 - **Micro-tirones al romperse los pilares del escenario.** Están diagnosticados: los provocan los 39 microprogramas de VU1 que el juego
-  usa para el polvo y los trozos, que hoy se ejecutan en el procesador. Se corrigen en la **v0.9** (los microprogramas pasan a la GPU).
+  usa para el polvo y los trozos, que hoy se ejecutan en el procesador. Pasarlos a la GPU estaba anunciado para la v0.9 y sigue pendiente.
   Mientras tanto, en `ps2run` y en placas de entrada ayuda el modo `fast` o `--light-particles` (ver arriba).
-- Lista completa en [`docs/RELEASE_v0.8.md`](docs/RELEASE_v0.8.md#problemas-conocidos-known-issues).
+- Lista completa en [`docs/RELEASE_v0.9.md`](docs/RELEASE_v0.9.md#problemas-conocidos-known-issues).
 
 ## Alcance y limitaciones
 
@@ -260,6 +265,10 @@ En la HD 620 los menús 3D siguen en unos 17. Detalle en [docs/OPCIONES-DE-JUEGO
 
 El orden puede cambiar y no hay fechas comprometidas.
 
+**Hecho (v0.9)**
+- [x] Funciona en procesadores sin AVX2 (SSE4.1) y suma OpenGL 1.1, experimental, para placas muy viejas.
+- [x] Mod de gráficos con tres interruptores: brillo de las armaduras con intensidad, daño y sangre.
+
 **Hecho (v0.8.1)**
 - [x] OpenGL 3.3/4.0 como respaldo con dibujo por software y selector de renderizador en el launcher.
 
@@ -267,7 +276,7 @@ El orden puede cambiar y no hay fechas comprometidas.
 - [x] Modo Historia jugable, Versus con 1P vs 2P (`--teclado-2p`), ONLINE con sala por código y 3v3 Team Battle.
 - [x] Extractor que comprueba SHA-256, SHA-1 y MD5 de `SLES_532.01` antes de copiar nada.
 
-**Próxima (v0.9)**
+**Próxima**
 - [ ] Los 39 microprogramas de VU1 en la GPU: sin micro-tirones al romperse los pilares.
 
 **Hecho (v0.5.0)**
@@ -325,11 +334,11 @@ python -m unittest discover -s tests -p "test_*.py"
 Native Windows x64 port of the European (PAL) release of *Saint Seiya: The Sanctuary* (PS2, `SLES-53201`) by static recompilation, built on
 `ps2-native-recomp` (MIT). **No game data is included or distributed.** Since v0.8 the package ships a prebuilt `saintseiya.exe`, which contains the disc's executable
 translated to x86-64 (a derivative of the game); it needs your own verified disc image (PCSX2 CRC `BE2213F9`), from which `launcher.exe`
-copies the game data in one step. Requires a CPU with AVX2; no developer tools are needed.
+copies the game data in one step. Requires a CPU with SSE4.1: `saintseiya.exe` uses AVX2 and opens `saintseiya_sse41.exe` by itself on CPUs without it. Direct3D 12 or Vulkan is recommended; OpenGL 3.3, GDI and an experimental OpenGL 1.1 renderer are available. No developer tools are needed.
 `saintseiya.exe` adds frame interpolation (`F8`, frame cap `F7`), 16:9 everywhere (`F9` menus, `F10` aspect, `F11` fullscreen), 1v1 **ONLINE** inside
 the Thousand Days Battle menu (direct connection, UDP port 47201, no room password; tested only between two copies on one PC) and a `mods/` folder for
-voice packs (`.wav`, `.ogg`) and HD textures (`.png`); `--export-mod-base` writes templates from your own copy. The launcher has three tabs (Video, Audio & Mods, Controls with keyboard remapping).
+voice packs (`.wav`, `.ogg`) and HD textures (`.png`); `--export-mod-base` writes templates from your own copy. The launcher has four tabs (Video, Graphics mod, Audio & Mods, Controls with keyboard remapping).
 `ps2run.exe` (developer build, not shipped) has a `normal` mode that is bit-exact against this port's own reference captures (comparison with PCSX2 is only partial) and a non-exact `fast` mode, HD audio,
 16:9, texture dump/replacement, custom audio, an optional Latin American Spanish text option, and `--smooth-fps`, which keeps gameplay and audio at original speed with frame caps of 60 or higher
-(it does not add displayed frames). v0.8 is a public beta (Story, Versus with `--teclado-2p` for 1P vs 2P on one gamepad, 3v3 Team Battle and Online); known issue: micro-stutters when stage pillars break, caused by 39 VU1 microprograms, fixed in v0.9. Windows only (no Linux, macOS or Android builds yet) and lightly tested; known slowdowns on low-end GPUs. See the roadmap above. Licensed under GPL-3.0.
+(it does not add displayed frames). v0.9 is a beta (Story, Versus with `--teclado-2p` for 1P vs 2P on one gamepad, 3v3 Team Battle and Online); known issue: micro-stutters when stage pillars break, caused by 39 VU1 microprograms, not fixed yet. Windows only (no Linux, macOS or Android builds yet) and lightly tested; known slowdowns on low-end GPUs. See the roadmap above. Licensed under GPL-3.0.
 The documentation is written in Spanish.

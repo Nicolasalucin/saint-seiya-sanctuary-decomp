@@ -1,0 +1,77 @@
+--- a/runtime/src/gs/gpu/gpu.cpp
++++ b/runtime/src/gs/gpu/gpu.cpp
+@@ -6443,18 +6443,19 @@
+     b.prims.append(rec, kPrimWords);
+     if (g_live && gs::armor_sheen()) {  // the corners' normals go beside the records; only a strip's triangles have them (vu_native.cpp)
+         const bool strip = count == 3 && !fst && (v[0].v & v[1].v & v[2].v) >> 31;
+-        b.normals.push_back(strip ? (v[0].v & 0xFFFFu) | v[1].v << 16 : 0u);
+-        b.normals.push_back(strip ? v[2].v & 0xFFFFu : 0u);
++        std::uint32_t words[7] = {strip ? (v[0].v & 0xFFFFu) | v[1].v << 16 : 0u, strip ? v[2].v & 0xFFFFu : 0u};
++        std::size_t n = 2;
+         if (gs::armor_damage() || gs::bba_blood()) {  // and the damage of each corner: its word in u and 15 bits over v (vu_native.cpp)
+             const bool hurt = strip && (v[0].u & v[1].u & v[2].u) >> 31;
+-            for (int k = 0; k < 3; ++k) b.normals.push_back(hurt ? v[k].u : 0u);
+-            b.normals.push_back(hurt ? (v[0].v >> 16 & 0x7FFFu) | (v[1].v >> 16 & 0x7FFFu) << 15 : 0u);
++            for (int k = 0; k < 3; ++k) words[n++] = hurt ? v[k].u : 0u;
++            words[n++] = hurt ? (v[0].v >> 16 & 0x7FFFu) | (v[1].v >> 16 & 0x7FFFu) << 15 : 0u;
+             // The third z; whether its corners hang from more than one bone; and which marks it has (wear, vu_wounds.inc)
+             const bool mixed = v[0].wear[0] != v[1].wear[0] || v[0].wear[0] != v[2].wear[0];
+-            b.normals.push_back(hurt ? (v[2].v >> 16 & 0x7FFFu) | (mixed ? 0x8000u : 0u) | static_cast<std::uint32_t>(v[2].wear[1]) << 16 |
+-                                           static_cast<std::uint32_t>(v[2].wear[2]) << 24
+-                                     : 0u);
++            words[n++] = hurt ? (v[2].v >> 16 & 0x7FFFu) | (mixed ? 0x8000u : 0u) | static_cast<std::uint32_t>(v[2].wear[1]) << 16 |
++                                    static_cast<std::uint32_t>(v[2].wear[2]) << 24
++                              : 0u;
+         }
++        b.normals.insert(b.normals.end(), words, words + n);  // together: one check of the room for each shape
+     }
+     // Every kStreamStep shapes of a big batch go to the tile helper at once (tiles.hpp), so its lists are mostly built when the batch ends.
+     if (const std::size_t words = b.prims.size(); words % (kPrimWords * tiles::kStreamStep) == 0) {
+--- a/runtime/src/gs/gpu/hwdraw.cpp
++++ b/runtime/src/gs/gpu/hwdraw.cpp
+@@ -4617,6 +4617,16 @@
+     for (std::uint32_t p = 0; p < 512; ++p)
+         if (pg[p]) pgseq[p] = e;
+ }
++// The first word of group g (entries 16 g to 16 g + 15) of a 256-entry palette, in words from its base: the group is one row of
++// 8 entries at x = 0 or 8 and the row under it, which is a column of 64 bytes of a PSMCT32 block.
++static std::uint32_t group_word(std::uint32_t g) {
++    static const std::array<std::uint32_t, 16> first = [] {
++        std::array<std::uint32_t, 16> t;
++        for (std::uint32_t k = 0; k < 16; ++k) t[k] = ps2::gs::address32(0, 1, (k & 1u) * 8, (k >> 1) * 2) >> 2 & ~15u;
++        return t;
++    }();
++    return first[g & 15u];
++}
+ // A palette load into slot `to` (the entries come from the record of memory as it is now; the other entries of the slot stay what the slot `from` held).
+ void pal_clut(std::uint32_t from, std::uint32_t to, std::uint32_t cbp, std::uint32_t cpsm, std::uint32_t csm, std::uint32_t csa, bool eight) {
+     using namespace pal;
+@@ -4635,23 +4645,12 @@
+     }
+     bool all = true;
+     for (std::uint32_t g = 0; g < entries / 16; ++g) {
++        // The 16 entries of a group are one column of the block (8 x 2 pixels): 16 words in a row, in some order, inside one page
++        const std::uint32_t first = (cbp * 64 + group_word(g)) & (kWords - 1);
+         std::uint8_t lo = 255, hi = 0;
+-        bool known = true;
+-        for (std::uint32_t k = g * 16; k < g * 16 + 16; ++k) {
+-            std::uint32_t x, y;
+-            if (eight) {
+-                const std::uint32_t j = (k & ~0x18u) | ((k & 0x08u) << 1) | ((k & 0x10u) >> 1);
+-                x = j & 15u, y = j >> 4;
+-            } else {
+-                x = k & 7u, y = k >> 3;
+-            }
+-            const std::uint32_t w = (ps2::gs::address32(cbp, 1, x, y) >> 2) & (kWords - 1);
+-            if (!word_known(w)) {
+-                known = false;
+-                break;
+-            }
+-            lo = std::min(lo, walpha[w]), hi = std::max(hi, walpha[w]);
+-        }
++        std::uint32_t oldest = ~0u;
++        for (std::uint32_t w = first; w < first + 16; ++w) oldest = std::min(oldest, wseq[w]), lo = std::min(lo, walpha[w]), hi = std::max(hi, walpha[w]);
++        const bool known = oldest > pgseq[(first >> 11) & 511u];
+         Grp &t = d.g[eight ? g : (csa & 15u)];
+         t.known = known ? 1 : 0, t.lo = known ? lo : 0, t.hi = known ? hi : 255;
+         all = all && known;

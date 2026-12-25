@@ -1,0 +1,67 @@
+--- a/runtime/src/gs/gpu/hwdraw.wgsl
++++ b/runtime/src/gs/gpu/hwdraw.wgsl
+@@ -458,17 +458,17 @@
+     if (part != 0u) {  // PS2_BBA_BLOOD and the plates that come off
+         bare = true;
+         let q = in.dmg.xy / 8.0;
+-        let ink = mix(vec3<f32>(0.302, 0.024, 0.043), vec3<f32>(0.510, 0.063, 0.090), clamp(in.col.y / 255.0, 0.0, 1.0));  // dark crimson
++        let ink = mix(vec3<f32>(0.500, 0.006, 0.026), vec3<f32>(0.740, 0.018, 0.046), clamp(in.col.y / 255.0, 0.0, 1.0));  // crimson, clear of the dust and of a grey floor
+         if (part == 1u) {  // a drop: round ahead, a fine tail behind, soft at its border
+             let half = select(pow(clamp((q.x + 1.0) / 1.5, 0.0, 1.0), 2.0), sqrt(max(1.0 - pow((q.x - 0.5) / 0.5, 2.0), 0.0)), q.x > 0.5);
+-            wound_k = (1.0 - smoothstep(0.55, 1.0, abs(q.y) / max(half, 0.02))) * clamp(in.col.x / 255.0, 0.0, 1.0);
+-            wound_rgb = ink * (1.0 - 0.35 * abs(q.y)) + 0.16 * smoothstep(0.35, 0.0, length(q - vec2<f32>(0.45, -0.35)));
++            wound_k = (1.0 - smoothstep(0.68, 1.0, abs(q.y) / max(half, 0.02))) * clamp(in.col.x / 255.0, 0.0, 1.0);
++            wound_rgb = ink * (1.0 - 0.35 * abs(q.y)) + vec3<f32>(0.20, 0.09, 0.08) * smoothstep(0.35, 0.0, length(q - vec2<f32>(0.45, -0.35)));
+         } else if (part == 3u) {  // a stain on the floor
+             let seed = in.col.y;
+             let wavy = noise(vec3<f32>(q * 2.3 + 40.0, seed)) - 0.5 + 0.5 * (noise(vec3<f32>(q * 6.0 + 60.0, seed)) - 0.5);
+             let r = length(q) + 0.75 * wavy;
+             wound_k = (1.0 - smoothstep(0.52, 0.66, r)) * smoothstep(1.0, 0.9, length(q)) * clamp(in.col.x / 255.0, 0.0, 1.0);
+-            wound_rgb = ink * mix(0.42, 0.62, smoothstep(0.25, 0.6, r));  // darker where it is deep
++            wound_rgb = ink * mix(0.56, 0.80, smoothstep(0.25, 0.6, r));  // darker where it is deep
+         } else {  // a plate: its facets come lit (vu_wounds.inc), brighter at the broken edge
+             wound_k = clamp(q.y, 0.0, 1.0);
+             wound_rgb = in.col.xyz / 255.0 * (0.90 + 0.45 * smoothstep(0.72, 0.95, q.x));
+--- a/runtime/src/vu_wounds.inc
++++ b/runtime/src/vu_wounds.inc
+@@ -155,7 +155,7 @@
+         float dir[3] = {(unit_hash(h ^ 2u) * 2.0f - 1.0f) * 1.3f - 0.65f * f.toward[0], -0.12f - 0.62f * unit_hash(h ^ 3u),
+                         (unit_hash(h ^ 4u) * 2.0f - 1.0f) * 1.3f - 0.65f * f.toward[2]};
+         unit3(dir);
+-        d.size = d.kind == 0 ? 0.05f + 0.07f * s : d.kind == 1 ? 0.10f + 0.10f * s : 0.20f + 0.10f * s;
++        d.size = d.kind == 0 ? 0.08f + 0.09f * s : d.kind == 1 ? 0.15f + 0.15f * s : 0.28f + 0.14f * s;
+         d.life = d.kind == 0 ? static_cast<std::uint16_t>(12.0f + 16.0f * unit_hash(h ^ 6u)) : 200;
+         d.floor = ground(f);
+         for (int k = 0; k < 3; ++k)
+@@ -167,7 +167,7 @@
+ void stain(const Drop &d) {
+     Stain &s = g_stains[g_stain++ % kStains];
+     const std::uint32_t h = mix32(++g_salt * 15485863u);
+-    const float size = d.size * (d.kind == 2 ? 3.4f : 2.2f) * (0.8f + 0.5f * unit_hash(h)), flat = std::hypot(d.v[0], d.v[2]);
++    const float size = d.size * (d.kind == 2 ? 2.8f : 1.8f) * (0.8f + 0.5f * unit_hash(h)), flat = std::hypot(d.v[0], d.v[2]);
+     const float x = flat > 1e-3f ? d.v[0] / flat : 1.0f, z = flat > 1e-3f ? d.v[2] / flat : 0.0f;
+     const float along = size * (1.0f + std::min(1.0f, flat * 0.06f));
+     s = Stain{{d.p[0], d.floor, d.p[2]}, {x * along, z * along}, {-z * size, x * size}, 0, kStainLife, h};
+@@ -657,11 +657,11 @@
+     const float trail = d.kind == 0 ? 0.012f : d.kind == 1 ? 0.034f : 0.026f;
+     for (int i = 0; i < 3; ++i) p[i] = d.p[i] + g_debris.axis[0][i] * size, tail[i] = d.p[i] - d.v[i] * trail;
+     if (!project(d.p, s) || !project(p, e) || !project(tail, behind)) return;
+-    const float wide = std::clamp(std::hypot(e[0] - s[0], e[1] - s[1]), 0.8f, 24.0f), run = std::hypot(s[0] - behind[0], s[1] - behind[1]);
++    const float wide = std::clamp(std::hypot(e[0] - s[0], e[1] - s[1]), 1.2f, 24.0f), run = std::hypot(s[0] - behind[0], s[1] - behind[1]);
+     float ux = 0.0f, uy = 1.0f;
+     if (run > 0.3f) ux = (s[0] - behind[0]) / run, uy = (s[1] - behind[1]) / run;
+     // Drawn out along the way it goes on the screen, and no more than a drop holds: slow, it is round
+-    const float front = 1.1f * wide, back = std::clamp(run, front, 4.5f * wide), alpha = d.kind == 0 ? 0.55f * (1.0f - life) : 0.95f;
++    const float front = 1.1f * wide, back = std::clamp(run, front, 4.5f * wide), alpha = d.kind == 0 ? 0.80f * (1.0f - life * life) : 1.0f;
+     const float tone = unit_hash(static_cast<std::uint32_t>(&d - g_drops) * 97u + d.life);
+     float c[4][4];
+     for (int k = 0; k < 4; ++k) {  // x along the flight, 1 at the head; y across
+@@ -674,7 +674,7 @@
+ 
+ void draw_stain(const Stain &s, gs::Vertex *out, std::uint32_t &n) {
+     const float grow = 0.55f + 0.45f * std::min(1.0f, (s.age + 2.0f) / 7.0f);
+-    const float alpha = 0.78f * std::min(1.0f, static_cast<float>(s.life - s.age) / static_cast<float>(kStainFade));
++    const float alpha = 0.88f * std::min(1.0f, static_cast<float>(s.life - s.age) / static_cast<float>(kStainFade));
+     float c[4][4];
+     for (int k = 0; k < 4; ++k) {
+         const float a = (k & 1) != 0 ? grow : -grow, b = k < 2 ? -grow : grow;

@@ -16,6 +16,10 @@ cd "$SS_ROOT"
 # Sondas de la traducción (eerecomp --probes; runtime/src/probe_hooks.cpp del parche defer-8x8): la lista versionada manda
 mkdir -p games/saintseiya
 cp "$here/config/probes.txt" games/saintseiya/probes.txt
+# Perfil del runtime (clang lo usa para ordenar el codigo; CMakeLists.txt del parche pc2-pgo; PS2_PGO=0 compila sin el)
+if [ -f "$here/config/pgo/runtime.proftext" ]; then
+  mkdir -p runtime/pgo && cp "$here/config/pgo/runtime.proftext" runtime/pgo/runtime.proftext
+fi
 # Funciones reescritas a mano: lista de enganches y codigo (apagado al correr salvo PS2_OVERRIDES; parche function-overrides)
 # El paquete publicado no los trae: sin ellos queda la version vacia del parche.
 if [ -f "$here/src/overrides/overrides.cpp" ]; then
@@ -35,5 +39,23 @@ if [ -f "$here/src/overrides/overrides.cpp" ]; then
       cat "$here/config/overrides.txt" "$here/config/overrides_manual.txt" | awk '!seen[$0]++' > games/saintseiya/overrides.txt
     fi
   fi
+  # overrides.cpp partido en 10 unidades (parche overrides-split, ~28 min -> ~2 min con 10 hilos):
+  # overrides.cpp queda como la unidad 0 y overrides_part_*.cpp como las demas
+  rm -f runtime/src/overrides_part_*.cpp
+  PYTHONUTF8=1 python "$here/tools/run/split_overrides.py" "$here/src/overrides" runtime/src 10
+fi
+# Sonido del IOP traducido a C++ en esta PC (docs/C1_NATIVO_SSD.md): se usa solo al correr con PS2_NATIVE_IOP=<grupos>
+# (ssd, cri_adxi, pad, mc, o all). Es codigo derivado de los modulos del disco: no se versiona. PS2_NATIVE_IOP_BUILD=0 compila
+# sin el; si falta algo, tambien.
+iop=games/saintseiya/iop/MODULES
+if [ "${PS2_NATIVE_IOP_BUILD:-1}" != 0 ] && [ -f runtime/src/iop/native.hpp ] \
+  && PYTHONUTF8=1 python -I scripts/disc.py extract "$SS_ISO" games/saintseiya/iop \
+    MODULES/{LIBSD,SSD,RSSD,CRI_ADXI,PADMAN,SIO2MAN,SIO2D,DBCMAN,MC2/MC2_D}.IRX >/dev/null \
+  && PYTHONUTF8=1 python "$here/tools/run/iop_native.py" runtime/src/iop/native_modules.cpp \
+    "ssd=$iop/LIBSD.IRX,$iop/SSD.IRX,$iop/RSSD.IRX" "cri_adxi=$iop/CRI_ADXI.IRX" \
+    "pad=$iop/PADMAN.IRX,$iop/SIO2MAN.IRX,$iop/SIO2D.IRX,$iop/DBCMAN.IRX" "mc=$iop/MC2/MC2_D.IRX"; then :
+else
+  echo "[ss-port] sin modulos del IOP traducidos: PS2_NATIVE_IOP no tendra efecto" >&2
+  rm -f runtime/src/iop/native_modules.cpp
 fi
 exec bash scripts/port.sh saintseiya "$SS_ISO" --native-only "$@"

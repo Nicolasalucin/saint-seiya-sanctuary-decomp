@@ -32,8 +32,9 @@ public:
     static constexpr double kEvery = 0.25, kTimeout = 6.0, kJoinTimeout = 30.0, kPunchEvery = 0.5, kAskEvery = 1.0;
     static constexpr int kAsks = 5;
 
-    // `host` vacio: crea la sala. Con direccion: se une a esa.
-    Lobby(Link &link, std::uint64_t build, std::uint64_t state, std::optional<Address> host, double now);
+    // `host` vacio: crea la sala. Con direccion: se une a esa. `characters`: el resumen de mods/characters (0 sin ninguno). Va aparte de `build`
+    // para que quien no tiene los mismos lea OTHER CHARACTERS en vez de no encontrar la sala.
+    Lobby(Link &link, std::uint64_t build, std::uint64_t state, std::optional<Address> host, double now, std::uint64_t characters = 0);
 
     void poll(double now);  // recibe y contesta; llamarlo seguido
     void leave();           // avisa y termina
@@ -74,7 +75,7 @@ private:
     void drop(const std::string &why);
 
     Link &link_;
-    std::uint64_t build_, state_;
+    std::uint64_t build_, state_, characters_;
     bool hosting_;
     Stage stage_;
     End end_ = End::none;

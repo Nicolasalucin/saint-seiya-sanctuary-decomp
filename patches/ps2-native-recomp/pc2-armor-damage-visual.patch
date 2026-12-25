@@ -1,0 +1,437 @@
+diff --git a/runtime/src/vu_native.cpp b/runtime/src/vu_native.cpp
+--- a/runtime/src/vu_native.cpp
++++ b/runtime/src/vu_native.cpp
+@@ -440,18 +440,22 @@
+ 
+ struct Fighter {
+     std::uint32_t base = 0, id = 0, bba = 0, hits = 0;  // hits: the Big Bang Attacks it took
+-    float hp = 100.0f, last = -1.0f, root[3]{}, toward[3]{}, height = 0.0f;  // toward: the rival, flat; height: the mean of its vertices
++    float hp = 100.0f, last = -1.0f, root[3]{}, toward[3]{}, height = 0.0f, top = 0.0f;
++    float aim = 0.0f, lift = 0.6f;  // where on the trunk the pending blow lands: across, and how far up
++    std::uint32_t topframe = 0;  // toward: the rival, flat; height: the mean of its vertices
+     Mark marks[15]{};  // 240 bytes; the oldest goes first
+     float seen[15][3]{};  // where the vertex of each was in the world when it last passed
++    float downs[15][3]{};  // which way was down in the bone of each when it fell: the blood of Milo's holes runs that way
+     std::uint32_t count = 0, next = 0, blood = 0, seed = 0, drawn = ~0u;  // blood: the frame of the last Big Bang Attack it took, + 1
+     int pending = 0;  // packets left to find the vertex nearest the blow
+     bool spill = false;  // the blow that is pending also bleeds
+-    float best = -1e30f, at[3]{}, local[3]{}, spot[3]{};  // spot: where the blood flies from
++    float best = -1e30f, at[3]{}, local[3]{}, spot[3]{}, down[3]{};  // spot: where the blood flies from
+     std::uint16_t bone = 0;
+     std::uint8_t type = 1;
+ };
+ Fighter g_fighters[2];
+ std::uint32_t g_shown = 0;
++float g_widest = 0.0f;  // the largest place on a bone seen (PS2_ARMOR_DAMAGE_LOG): the shader gets it in -16 to 16
+ 
+ template <class T> T ram(std::uint32_t address) {
+     T value;
+@@ -492,6 +496,8 @@
+         if (big) ++f.hits;
+         if ((f.last >= 0.0f && f.hp < f.last - 0.01f) || big) {
+             f.pending = 48, f.best = -1e30f, f.type = rival.id == 10 ? 0 : 1;
++            const std::uint32_t h = mix32(g_frames.load() * 31u + f.next);  // the needles scatter over the trunk, both sides
++            f.aim = (static_cast<float>(h & 255u) / 127.5f - 1.0f) * 2.5f, f.lift = 0.95f + static_cast<float>(h >> 8 & 255u) / 850.0f;
+             f.spill = gs::bba_blood() && (big || gs::bba_blood() >= 2);  // 2: every blow bleeds (to look at it)
+         }
+         f.last = f.hp;
+@@ -505,9 +511,12 @@
+ 
+ namespace {
+ 
+-// Gives each vertex of a fighter's armour its damage code in `u`, under the top bit (12 bits, read in hwdraw.wgsl): a field of noise
+-// fixed to the surface (6), how near a blow (3), whether that was Milo's (1), and the stage of the damage by the life left (2). With
+-// PS2_BBA_BLOOD, adds the drops and splinters of a Big Bang Attack as triangles after the strip, and moves the draw bytes behind them.
++// Gives each vertex of a fighter's armour its damage under the top bit of `u` and over the normal in `v` (read in hwdraw.wgsl): where it
++// is, 13 bits for each of x and y in u and z in v, a 256th of a unit from -16; then in u from bit 26 the stage by the life left (2),
++// whether the nearest blow was not Milo's (1) and whether the place is taken from that blow (1), and in v from bit 29 what it is (0 the
++// armour, 1 a drop, 2 a splinter). Near a blow the place is measured from it, with y down as it was when it fell; else it is the place
++// on the bone, so the cracks the shader draws from it stay put. With PS2_BBA_BLOOD, adds the drops and splinters of a Big Bang Attack as
++// triangles after the strip, and moves the draw bytes behind them.
+ std::uint32_t wounds(gs::Vertex *vertices, std::uint32_t n, bool two, std::uint32_t top, const float *right) {
+     if (!fight()) return n;
+     const auto at = [](std::uint32_t q) { return reinterpret_cast<const float *>(qw(g_vu1_mem, q)); };
+@@ -531,53 +540,71 @@
+     Fighter &f = g_fighters[d[1] < d[0] ? 1 : 0];
+     static const bool log = std::getenv("PS2_ARMOR_DAMAGE_LOG") != nullptr;
+     if (log && (g_shown++ % 401) == 0)
+-        std::fprintf(stderr, "[dano] cuadro %u luchador %d d=%.2f/%.2f v0=%.2f,%.2f,%.2f raiz=%.2f,%.2f,%.2f vida=%.1f id=%u bba=%u marcas=%u\n",
++        std::fprintf(stderr, "[dano] cuadro %u luchador %d d=%.2f/%.2f v0=%.2f,%.2f,%.2f raiz=%.2f,%.2f,%.2f vida=%.1f id=%u bba=%u marcas=%u golpes=%u "
++                     "local=%.2f fase=%u accion=%04X base=%08X\n",
+                      g_frames.load(), d[1] < d[0], std::sqrt(d[0]), std::sqrt(d[1]), world[0], world[1], world[2], f.root[0], f.root[1], f.root[2],
+-                     f.hp, f.id, f.bba, f.count);
++                     f.hp, f.id, f.bba, f.count, f.hits, g_widest, ram<std::uint32_t>(ram<std::uint32_t>(0x4EE0C8)), ram<std::uint16_t>(f.base + 16818), f.base);
+     f.height += 0.05f * (world[1] - f.height);
++    if (f.topframe != g_frames.load()) f.topframe = g_frames.load(), f.top *= 0.98f;  // the highest point seen of late, over the feet (y down), let go slowly when it crouches
+     const std::uint32_t stage = std::min<std::uint32_t>(3u, (f.hp < 25.0f ? 3u : f.hp < 50.0f ? 2u : f.hp < 75.0f ? 1u : 0u) + f.hits);
+     const bool damage = gs::armor_damage() != 0;
+     for (std::uint32_t k = 0; k < n; ++k) {
+         const std::uint16_t b = place(k, local, world);
+-        if (f.pending > 0) {  // the point of this fighter that faces its rival most, about the height of its middle
+-            const float score = (world[0] - f.root[0]) * f.toward[0] + (world[2] - f.root[2]) * f.toward[2] - 0.5f * std::fabs(world[1] - f.height);
++        if ((world[0] - f.root[0]) * (world[0] - f.root[0]) + (world[2] - f.root[2]) * (world[2] - f.root[2]) < 4.0f)
++            f.top = std::min(f.top, world[1] - f.root[1]);  // the head over the feet: hands thrown up and horns out to the side are not
++        if (f.pending > 0) {  // the point of the chest that faces the rival: a hand or a foot thrown at it is not the body
++            const float dx = world[0] - f.root[0], dz = world[2] - f.root[2], ahead = dx * f.toward[0] + dz * f.toward[2];
++            const float score = std::min(ahead, 2.0f) - std::fabs(dx * f.toward[2] - dz * f.toward[0] - f.aim) - 2.0f * std::max(0.0f, std::sqrt(dx * dx + dz * dz) - 5.0f) -
++                                2.0f * std::fabs(world[1] - f.lift * f.height - (1.0f - f.lift) * f.root[1]);  // the trunk: a little over the middle of its vertices (the top has horns and crests)
+             if (score > f.best) {
+                 f.best = score, f.bone = b;
+-                for (int i = 0; i < 3; ++i) f.local[i] = local[i], f.at[i] = world[i];
++                for (int i = 0; i < 3; ++i) f.local[i] = local[i], f.at[i] = world[i], f.down[i] = at(b + 35 + i)[1];
++                const float length = std::sqrt(f.down[0] * f.down[0] + f.down[1] * f.down[1] + f.down[2] * f.down[2]);
++                for (float &x : f.down) x = length > 1e-6f ? x / length : 0.0f;
+             }
+         }
+         if (!damage) continue;
+-        // Low waves in the bone's own space, a quarter of the hash of the vertex: the cracks and the burns stay where they are
+-        const float phase = static_cast<float>(b) * 0.37f;
+-        const float wave = 0.5f + 0.25f * std::sin(2.1f * local[0] + 1.7f * local[1] + phase) * std::sin(1.9f * local[1] - 2.3f * local[2] + 1.3f * phase) +
+-                           0.2f * std::sin(2.7f * local[2] + 1.3f * local[0] - phase);
+-        std::uint32_t bits;
+-        std::memcpy(&bits, &local[0], 4);
+-        const float field = std::clamp(0.75f * wave + 0.25f * unit_hash(bits ^ static_cast<std::uint32_t>(b) * 0x9E3779B9u), 0.0f, 1.0f);
+-        float near = 0.0f;
+-        std::uint32_t kind = 1;
++        if (log) g_widest = std::max({g_widest, std::fabs(local[0]), std::fabs(local[1]), std::fabs(local[2])});
++        std::uint32_t nearest = ~0u;
++        float reach = 4.0f * 4.0f;  // a blow's marks end at 3.9 from it (hwdraw.wgsl draws them 2.2 times larger): past this the place is the bone's
+         for (std::uint32_t j = 0; j < f.count; ++j) {
+             const Mark &m = f.marks[j];
+             if (m.bone != b) continue;
+             float dl = 0.0f, dw = 0.0f;
+             for (int i = 0; i < 3; ++i) dl += (local[i] - m.p[i]) * (local[i] - m.p[i]), dw += (world[i] - f.seen[j][i]) * (world[i] - f.seen[j][i]);
+-            const float r = m.radius / 100.0f;
+             if (dl < 1e-10f) std::memcpy(f.seen[j], world, sizeof world);  // its own vertex
+-            else if (dw > 9.0f * r * r) continue;  // the same bone place in another packet is another bone
+-            const float s = 1.0f - std::sqrt(dl) / r;
+-            if (s > near) near = s, kind = m.type;
+-        }
+-        const std::uint32_t mark = static_cast<std::uint32_t>(std::lround(std::clamp(near, 0.0f, 1.0f) * 7.0f));
+-        if (!stage && !mark) continue;
+-        const std::uint32_t code = static_cast<std::uint32_t>(field * 61.0f + 0.5f) | mark << 6 | kind << 9 | stage << 10;
+-        vertices[k].u = 0x80000000u | code;
++            else if (dw > 9.0f) continue;  // the same bone place in another packet is another bone
++            if (dl < reach) reach = dl, nearest = j;
++        }
++        if (!stage && nearest == ~0u) continue;
++        float q[3] = {local[0], local[1], local[2]};
++        std::uint32_t kind = 1;
++        if (nearest != ~0u) {  // the place from the blow: across (e1), down and across again (e2)
++            const Mark &m = f.marks[nearest];
++            const float *d = f.downs[nearest], o[3] = {local[0] - m.p[0], local[1] - m.p[1], local[2] - m.p[2]};
++            float e1[3] = {1.0f, 0.0f, 0.0f};
++            if (std::fabs(d[0]) >= 0.9f) e1[0] = 0.0f, e1[2] = 1.0f;
++            const float along = e1[0] * d[0] + e1[1] * d[1] + e1[2] * d[2];
++            for (int i = 0; i < 3; ++i) e1[i] -= along * d[i];
++            const float length = std::sqrt(e1[0] * e1[0] + e1[1] * e1[1] + e1[2] * e1[2]);
++            for (float &x : e1) x /= length;
++            const float e2[3] = {d[1] * e1[2] - d[2] * e1[1], d[2] * e1[0] - d[0] * e1[2], d[0] * e1[1] - d[1] * e1[0]};
++            q[0] = o[0] * e1[0] + o[1] * e1[1] + o[2] * e1[2], q[1] = o[0] * d[0] + o[1] * d[1] + o[2] * d[2], q[2] = o[0] * e2[0] + o[1] * e2[1] + o[2] * e2[2];
++            kind = m.type;
++        }
++        std::uint32_t at13[3];
++        for (int i = 0; i < 3; ++i) at13[i] = static_cast<std::uint32_t>(std::clamp<long>(std::lround((q[i] + 16.0f) * 256.0f), 0L, 8191L));
++        const std::uint32_t flags = stage | kind << 2 | (nearest != ~0u ? 8u : 0u);
++        vertices[k].u = 0x80000000u | at13[0] | at13[1] << 13 | flags << 26;
++        vertices[k].v = (vertices[k].v & 0x8000FFFFu) | at13[2] << 16;
+     }
+     if (f.pending > 0 && --f.pending == 0) {
+         if (damage) {
+             const std::uint32_t j = f.next;
+             f.marks[j] = Mark{{f.local[0], f.local[1], f.local[2]}, f.bone, static_cast<std::uint8_t>(f.type == 0 ? 55 : 70), f.type};
+-            std::memcpy(f.seen[j], f.at, sizeof f.at);
++            std::memcpy(f.seen[j], f.at, sizeof f.at), std::memcpy(f.downs[j], f.down, sizeof f.down);
+             f.next = (j + 1) % 15, f.count = std::min<std::uint32_t>(15u, f.count + 1);
++            if (log) std::fprintf(stderr, "[marca] cuadro %u tipo %u alto=%.2f tope=%.2f medio=%.2f\n", g_frames.load(), f.type, f.at[1] - f.root[1], f.top, f.height - f.root[1]);
+         }
+         if (f.spill) f.blood = g_frames.load() + 1, f.seed = mix32(f.seed + f.blood), std::memcpy(f.spot, f.at, sizeof f.at);
+     }
+@@ -619,8 +646,8 @@
+             v.z = seen ? static_cast<std::uint32_t>(s[2]) : 0u;
+             v.q = seen ? s[3] : model.q, v.s = uv_s * v.q, v.t = uv_t * v.q;
+             v.r = v.g = v.b = static_cast<std::uint8_t>(80 + (h >> (8 * c) & 47u));
+-            v.u = 0x80000000u | (drop ? 0xDFFu : 0xFFFu);  // all of field and mark: not armour
+-            v.v = 0x80000000u | 128u | 128u << 8;  // a normal that faces the camera
++            v.u = 0x80000000u | 4096u | 4096u << 13 | 7u << 26;  // not armour: the last stage, no blow of Milo
++            v.v = 0x80000000u | 128u | 128u << 8 | (4096u | (drop ? 1u : 2u) << 13) << 16;  // a normal that faces the camera
+             moved[n + i * 3 + c] = seen && c == 2;
+         }
+     }
+diff --git a/runtime/src/gs/gpu/gpu.cpp b/runtime/src/gs/gpu/gpu.cpp
+--- a/runtime/src/gs/gpu/gpu.cpp
++++ b/runtime/src/gs/gpu/gpu.cpp
+@@ -6377,10 +6377,11 @@
+         const bool strip = count == 3 && !fst && (v[0].v & v[1].v & v[2].v) >> 31;
+         b.normals.push_back(strip ? (v[0].v & 0xFFFFu) | v[1].v << 16 : 0u);
+         b.normals.push_back(strip ? v[2].v & 0xFFFFu : 0u);
+-        if (gs::armor_damage() || gs::bba_blood()) {  // and the damage code of each corner, 12 bits (vu_native.cpp)
++        if (gs::armor_damage() || gs::bba_blood()) {  // and the damage of each corner: its word in u and 15 bits over v (vu_native.cpp)
+             const bool hurt = strip && (v[0].u & v[1].u & v[2].u) >> 31;
+-            b.normals.push_back(hurt ? (v[0].u & 0xFFFu) | (v[1].u & 0xFFFu) << 12 : 0u);
+-            b.normals.push_back(hurt ? v[2].u & 0xFFFu : 0u);
++            for (int k = 0; k < 3; ++k) b.normals.push_back(hurt ? v[k].u : 0u);
++            b.normals.push_back(hurt ? (v[0].v >> 16 & 0x7FFFu) | (v[1].v >> 16 & 0x7FFFu) << 15 : 0u);
++            b.normals.push_back(hurt ? v[2].v >> 16 & 0x7FFFu : 0u);
+         }
+     }
+     // Every kStreamStep shapes of a big batch go to the tile helper at once (tiles.hpp), so its lists are mostly built when the batch ends.
+diff --git a/runtime/src/gs/gpu/hwdraw.cpp b/runtime/src/gs/gpu/hwdraw.cpp
+--- a/runtime/src/gs/gpu/hwdraw.cpp
++++ b/runtime/src/gs/gpu/hwdraw.cpp
+@@ -3933,13 +3933,21 @@
+         const std::uint32_t si = base + r[0];
+         const std::size_t before = LV.vertices.size();
+         if (kind == 0) {
+-            const std::size_t stride = gs::armor_damage() || gs::bba_blood() ? 4 : 2;  // with the damage, two more words: its codes
++            const std::size_t stride = gs::armor_damage() || gs::bba_blood() ? 7 : 2;  // with the damage, five more words (gpu.cpp)
+             const std::uint32_t *const normals = b.normals ? b.normals + static_cast<std::size_t>(i) * stride : nullptr;  // over the fog byte of the vertex (vs in hwdraw.wgsl)
+             for (int k = 0; k < 3; ++k) {
+                 const double dz = k == 0 ? 0.0 : f(r[24 + k]);
+                 const std::uint32_t over = normals ? (normals[k >> 1] >> (16 * (k & 1)) & 0xFFFFu) << 8 : 0u;
+-                const std::uint32_t code = normals && stride == 4 ? (k == 2 ? normals[3] : normals[2] >> (12 * k)) & 0xFFFu : 0u;  // over the index
++                // The damage: a code of 8 bits over the index, and the place on the bone (13 bits each) in the fractions of the colour
++                const std::uint32_t a = normals && stride == 7 ? normals[2 + k] : 0u;
++                const std::uint32_t deep = a ? (k == 2 ? normals[6] : normals[5] >> (15 * k)) & 0x7FFFu : 0u;
++                const std::uint32_t code = a >> 31 ? (a >> 26 & 31u) | (deep >> 13 & 3u) << 5 | 1u << 7 : 0u;
+                 corner(LV.vertices, f(r[4 + 2 * k]), f(r[5 + 2 * k]), static_cast<double>(r[24]) + dz, r[12 + k], f(r[15 + 3 * k]), f(r[16 + 3 * k]), f(r[17 + 3 * k]), static_cast<float>((r[11] >> (8 * k) & 0xFFu) | over), code && si < (1u << 20) ? si | code << 20 : si);
++                if (code && si < (1u << 20)) {
++                    Vtx &v = LV.vertices.back();
++                    v.r += static_cast<float>(a & 8191u) / 8192.0f, v.g += static_cast<float>(a >> 13 & 8191u) / 8192.0f;
++                    v.b += static_cast<float>(deep & 8191u) / 8192.0f;
++                }
+             }
+         } else {
+             const float x0 = f(r[4]), y0 = f(r[5]), x1 = x0 + f(r[6]), y1 = y0 + f(r[7]);
+diff --git a/runtime/src/gs/gpu/hwdraw.wgsl b/runtime/src/gs/gpu/hwdraw.wgsl
+--- a/runtime/src/gs/gpu/hwdraw.wgsl
++++ b/runtime/src/gs/gpu/hwdraw.wgsl
+@@ -1,3 +1,6 @@
++//DAMAGE_BEGIN
++diagnostic(off, derivative_uniformity);  // the marks are measured in pixels of the screen (fwidth) inside branches of the pixel
++//DAMAGE_END
+ // Hardware drawing trial: the graphics chip's triangles and sprites drawn by the card's fixed-function rasterizer.
+ // The vertex stage places the corners (GS pixel x,y is the centre of pixel x,y here, hence the + 0.5), the fixed-function part covers the pixels
+ // and interpolates colour, texture coordinates, fog and depth linearly in screen space (the chip does the same, w is 1 everywhere), and the
+@@ -29,7 +32,8 @@
+     @location(4) normal: vec3<f32>,  // seen from the camera, x right, y down, z away; 0 without one
+ //SHEEN_END
+ //DAMAGE_BEGIN
+-    @location(5) dmg: vec4<f32>,  // PS2_ARMOR_DAMAGE / PS2_BBA_BLOOD: field, how near a blow, Milo's (0) or not, stage (vs)
++    @location(5) dmg: vec4<f32>,  // PS2_ARMOR_DAMAGE / PS2_BBA_BLOOD: the place on the bone, or from the blow; 1 if near a blow (vs)
++    @location(6) @interpolate(flat) dcode: u32,  // the stage (2 bits), not Milo's (1), near a blow (1), a drop or a splinter (bits 5-6)
+ //DAMAGE_END
+ }
+ 
+@@ -88,9 +92,10 @@
+ //SHEEN_END
+     o.si = v.si;
+ //DAMAGE_BEGIN
+-    o.si = v.si & 0xFFFFFu;  // the damage code of the corner rides over the index (hwdraw.cpp, vu_native.cpp)
+-    let code = v.si >> 20u;
+-    o.dmg = vec4<f32>(f32(code & 63u) / 63.0, f32((code >> 6u) & 7u) / 7.0, f32((code >> 9u) & 1u), f32(code >> 10u));
++    o.si = v.si & 0xFFFFFu;  // the damage code of the corner rides over the index, its place in the colour's fractions (hwdraw.cpp)
++    o.dcode = v.si >> 20u;
++    o.col = vec4<f32>(floor(v.col.xyz), v.col.w);
++    o.dmg = vec4<f32>(fract(v.col.xyz) * 32.0 - 16.0, f32((o.dcode >> 3u) & 1u));
+ //DAMAGE_END
+     return o;
+ }
+@@ -310,48 +315,152 @@
+ var<private> whole: vec3<f32> = vec3<f32>(0.0);  // the mean colour of the armour's reflection texture: gold or silver is asked of it, not of one pixel
+ //SHEEN_END
+ //DAMAGE_BEGIN
++var<private> scar: f32 = 0.0;  // how much a wound covers what is under it: shade() forces the blend factor to it, also where the game takes it from the picture
+ // The damage over the reflection layer; x below 0 where the armour is whole. Nothing is discarded: a hole shows the dark suit under the
+-// metal and a crack its dark inside, both without the shine, which `cover` paints over the armour.
++// metal and a crack its dark inside, both without the shine, which `cover` paints over the armour. It is worked out for each pixel from
++// the place on the bone that the corners bring (vs), so its edges stay sharp however big the triangles are.
++fn cell(c: vec3<f32>) -> vec3<f32> {  // a point fixed in each cell of the unit grid
++    var v = vec3<u32>(vec3<i32>(c) + vec3<i32>(1024)) * 1664525u + 1013904223u;
++    v.x += v.y * v.z;
++    v.y += v.z * v.x;
++    v.z += v.x * v.y;
++    v ^= v >> vec3<u32>(16u);
++    v.x += v.y * v.z;
++    v.y += v.z * v.x;
++    v.z += v.x * v.y;
++    return vec3<f32>(v >> vec3<u32>(8u)) / 16777216.0;
++}
++// The cells around those points: x how far the nearest border is, y a number of the two cells that make it, z a number of this cell.
++fn cells(p: vec3<f32>) -> vec3<f32> {
++    let c = floor(p);
++    let f = p - c;
++    var best = 8.0;
++    var mr = vec3<f32>(0.0);
++    var mc = vec3<f32>(0.0);
++    for (var i = 0; i < 27; i++) {
++        let o = vec3<f32>(f32(i % 3 - 1), f32(i / 3 % 3 - 1), f32(i / 9 - 1));
++        let r = o + cell(c + o) - f;
++        let d = dot(r, r);
++        if (d < best) {
++            best = d;
++            mr = r;
++            mc = o;
++        }
++    }
++    var border = 8.0;
++    var pair = 0.0;
++    for (var i = 0; i < 27; i++) {
++        let o = mc + vec3<f32>(f32(i % 3 - 1), f32(i / 3 % 3 - 1), f32(i / 9 - 1));
++        let r = o + cell(c + o) - f;
++        let g = r - mr;
++        if (dot(g, g) > 1e-5) {
++            let e = dot(0.5 * (mr + r), normalize(g));
++            if (e < border) {
++                border = e;
++                pair = cell(2.0 * c + mc + o).x;
++            }
++        }
++    }
++    return vec3<f32>(border, pair, cell(c + mc + vec3<f32>(17.0)).y);
++}
+ fn wound(in: VOut, c: vec3<f32>) -> vec3<f32> {
+-    let d = in.dmg;
++    let stage = f32(in.dcode & 3u);
++    let milo = (in.dcode & 4u) == 0u;
++    let part = (in.dcode >> 5u) & 3u;
+     let shade = clamp(in.col.x / 128.0, 0.0, 1.0);
+-    if (d.x > 0.99 && d.y > 0.99 && d.w > 2.5) {  // a drop of blood or a splinter of the armour (PS2_BBA_BLOOD)
++    if (part != 0u) {  // a drop of blood (1) or a splinter of the armour (2) (PS2_BBA_BLOOD)
+         cover = 1.0;
+-        if (d.z < 0.5) {
++        if (part == 1u) {
+             return vec3<f32>(0.34, 0.025, 0.04) * (0.55 + 0.45 * shade);  // dark crimson, as the anime painted it
+         }
+         return mix(whole, vec3<f32>(0.62, 0.64, 0.68), 0.35) * (0.45 + 0.75 * shade);  // the metal of this armour
+     }
+-    let pit = vec3<f32>(0.045, 0.035, 0.04);
+-    if (d.y > 0.62) {  // where the blow went in: a dark hole, red inside for the Scarlet Needle
+-        cover = 1.0;
+-        return select(pit, mix(pit, vec3<f32>(0.30, 0.02, 0.035), 0.35), d.z < 0.5);
+-    }
+-    if (d.y > 0.12) {  // around it: crimson for Milo, a dent of soot for any other blow
+-        cover = 1.0;
+-        let ring = clamp((0.62 - d.y) / 0.5, 0.0, 1.0);
+-        return select(mix(vec3<f32>(0.08, 0.065, 0.06), c * 0.55, ring), mix(vec3<f32>(0.20, 0.015, 0.025), vec3<f32>(0.42, 0.03, 0.05), ring), d.z < 0.5);
++    let p = in.dmg.xyz * 0.45;
++    let px = max(0.7 * length(fwidth(p)), 1e-4);  // one pixel of the screen in units of p: the marks keep their width in pixels at any distance
++    let soot = vec3<f32>(0.030, 0.026, 0.028);
++    let steel = min(mix(whole, vec3<f32>(1.0), 0.3) * 1.1, vec3<f32>(1.0)) * (0.55 + 0.35 * shade);  // the metal bared at a broken edge
++    if (in.dmg.w > 0.999) {  // all three corners near one blow: p is the place from it, y down as it was when it fell (vu_native.cpp)
++        let r = length(p) / px;  // in pixels
++        if (milo) {  // the Scarlet Needle: a small round hole, its rim burnt and raised, and a thin trail of blood under it
++            if (r < 5.0) {
++                cover = 1.0;
++                return mix(vec3<f32>(0.010, 0.004, 0.006), vec3<f32>(0.16, 0.012, 0.022), smoothstep(2.6, 5.0, r));
++            }
++            if (r < 7.5) {
++                cover = 1.0;
++                let up = clamp(-p.y / px / r, -1.0, 1.0);  // lit above, in shadow below: it stands out
++                return mix(vec3<f32>(0.05, 0.025, 0.02), vec3<f32>(0.42, 0.22, 0.13), 0.5 + 0.5 * up) * (1.0 - 0.45 * smoothstep(6.0, 7.5, r));
++            }
++            let run = (p.y / px - 4.5) / 22.0;  // the trail runs 22 pixels down
++            let side = length(vec2<f32>(p.x, p.z)) / px;
++            if (run > 0.0 && run < 1.0 && side < 2.2 * (1.0 - run) + 0.45 * sin(run * 17.0)) {
++                cover = 1.0;
++                return mix(vec3<f32>(0.30, 0.016, 0.03), vec3<f32>(0.13, 0.008, 0.015), smoothstep(0.0, 1.2, side) * 0.6 + 0.4 * run);
++            }
++            if (r < 12.0) {
++                let s = 1.0 - smoothstep(7.5, 12.0, r);
++                cover = 0.9 * s;
++                return mix(c * 0.5, soot * 2.0, s);
++            }
++        } else {  // any other blow: a dark dent with a splintered rim, soot and short cracks round it
++            let jag = cell(floor(p * 5.0)).x;
++            if (r < 4.0 + 1.0 * jag) {
++                cover = 1.0;
++                return soot * (0.5 + 0.1 * r);
++            }
++            if (r < 5.0 + 1.2 * jag) {
++                cover = 1.0;
++                return steel;
++            }
++            if (r < 14.0) {
++                let s = 1.0 - smoothstep(5.0, 14.0, r);
++                if (cells(p * 1.3).x / 1.3 < (1.0 * s + 0.1) * px) {
++                    cover = 1.0;
++                    return soot;
++                }
++                cover = 0.85 * s;
++                return mix(c * 0.6, soot * 1.6, s);
++            }
++        }
+     }
+-    let stage = d.w;
+-    let f = d.x;
+-    if (stage < 0.5) {
++    if (stage < 0.5 || (in.dmg.w > 0.001 && in.dmg.w < 0.999)) {  // whole, or on the edge of a blow's reach, where the corners measure from two places
+         return vec3<f32>(-1.0);
+     }
+-    if (stage > 2.5 && f < 0.07) {  // through the metal: the suit under it, a dark weave
++    // Cracks along the borders of cells about three units wide: a third of the borders below 75 % of the life, two thirds below 50 %, all below
++    // 25 %; from 50 % they branch into finer ones and burn round, and below 25 % whole plates are gone.
++    let jag = p + 0.16 * (cell(floor(p * 2.5)) - vec3<f32>(0.5));  // a step every 0.4 of a unit (a few pixels in a fight): the line is splintered
++    let big = cells(jag * 0.3);
++    let keep = big.y < stage * 0.34;
++    var e = select(8.0, big.x / 0.3, keep);
++    if (stage > 1.5 && keep && e < 1.6) {  // from half the life the cracks branch
++        let fine = cells(jag * 0.8 + vec3<f32>(5.1));
++        if (fine.y < 0.25 * stage) {
++            e = min(e, fine.x / 0.8 + 0.5 * px);
++        }
++    }
++    let w = (0.45 + 0.3 * stage) * px * (0.75 + 0.5 * cell(floor(p * 3.0)).x);  // half the width: 1.5 to 4 pixels across
++    if (stage > 2.5 && big.z < 0.12) {  // a plate broken away: the suit under it, a dark weave, inside a bright broken edge
+         cover = 1.0;
++        let border = big.x / 0.3;
++        if (border < w + 1.5 * px) {
++            return steel;
++        }
+         let uv = in.st.xy / max(abs(in.st.z), 1e-6) * 48.0;
+         let weave = select(0.0, 1.0, (fract(uv.x) < 0.5) != (fract(uv.y) < 0.5));
+-        return mix(vec3<f32>(0.05, 0.05, 0.07), vec3<f32>(0.11, 0.11, 0.15), weave);
++        return mix(vec3<f32>(0.04, 0.04, 0.06), vec3<f32>(0.10, 0.10, 0.14), weave);
+     }
+-    if (f < stage * 0.12 + 0.08 && abs(fract(f * 9.0) - 0.5) > 0.38) {  // a crack: dark inside, no shine
++    if (e < w) {
+         cover = 1.0;
+-        return pit * 1.4;
++        return soot;
+     }
+-    let burn = stage * 0.22;
+-    if (f < burn) {  // scorched, more as the life goes
+-        let s = 1.0 - smoothstep(burn - 0.12, burn, f);
+-        cover = 0.85 * s;
+-        return mix(c * 0.6, vec3<f32>(0.07, 0.06, 0.055), s);
++    if (e < w + px) {
++        cover = 1.0;
++        return steel;
++    }
++    if (stage > 1.5 && e < w + 6.0 * px) {  // scorched round the cracks, more as the life goes
++        let s = (1.0 - (e - w - px) / (5.0 * px)) * (0.25 + 0.15 * (stage - 2.0));
++        cover = 0.7 * s;
++        return mix(c * 0.6, soot * 1.5, s);
+     }
+     return vec3<f32>(-1.0);
+ }
+@@ -373,6 +482,7 @@
+ //DAMAGE_BEGIN
+     let hurt = wound(in, c);
+     if (hurt.x >= 0.0) {
++        scar = cover;
+         return vec3<i32>(clamp(hurt, vec3<f32>(0.0), vec3<f32>(1.0)) * 255.0 + 0.5);
+     }
+     if (SHEEN == 4u) {  // only the damage was asked for: the game's own reflection
+@@ -664,6 +774,11 @@
+     if (DSTA) {  // a 24-bit picture has no alpha of its own: the chip reads 0x80
+         fa = select(i32(textureLoad(src_tex, vec2<i32>(in.pos.xy), 0).a * 255.0 + 0.5), 128, setups[b + 3u] == 1u);
+     }
++//DAMAGE_BEGIN
++    if (scar > 0.0) {  // the armour's reflection blends by the alpha of the picture (ALPHA 0x54, (Cs - Cd) * Ad + Cd): a wound would only darken it to the mesh under it
++        fa = max(fa, i32(128.0 * scar + 0.5));
++    }
++//DAMAGE_END
+     s.factor = f32(min(fa, 128)) / 128.0;
+     if (BMODE != 0u) {
+         let cf = select(fa, i32(setups[b + 9u]), BFAC == 1u);  // the chip's factor, 0x80 = 1.0
