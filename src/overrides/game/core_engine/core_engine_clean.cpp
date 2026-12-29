@@ -4,14 +4,14 @@
 
 namespace clean {
 
-// Ver una palabra global (desplazamiento negativo desde gp): 001363C0 (gp-29148), 00137920 (gp-29144), 0031B060
+// Ver una palabra global (desplazamiento negativo desde gp): get_game_001363C0 (gp-29148), maybe_task_get_current_global_pointer_00137920 (gp-29144), pad_get_global_state_word_0031B060
 // (gp-28684). Confianza: alta en lo que hace.
 bool global_word(Cpu &c, std::uint32_t below_gp) {
     cost(c, 2);
     return return_word(c, ld32(c.r[gp].w[0] - below_gp));
 }
 
-// FUN_00137930: pone en 0 la palabra global gp-29144 (la que lee 00137920). Confianza: alta.
+// FUN_00137930: pone en 0 la palabra global gp-29144 (la que lee maybe_task_get_current_global_pointer_00137920). Confianza: alta.
 bool clear_global_word_00137930(Cpu &c, std::uint32_t below_gp) {
     cost(c, 2);
     st32(c.r[gp].w[0] - below_gp, 0u);
@@ -41,7 +41,7 @@ bool clear_byte_at_second_argument_00136CB0(Cpu &c) {
 // FUN_00139420: guarda a1 como byte en a0+8 (00139430 lo lee). Confianza: alta.
 bool set_u8(Cpu &c, std::uint32_t offset) {
     cost(c, 2);
-    st8(argument(c, 0) + offset, static_cast<std::uint8_t>(argument(c, 1)));
+    st8(argument(c, 0) + offset, u8(argument(c, 1)));
     return return_nothing(c);
 }
 
@@ -52,7 +52,7 @@ bool clear_word_return_self(Cpu &c, std::uint32_t offset) {
     return return_self(c);
 }
 
-// FUN_0031AA50 (+48) y FUN_0031AA60 (+44): palabra del objeto apuntado por a0+68. Confianza: alta.
+// get_word_48_via_pointer_68_0031AA50 (+48) y get_word_44_via_pointer_68_0031AA60 (+44): palabra del objeto apuntado por a0+68. Confianza: alta.
 bool child_68_word(Cpu &c, std::uint32_t offset) {
     set32(c.r[v0], ld32(argument(c, 0) + 68u));
     cost(c, 3);
@@ -72,7 +72,7 @@ bool advance_queue_pointer(Cpu &c, std::uint32_t slot, Reg advanced, Reg end, Re
     return cut_point(c, resume);
 }
 
-// FUN_0031B510: el cuerpo de queue_28_push_0031AAB0, con a0 ya en el objeto de la cola (0031AAB0 salta aca). Confianza: alta.
+// FUN_0031B510: el cuerpo de queue_28_push_0031AAB0, con a0 ya en el objeto de la cola (queue_28_push_value_0031AAB0 salta aca). Confianza: alta.
 bool queue_28_push_body_0031B510(Cpu &c) {
     lw(c, v1, a0, 20u);
     lw(c, a3, a0, 28u);
@@ -84,7 +84,7 @@ bool queue_28_push_body_0031B510(Cpu &c) {
     if (advance_queue_pointer(c, 28u, a3, v1, a2, 0x0031B530u)) return true;
     lw(c, v1, a0, 28u);
     cost(c, 3);
-    st16(c.r[v1].w[0], static_cast<std::uint16_t>(c.r[a1].w[0]));
+    st16(c.r[v1].w[0], u16(c.r[a1].w[0]));
     cost(c, 2);
     return return_nothing(c);
 }
@@ -114,7 +114,7 @@ bool queue_40_push_0031AA80(Cpu &c) {
     if (advance_queue_pointer(c, 40u, t0, v1, a2, 0x0031B3DCu)) return true;
     lw(c, v1, a0, 40u);
     cost(c, 3);
-    st16(c.r[v1].w[0], static_cast<std::uint16_t>(c.r[a1].w[0]));
+    st16(c.r[v1].w[0], u16(c.r[a1].w[0]));
     cost(c, 2);
     return return_nothing(c);
 }
@@ -136,7 +136,7 @@ bool queue_36_push_and_clear_channels_0031AA90(Cpu &c) {
     lw(c, v1, a0, 36u);
     c.r[a2].d[0] = c.r[a1].d[0] & 0xFFFFull;
     c.r[a3].d[0] = 0ull;
-    st16(c.r[v1].w[0], static_cast<std::uint16_t>(c.r[a1].w[0]));
+    st16(c.r[v1].w[0], u16(c.r[a1].w[0]));
     set32(c.r[a1], 1u);
     cost(c, 5);
     for (;;) {
@@ -162,7 +162,7 @@ bool queue_36_push_and_clear_channels_0031AA90(Cpu &c) {
 }
 
 // FUN_0031AAA0: escribe a1 en la cola +32 y, por cada bit prendido de los 16 de a1, si la palabra +72 del canal esta en 0
-// le pone la palabra global de 0x5277E0. a3 queda en esa palabra global; el resto como 0031AA90 (t0 cuenta los bits).
+// le pone la palabra global de 0x5277E0. a3 queda en esa palabra global; el resto como queue_36_push_and_clear_channels_0031AA90 (t0 cuenta los bits).
 // Confianza: alta en lo que hace.
 bool queue_32_push_and_mark_channels_0031AAA0(Cpu &c) {
     cost(c, 2);
@@ -180,7 +180,7 @@ bool queue_32_push_and_mark_channels_0031AAA0(Cpu &c) {
     set32(c.r[v1], 0x00520000u);
     c.r[a2].d[0] = c.r[a1].d[0] & 0xFFFFull;
     c.r[t0].d[0] = 0ull;
-    st16(c.r[a3].w[0], static_cast<std::uint16_t>(c.r[a1].w[0]));
+    st16(c.r[a3].w[0], u16(c.r[a1].w[0]));
     lw(c, a3, v1, 30688u);
     set32(c.r[a1], 1u);
     cost(c, 7);
@@ -211,16 +211,16 @@ bool queue_32_push_and_mark_channels_0031AAA0(Cpu &c) {
 
 // FUN_0049AC60: pone en 0 la palabra global gp-28664 y el byte gp-28660. Confianza: alta.
 bool clear_global_word_and_byte_28664(Cpu &c) {
-    st32(c.r[gp].w[0] - 28664u, 0u);
+    st32(c.r[gp].w[0] - gp_::candado_global_interrupciones, 0u);
     cost(c, 3);
     st8(c.r[gp].w[0] - 28660u, 0u);
     return return_nothing(c);
 }
 
-// La tarea de la tabla del juego (puntero global gp-29148, ver juego::tareas): FUN_00135C80 devuelve el cargador de archivos
-// y FUN_00135C90 los mandos. Confianza: alta.
+// La tarea de la tabla del juego (puntero global gp-29148, ver juego::tareas): file_get_word_from_global_chain_00135C80 devuelve el cargador de archivos
+// y get_pads_00135C90 los mandos. Confianza: alta.
 bool game_task(Cpu &c, std::uint32_t task) {
-    set32(c.r[v0], ld32(c.r[gp].w[0] - 29148u));
+    set32(c.r[v0], ld32(c.r[gp].w[0] - gp_::puntero_juego));
     set32(c.r[v0], ld32(c.r[v0].w[0] + juego::tareas));
     cost(c, 4);
     return return_word(c, ld32(c.r[v0].w[0] + task));
@@ -262,8 +262,8 @@ bool restore_s0_s1_pop_48(Cpu &c) {
     return return_nothing(c);
 }
 
-// Devuelve un decimal fijo (lui v0 + mtc1, v0 queda con los bits): 512.0 en 00352670, 00352680, 003526A0 y 003526F0; 448.0
-// en 00352690 y 003526B0 (parecen ancho y alto de pantalla; sin evidencia directa); 0.7 en 00352700 (lui+ori, costo 5).
+// Devuelve un decimal fijo (lui v0 + mtc1, v0 queda con los bits): 512.0 en return_float_512_00352670, get_constant_512_float_00352680, return_float_512_003526A0 y get_screen_width_512_float_003526F0; 448.0
+// en get_screen_height_448_float_00352690 y return_float_constant_448_003526B0 (parecen ancho y alto de pantalla; sin evidencia directa); 0.7 en camera_get_constant_fov_0_7_00352700 (lui+ori, costo 5).
 // Confianza: alta en lo que hace.
 bool float_constant(Cpu &c, std::uint32_t bits, std::int32_t steps = 4) {
     li(c, v0, bits);
@@ -271,19 +271,19 @@ bool float_constant(Cpu &c, std::uint32_t bits, std::int32_t steps = 4) {
     return return_float(c, Float{bits});
 }
 
-// FUN_003527C0: 1 si la palabra global gp-28620 no vale 2 (el modo de video: con 2, 003526C0 da alto 512 y 00352790 50
+// FUN_003527C0: 1 si la palabra global gp-28620 no vale 2 (el modo de video: con 2, video_mode_screen_height_003526C0 da alto 512 y video_mode_frames_per_second_00352790 50
 // cuadros por segundo; ver video_mode_float). Confianza: alta.
 bool global_word_28620_not_two(Cpu &c) {
     cost(c, 4);
-    return return_unsigned(c, ld32(c.r[gp].w[0] - 28620u) != 2u ? 1u : 0u);
+    return return_unsigned(c, ld32(c.r[gp].w[0] - gp_::modo_video) != 2u ? 1u : 0u);
 }
 
 // FUN_0013A8A0: reinicia el secuenciador: modo 1, paso 0 y 0 vueltas de demostracion (v1 queda en 1). Confianza: alta.
 bool reset_sequencer_0013A8A0(Cpu &c) {
     const std::uint32_t sequencer = argument(c, 0);
     li(c, v1, 1u);
-    st32(sequencer + secuenciador::modo, 1u);
-    st16(sequencer + secuenciador::paso, 0u);
+    st32(sequencer + secuenciador::modo, modo_juego::inicio_b);
+    st16(sequencer + secuenciador::paso, paso_modo::preparar_modo);
     cost(c, 5);
     st16(sequencer + secuenciador::demostraciones, 0u);
     return return_nothing(c);
@@ -318,15 +318,15 @@ bool round_up_to_multiple_00101BB0(Cpu &c) {
     return return_unsigned(c, c.lo.d[0]);
 }
 
-// Mascara de bits global gp-29140: FUN_00139280 prende el bit a0 y FUN_00139260 lo apaga (v1 queda con la mascara nueva).
+// Mascara de bits global gp-29140: set_bit_in_global_flag_word_00139280 prende el bit a0 y clear_global_flag_bit_by_index_00139260 lo apaga (v1 queda con la mascara nueva).
 // Confianza: alta.
 bool set_global_bit_29140(Cpu &c, bool on) {
     const std::uint32_t bit = 1u << (argument(c, 0) & 31u);
     set32(c.r[v1], 1u);
-    const std::uint32_t mask = ld32(c.r[gp].w[0] - 29140u);
+    const std::uint32_t mask = ld32(c.r[gp].w[0] - gp_::mascara_banderas_globales);
     set32(c.r[v1], on ? (mask | bit) : (mask & ~bit));
     cost(c, on ? 6 : 7);
-    st32(c.r[gp].w[0] - 29140u, c.r[v1].w[0]);
+    st32(c.r[gp].w[0] - gp_::mascara_banderas_globales, c.r[v1].w[0]);
     return return_nothing(c);
 }
 
@@ -338,7 +338,7 @@ bool store_vec4_return_self(Cpu &c) {
     return return_self(c);
 }
 
-// FUN_00137900: inicializa el objeto unico de gp-29144 (00137920 lo lee, 00137930 lo borra): tabla 0x4B9718 en +12, 0 en
+// FUN_00137900: inicializa el objeto unico de gp-29144 (maybe_task_get_current_global_pointer_00137920 lo lee, task_clear_current_global_word_00137930 lo borra): tabla 0x4B9718 en +12, 0 en
 // +0 y +8, se registra en gp-29144 y devuelve a0. Confianza: alta.
 bool register_global_29144(Cpu &c) {
     const std::uint32_t object = argument(c, 0);
@@ -350,8 +350,8 @@ bool register_global_29144(Cpu &c) {
     return return_self(c);
 }
 
-// Estado del puerto a1 de los mandos (ver mandos::puerto_0, 336 bytes por puerto): FUN_0013B240 y FUN_0013B260 devuelven
-// su direccion, FUN_0013B280 su byte +3. v1 queda en 7 * a1, como en el original. Confianza: alta.
+// Estado del puerto a1 de los mandos (ver mandos::puerto_0, 336 bytes por puerto): pad_get_port_state_0013B240 y get_record_336_address_at_60_0013B260 devuelven
+// su direccion, get_record_336_byte_at_63_0013B280 su byte +3. v1 queda en 7 * a1, como en el original. Confianza: alta.
 std::uint32_t pad_port(Cpu &c) {
     const std::uint32_t port = argument(c, 1);
     set32(c.r[v1], port * 7u);
@@ -364,9 +364,9 @@ bool pad_port_byte_3(Cpu &c) { return return_unsigned(c, ld8(pad_port(c) + 3u));
 // Lote ce4.
 
 // Elige un decimal segun el modo de video (palabra global gp-28620, queda en v1): con 2 el primero, si no el segundo. Asi
-// FUN_003526C0 da el alto de pantalla (512 o 448) y FUN_00352790 los cuadros por segundo (50 o 60). Confianza: alta.
+// video_mode_screen_height_003526C0 da el alto de pantalla (512 o 448) y video_mode_frames_per_second_00352790 los cuadros por segundo (50 o 60). Confianza: alta.
 bool video_mode_float(Cpu &c, std::uint32_t if_two, std::uint32_t otherwise) {
-    set32(c.r[v1], ld32(c.r[gp].w[0] - 28620u));
+    set32(c.r[v1], ld32(c.r[gp].w[0] - gp_::modo_video));
     const bool two = c.r[v1].w[0] == 2u;
     const std::uint32_t bits = two ? if_two : otherwise;
     li(c, v0, bits);
@@ -379,11 +379,11 @@ bool video_mode_float(Cpu &c, std::uint32_t if_two, std::uint32_t otherwise) {
 bool push_list_4ee4c8(Cpu &c) {
     const std::uint32_t node = argument(c, 2);
     li(c, v1, 0x004F0000u);
-    st32(node, ld32(0x004EE4C8u));
+    st32(node, ld32(dato::cabeza_lista_destructores_globales));
     st32(node + 4u, argument(c, 1));
     st32(node + 8u, argument(c, 0));
     cost(c, 9);
-    st32(0x004EE4C8u, node);
+    st32(dato::cabeza_lista_destructores_globales, node);
     return return_self(c);
 }
 
@@ -405,7 +405,7 @@ bool shift_u16_1272_00139F80(Cpu &c) {
     st16(object + 1276u, 0u);
     st16(object + 1274u, ld16(object + 1272u));
     c.r[v1].d[0] = ld16(c.r[gp].w[0] - 32732u);
-    st16(object + 1272u, static_cast<std::uint16_t>(c.r[v1].w[0]));
+    st16(object + 1272u, u16(c.r[v1].w[0]));
     for (const std::uint32_t offset : {1278u, 1280u, 1286u}) st16(object + offset, 0u);
     cost(c, 9);
     return return_nothing(c);
@@ -414,12 +414,12 @@ bool shift_u16_1272_00139F80(Cpu &c) {
 // FUN_00498D30: el decimal fijo 0x46F2A8 = el de 0x4654C8 menos 100 (f0 queda con el resultado, v1 en 0x470000).
 // Confianza: alta.
 bool store_4654c8_minus_100(Cpu &c) {
-    li(c, v1, 0x42C80000u);
+    li(c, v1, f32(100.0f));
     c.f[0] = c.r[v1].w[0];
-    c.f[0] = fp::ee::sub(c.fcr31, ld32(0x004654C8u), c.f[0]);
+    c.f[0] = fp::ee::sub(c.fcr31, ld32(dato::profundidad_base_sprites), c.f[0]);
     li(c, v1, 0x00470000u);
     cost(c, 9);
-    st32(0x0046F2A8u, c.f[0]);
+    st32(dato::profundidad_base_menos_cien, c.f[0]);
     return return_nothing(c);
 }
 
@@ -474,18 +474,18 @@ bool construct_4cc160_numbered(Cpu &c) {
     return return_self(c);
 }
 
-// FUN_0013B9E0 (u16 +8 y +16 de la entrada) y FUN_0013BA10 (+6 y +14): prende los bits a1 en un u16 del objeto y en el
+// fighter_input_set_bits_8_16_0013B9E0 (u16 +8 y +16 de la entrada) y fighter_input_set_bits_6_14_0013BA10 (+6 y +14): prende los bits a1 en un u16 del objeto y en el
 // de la entrada actual (indice u16 +134, 6 bytes por entrada). v1 queda con el ultimo valor (con los 64 bits de a1).
 // Confianza: alta en lo que hace.
 bool or_bits_u16_and_current_entry(Cpu &c, std::uint32_t own, std::uint32_t in_entry) {
     const std::uint32_t object = argument(c, 0);
     const std::uint64_t bits = c.r[a1].d[0];
-    st16(object + own, static_cast<std::uint16_t>(ld16(object + own) | bits));
+    st16(object + own, u16(ld16(object + own) | bits));
     set32(c.r[v1], ld16(object + 134u) * 6u);
     const std::uint32_t entry = object + c.r[v1].w[0];
     c.r[v1].d[0] = ld16(entry + in_entry) | bits;
     cost(c, 12);
-    st16(entry + in_entry, static_cast<std::uint16_t>(c.r[v1].w[0]));
+    st16(entry + in_entry, u16(c.r[v1].w[0]));
     return return_nothing(c);
 }
 
@@ -562,7 +562,7 @@ bool push_u16_ring_0031B3B0(Cpu &c) {
     }
     lw(c, v1, a0, 40u);
     cost(c, 3);
-    st16(c.r[v1].w[0], static_cast<std::uint16_t>(argument(c, 1)));
+    st16(c.r[v1].w[0], u16(argument(c, 1)));
     cost(c, 2);
     return return_nothing(c);
 }
@@ -572,8 +572,8 @@ bool push_u16_ring_0031B3B0(Cpu &c) {
 // Confianza: alta en lo que hace.
 bool set_byte_64_of_entry_336_0013AC40(Cpu &c) {
     const std::uint32_t object = argument(c, 0);
-    const std::uint8_t value = static_cast<std::uint8_t>(argument(c, 1));
-    c.r[a2].d[0] = static_cast<std::uint64_t>(static_cast<std::int64_t>(static_cast<std::int16_t>(c.r[a2].w[0])));
+    const std::uint8_t value = u8(argument(c, 1));
+    c.r[a2].d[0] = u64(i64(i16(c.r[a2].w[0])));
     set32(c.r[v1], 0u - 1u);
     cost(c, 5);
     if (c.r[a2].d[0] == c.r[v1].d[0]) {
@@ -601,7 +601,7 @@ bool set_byte_64_of_entry_336_0013AC40(Cpu &c) {
 static bool slot_float_or_total(Cpu &c, std::uint32_t field, std::uint32_t resume) {
     constexpr std::uint32_t kSlotSize = 336u;
     const std::uint32_t base = c.r[a0].w[0];
-    const std::int16_t slot = static_cast<std::int16_t>(c.r[a1].w[0]);
+    const std::int16_t slot = i16(c.r[a1].w[0]);
     li(c, v0, 0xFFFFFFFFu);
     c.r[v1].sd[0] = slot;
     c.f[2] = 0u;
@@ -612,7 +612,7 @@ static bool slot_float_or_total(Cpu &c, std::uint32_t field, std::uint32_t resum
         cost(c, 5);
         if (cut_point(c, resume)) return true;
     } else {
-        const std::uint32_t index = static_cast<std::uint32_t>(static_cast<std::int32_t>(slot));
+        const std::uint32_t index = u32(i32(slot));
         li(c, v1, index * 7u);
         li(c, v0, base + index * kSlotSize);
         c.f[0] = ld32(c.r[v0].w[0] + field);
@@ -622,7 +622,7 @@ static bool slot_float_or_total(Cpu &c, std::uint32_t field, std::uint32_t resum
     return return_nothing(c);
 }
 
-// FUN_0013AD20, FUN_0013AD80, FUN_0013ADE0 y FUN_0013AE40: slot_float_or_total con los campos +208, +204, +200 y +196.
+// camera_get_slot_float_208_or_sum_0013AD20, camera_get_slot_float_204_or_sum_0013AD80, camera_get_slot_float_200_or_sum_0013ADE0 y FUN_0013AE40: slot_float_or_total con los campos +208, +204, +200 y +196.
 // Confianza: alta en lo que hace.
 bool slot_float_208_0013AD20(Cpu &c) { return slot_float_or_total(c, 208u, 0x0013AD54u); }
 bool slot_float_204(Cpu &c) { return slot_float_or_total(c, 204u, 0x0013ADB4u); }
@@ -667,7 +667,7 @@ bool any_entry_without_bits_0013B3C0(Cpu &c) {
 static bool pad_buttons(Cpu &c, std::uint32_t field, std::uint32_t field_1, std::uint32_t resume) {
     constexpr std::uint32_t kPortSize = 336u;
     const std::uint32_t pads = argument(c, 0);
-    c.r[a1].sd[0] = static_cast<std::int16_t>(c.r[a1].w[0]);
+    c.r[a1].sd[0] = i16(c.r[a1].w[0]);
     li(c, v1, 0xFFFFFFFFu);
     c.r[v0].d[0] = 0u;
     cost(c, 5);
@@ -717,13 +717,13 @@ bool fill_pairs_1000_at_224_0013CAB0(Cpu &c) {
 // seguidos). v1 queda en 0x480000. Confianza: alta en lo que hace; el uso de los valores no se conoce.
 bool init_block_47a4e0(Cpu &c) {
     constexpr std::uint32_t kBase = 0x00480000u - 23328u;
-    st32(kBase + 0u, 0x41800000u);
-    st32(kBase + 4u, 0x43880000u);
+    st32(kBase + 0u, f32(16.0f));
+    st32(kBase + 4u, f32(272.0f));
     c.f[0] = ld32(0x00470000u - 3416u);
-    st32(kBase + 12u, 0x3F800000u);
+    st32(kBase + 12u, f32(1.0f));
     c.f[0] = fp::ee::add(c.fcr31, 0x41200000u, c.f[0]);
-    st32(kBase + 16u, 0x43F00000u);
-    st32(kBase + 20u, 0x43200000u);
+    st32(kBase + 16u, f32(480.0f));
+    st32(kBase + 20u, f32(160.0f));
     st32(kBase + 8u, c.f[0]);
     li(c, v1, 0x00480000u);
     cost(c, 23);
@@ -737,7 +737,7 @@ bool u16_at_slot_pointer_0031B550(Cpu &c) {
     const std::uint64_t slot = c.r[a1].d[0];
     constexpr int kCostBySlot[4] = {3 + 2 + 3 + 2 + 3, 3 + 2 + 3 + 3, 3 + 2 + 3, 3 + 2};
     if (slot < 4u) {
-        c.r[v0].d[0] = ld16(ld32(self + 28u + static_cast<std::uint32_t>(slot) * 4u));
+        c.r[v0].d[0] = ld16(ld32(self + 28u + u32(slot) * 4u));
         cost(c, kCostBySlot[slot]);
     } else {
         c.r[v0].d[0] = 0u;
@@ -905,7 +905,7 @@ bool remove_link_from_owner_list_001368A0(Cpu &c) {
 // Registros de trabajo como el original. Confianza: alta en lo que hace.
 bool point_pair_0013AC90(Cpu &c) {
     constexpr std::uint32_t kHalf = 0x3F000000u;
-    c.r[a2].sd[0] = static_cast<std::int16_t>(c.r[a2].w[0] & 0xFFFFu);
+    c.r[a2].sd[0] = i16(c.r[a2].w[0] & 0xFFFFu);
     li(c, v1, 0xFFFFFFFFu);
     cost(c, 5);
     const std::uint32_t source = c.r[a1].w[0];
@@ -951,15 +951,15 @@ bool init_float_table_479120(Cpu &c) {
     return return_nothing(c);
 }
 
-// Lector comun de 00102860 / 00102900: numero de largo variable en a0, guardado en [a1]. Los bits bajos del primer byte
+// Lector comun de exception_decode_packed_unsigned_int_00102860 / 00102900: numero de largo variable en a0, guardado en [a1]. Los bits bajos del primer byte
 // dicen el largo: xxxxxxx0 = 1 byte (7 bits), xxxxxx01 = 2 bytes (14 bits), xxxxx011 = 3 bytes (21 bits),
 // xxxxx111 = 4 bytes (29 bits), en orden grande primero; con signo, el primer byte se extiende como s8. Devuelve en
 // v0 el puntero al byte siguiente y deja el valor en v1.
 static bool read_varint(Cpu &c, bool is_signed) {
     const std::uint32_t source = c.r[a0].w[0];
-    const std::uint32_t first = is_signed ? static_cast<std::uint32_t>(static_cast<std::int8_t>(ld8(source))) : ld8(source);
+    const std::uint32_t first = is_signed ? u32(i8(ld8(source))) : ld8(source);
     const auto high_bits = [&](std::uint32_t shift) {
-        return is_signed ? static_cast<std::uint32_t>(static_cast<std::int32_t>(first) >> shift) : first >> shift;
+        return is_signed ? u32(i32(first) >> shift) : first >> shift;
     };
     std::uint32_t length = 1u;
     std::uint32_t value = high_bits(1u);
@@ -1015,7 +1015,7 @@ bool push_u16_0031B400(Cpu &c) {
     lw(c, v1, a0, 36);
     c.r[a2].d[0] = c.r[a1].d[0] & 0xFFFFu;
     c.r[a3].d[0] = 0u;
-    st16(c.r[v1].w[0], static_cast<std::uint16_t>(c.r[a1].w[0]));
+    st16(c.r[v1].w[0], u16(c.r[a1].w[0]));
     li(c, a1, 1u);
     cost(c, 5);
     for (;;) {
@@ -1063,7 +1063,7 @@ bool push_u16_0031B480(Cpu &c) {
     li(c, v1, 0x00520000u);
     c.r[a2].d[0] = c.r[a1].d[0] & 0xFFFFu;
     c.r[t0].d[0] = 0u;
-    st16(c.r[a3].w[0], static_cast<std::uint16_t>(c.r[a1].w[0]));
+    st16(c.r[a3].w[0], u16(c.r[a1].w[0]));
     lw(c, a3, v1, 30688);
     li(c, a1, 1u);
     cost(c, 7);

@@ -16,7 +16,7 @@ struct Sound {
 // Solo el encabezado (64 bytes alcanzan); samples queda vacio. false si no es un ADX de los del juego.
 bool adx_head(const std::vector<std::uint8_t> &file, Sound &out, std::uint32_t &count);
 bool adx_decode(const std::vector<std::uint8_t> &file, Sound &out);
-std::vector<std::uint8_t> wav(const Sound &sound);
+std::vector<std::uint8_t> wav(const Sound &sound);  // PCM de 16 bits; no guarda los puntos de repeticion
 
 // Donde se repite un reemplazo de `frames` muestras de un sonido que se repite: entra en el mismo punto que el original. Si dura como el original o
 // menos, vuelve donde volvia el original (o al final, si no llega); si dura mas, al final. start 0: no alcanza a la entrada, se repite entero.

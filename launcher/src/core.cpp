@@ -50,6 +50,7 @@ fs::path from_utf8(const std::string &s) {
 #endif
 }
 
+// MOD-HOOK: nombre del ejecutable del juego que lanza el launcher (tiene que estar en la misma carpeta).
 fs::path game_exe(const fs::path &home) {
 #ifdef _WIN32
     return home / "saintseiya.exe";
@@ -68,10 +69,25 @@ bool installed(const fs::path &home) {
 bool Options::operator==(const Options &o) const {
     return fullscreen == o.fullscreen && wide == o.wide && scale == o.scale && sixty == o.sixty && fps_counter == o.fps_counter && audio_hd == o.audio_hd && light_particles == o.light_particles &&
            textures == o.textures && mods == o.mods && keyboard_p2 == o.keyboard_p2 && renderer == o.renderer && keys == o.keys &&
-           armor_sheen == o.armor_sheen && armor_damage == o.armor_damage && blood == o.blood && sheen_percent == o.sheen_percent;
+           armor_sheen == o.armor_sheen && armor_damage == o.armor_damage && blood == o.blood && sheen_percent == o.sheen_percent && damage_percent == o.damage_percent;
+}
+
+bool faithful(const Options &o) { return !o.armor_sheen && !o.armor_damage && !o.blood; }
+
+void choose_look(Options &o, bool improved) {
+    if (improved == !faithful(o)) return;
+    // MOD-HOOK: lo que enciende «Mejorado». La sangre queda aparte: la elige el jugador.
+    constexpr int kSheen = 70, kDamage = 100;
+    o.armor_sheen = o.armor_damage = improved;
+    if (improved) o.sheen_percent = kSheen, o.damage_percent = kDamage;
+    else o.blood = false;
 }
 
 namespace {
+
+constexpr int kMaxLookPercent = 100;    // tope de brillo_intensidad y danio_intensidad (%)
+constexpr int kMaxInstallPercent = 100;  // un avance mayor se descarta (%)
+constexpr int kMaxPercentDigits = 4;     // uno más que "100": así un número demasiado largo falla el tope en vez de recortarse
 
 std::string trim(const std::string &t) {
     const auto a = t.find_first_not_of(" \t\r"), b = t.find_last_not_of(" \t\r");
@@ -114,6 +130,8 @@ std::string yes_no(bool b) { return b ? "si" : "no"; }
 
 }  // namespace
 
+// Lo que no se reconoce (clave o valor) se ignora y queda el valor de fábrica.
+// MOD-HOOK: claves y valores del ini que entiende el launcher; una opción nueva va acá, en write_options y en Options::operator==.
 Options read_options(const std::string &ini) {
     Options o;
     for (const auto &[key, value] : entries(ini)) {
@@ -126,8 +144,8 @@ Options read_options(const std::string &ini) {
             (key == "contador_fps" ? o.fps_counter : key == "audio_hd" ? o.audio_hd : key == "efectos_ligeros" ? o.light_particles : o.keyboard_p2) = value == "si";
         else if ((key == "brillo_armaduras" || key == "danio_armaduras" || key == "sangre") && (value == "si" || value == "no"))
             (key == "brillo_armaduras" ? o.armor_sheen : key == "danio_armaduras" ? o.armor_damage : o.blood) = value == "si";
-        else if (key == "brillo_intensidad" && !value.empty() && value.size() <= 3 && value.find_first_not_of("0123456789") == std::string::npos && std::stoi(value) <= 100)
-            o.sheen_percent = std::stoi(value);
+        else if ((key == "brillo_intensidad" || key == "danio_intensidad") && !value.empty() && value.size() <= 3 && value.find_first_not_of("0123456789") == std::string::npos && std::stoi(value) <= kMaxLookPercent)
+            (key == "brillo_intensidad" ? o.sheen_percent : o.damage_percent) = std::stoi(value);
         else if (key.rfind("tecla_", 0) == 0 && find_button(key.substr(6)) && !value.empty()) o.keys[key.substr(6)] = value;
         else if (key == "mods") {
             o.textures = o.mods = false;
@@ -139,6 +157,8 @@ Options read_options(const std::string &ini) {
     return o;
 }
 
+// Solo las carpetas sin mod.json, ordenadas sin distinguir mayúsculas. Se saltan las ocultas y las que tienen coma (la lista del ini
+// va separada por comas).
 std::vector<std::string> mod_folders(const fs::path &home) {
     std::vector<std::string> out;
     std::error_code error;
@@ -166,6 +186,7 @@ ModList read_mods(const fs::path &home, const Options &o) {
     return out;
 }
 
+// No escribe si el texto no cambió; escribe en un temporal y lo renombra para no dejar el archivo a medias.
 bool save_mods(const fs::path &home, const mods::Catalog &c) {
     if (c.mods.empty()) return true;
     const fs::path file = mods_config_path(home);
@@ -203,6 +224,7 @@ ModState mod_state(const ModList &list, std::size_t i, const std::string &render
     return {ModState::ready, "Compatible"};
 }
 
+// MOD-HOOK: orden de carga de las carpetas sin mod.json en la clave "mods" del ini (la de texturas va siempre al final).
 std::vector<std::string> active_mods(const Options &o, const std::vector<std::string> &folders) {
     std::vector<std::string> out;
     for (const std::string &name : folders)
@@ -230,6 +252,7 @@ std::string write_options(const std::string &ini, const Options &o, const std::v
     if (o.armor_sheen != was.armor_sheen) set.emplace_back("brillo_armaduras", yes_no(o.armor_sheen));
     if (o.sheen_percent != was.sheen_percent) set.emplace_back("brillo_intensidad", std::to_string(o.sheen_percent));
     if (o.armor_damage != was.armor_damage) set.emplace_back("danio_armaduras", yes_no(o.armor_damage));
+    if (o.damage_percent != was.damage_percent) set.emplace_back("danio_intensidad", std::to_string(o.damage_percent));
     if (o.blood != was.blood) set.emplace_back("sangre", yes_no(o.blood));
     std::string names;
     for (const std::string &name : active_mods(o, folders)) names += (names.empty() ? "" : ", ") + name;
@@ -270,6 +293,7 @@ std::string key_of(const Options &o, const std::string &button) {
 }
 
 bool reserved_key(const std::string &name) {
+    // MOD-HOOK: teclas que no se pueden asignar a un botón (nombres de SDL): teclas F y sistema del juego, y WASD (palanca izquierda).
     static const char *const kReserved[] = {"f6", "f7", "f8", "f9", "f10", "f11", "left alt", "right alt", "escape", "w", "a", "s", "d"};
     const std::string n = lower(name);
     return n.empty() || std::any_of(std::begin(kReserved), std::end(kReserved), [&](const char *r) { return n == r; });
@@ -292,11 +316,12 @@ Command install_command(const fs::path &home, const fs::path &iso) {
 Command play_command(const fs::path &home) { return Command{utf8(game_exe(home)), {}, utf8(home), {}}; }
 
 std::optional<int> install_percent(const std::string &line) {
+    // MOD-HOOK: formato de las líneas de avance que imprime el juego al instalar; si cambia allá, cambia acá.
     static const std::string kPrefix = "[assets] instalando: ";
     if (line.rfind(kPrefix, 0) != 0) return std::nullopt;
     int n = 0, digits = 0;
-    for (size_t i = kPrefix.size(); i < line.size() && std::isdigit(static_cast<unsigned char>(line[i])) && digits < 4; ++i, ++digits) n = n * 10 + (line[i] - '0');
-    if (!digits || n > 100) return std::nullopt;
+    for (size_t i = kPrefix.size(); i < line.size() && std::isdigit(static_cast<unsigned char>(line[i])) && digits < kMaxPercentDigits; ++i, ++digits) n = n * 10 + (line[i] - '0');
+    if (!digits || n > kMaxInstallPercent) return std::nullopt;
     return n;
 }
 

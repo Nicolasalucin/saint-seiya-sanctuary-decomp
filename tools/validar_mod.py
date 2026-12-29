@@ -15,14 +15,14 @@ import struct
 import sys
 from pathlib import Path
 
-VERSION = (0, 9, 1)
+VERSION = (1, 0, 0)
 RENDERERS = {"any", "vulkan", "d3d12", "dx12", "opengl", "gl", "gl33", "gdi", "gl1", "gl11"}
 CATEGORIES = {"audio", "text", "textures", "graphics", "gameplay_visual", "performance", "video", "bundle"}
 NEEDED = {"id": 64, "name": 80, "version": 32, "author": 80, "description": 400, "game_version": 64, "category": 32}
 KNOWN = set(NEEDED) | {"priority", "requires_renderer", "locks_resolution_1x", "online_safe", "provides", "capabilities", "conflict_group"}
 KINDS = ("audio/", "text/", "textures/", "video/")
 BOOLEANS = {"brillo_armaduras", "danio_armaduras", "sangre", "efectos_ligeros", "audio_hd", "placa_bajo_consumo"}
-NUMBERS = {"brillo_intensidad": 100, "disco_en_ram_mb": 1024}
+NUMBERS = {"brillo_intensidad": 100, "danio_intensidad": 100, "disco_en_ram_mb": 1024}
 SCALES = {"1x", "1.5x", "2x", "3x", "4x"}
 TEXTS = {".json", ".md", ".txt", ".ini", ".wgsl", ".url", ".csv"}
 HELP = {".txt", ".md", ".json", ".ini", ".url", ".jpg"}
@@ -116,7 +116,7 @@ def check_manifest(root: Path, report: Report):
         if fits is None:
             report.error("mod.json: game_version no se entiende; por ejemplo \">=0.9.1\"")
         elif not fits:
-            report.warn(f"mod.json: game_version {m['game_version']} deja afuera a la 0.9.1")
+            report.warn(f"mod.json: game_version {m['game_version']} deja afuera a la 1.0")
     if "priority" in m and not is_whole(m["priority"], 0, 1000):
         report.error("mod.json: priority va de 0 a 1000, sin decimales")
     for key in ("locks_resolution_1x", "online_safe"):
@@ -230,7 +230,7 @@ def check_bba(v, report: Report, name: str) -> None:
         else:
             if last[1:] != (64, 64):
                 report.error(where + "el ultimo momento tiene que ser damage 64 y marks 64")
-    report.warn(f"{name}: la 0.9.1 lee estos tiempos pero su motor todavia no los usa")
+    report.warn(f"{name}: la 1.0 lee estos tiempos pero su motor todavia no los usa")
 
 
 def check_character(text: str, report: Report, name: str) -> None:
@@ -328,7 +328,7 @@ def validate(root: Path, game=None):
             continue
         if low.startswith("plugins/"):
             if ext not in HELP:
-                report.warn(f"{name}: la 0.9.1 no carga programas; no se usa")
+                report.warn(f"{name}: la 1.0 no carga programas; no se usa")
             continue
         if low.startswith("config/"):
             if low in ("config/graphics.json", "config/performance.json", "config/bba_timings.json"):

@@ -27,6 +27,8 @@ enum class Scale { x1, x1_5, x2, x3, x4 };
 // suavizado parejo. Solo cambia lo que se ve en la ventana: las capturas y la pelea son las mismas.
 enum class Look { sharp, pixels, soft };
 
+// MOD-HOOK: valores de fabrica de cada opcion; rigen cuando saintseiya.ini no existe o no trae la clave.
+// Una opcion nueva se agrega aca y en parse_settings / settings_text (settings.cpp).
 struct Settings {
     bool fullscreen = true;
     Aspect aspect = Aspect::wide;
@@ -44,10 +46,12 @@ struct Settings {
     bool audio_hd = false;     // mezcla en coma flotante con limitador suave (PS2_AUDIO_HD); el estado del chip de sonido no cambia
     bool light_particles = false;  // como --light-particles: polvo y escombros mas livianos (PS2_LIGHT_PARTICLES)
     bool keyboard_p2 = false;  // como --teclado-2p
-    // Mod de graficos: tres interruptores independientes, apagados de fabrica (F-0261). Necesitan dibujar por la placa: no andan con opengl, gdi ni gl1.
+    // Graficos mejorados: tres interruptores independientes. MOD-HOOK: el valor de fabrica de cada uno; con los tres apagados el juego se dibuja como en
+    // la consola («PS2 fiel», F-0261, F-0268). Necesitan dibujar por la placa: no andan con opengl, gdi ni gl1.
     bool armor_sheen = false;                   // brillo metalico de las armaduras
     std::uint32_t armor_sheen_percent = 100;    // su intensidad, de 0 a 100
-    bool armor_damage = false;                  // grietas, marcas de los golpes y pedazos que se sueltan
+    bool armor_damage = false;                  // desgaste, grietas, marcas de los golpes y pedazos que se sueltan
+    std::uint32_t armor_damage_percent = 100;   // cuanto se nota, de 0 a 100
     bool blood = false;                         // sangre de los ataques que hacen sangrar
     std::map<std::string, std::string> keys;  // teclas del jugador 1 cambiadas: botón (platform::kKeyButtons) -> nombre de la tecla en SDL
     friend bool operator==(const Settings &, const Settings &) = default;
@@ -68,7 +72,7 @@ Limit next_limit(Limit limit);
 double limit_rate(Limit limit, double refresh);  // imágenes por segundo; 0: sin límite
 
 std::optional<std::uint16_t> parse_port(const std::string &text);                  // 1 a 65535
-std::optional<std::optional<std::uint32_t>> parse_delay(const std::string &text);  // "auto" o de 0 a 12
+std::optional<std::optional<std::uint32_t>> parse_delay(const std::string &text);  // "auto" o de 0 a 8
 
 std::optional<Scale> parse_scale(const std::string &text);  // "1x", "1.5x", "2x", "3x" o "4x"
 const char *scale_name(Scale scale);

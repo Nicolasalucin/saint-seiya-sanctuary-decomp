@@ -12,6 +12,7 @@ enum class Key { up, down, left, right, confirm, cancel };
 
 // Lo que se ve: con el submenu cerrado, los cuatro modos de siempre y ONLINE; abierto, sus renglones en las mismas placas.
 struct View {
+    // MOD-HOOK: cantidad de renglones del menu; online_menu.inc dimensiona con esto las placas y sus imagenes.
     static constexpr int kRows = 5;
     bool open = false;
     int marked = 0;

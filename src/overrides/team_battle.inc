@@ -3,7 +3,7 @@
 //
 // Relevo: en el fin de la pelea (estado 7, paso 12) del K.O. de un participante con relevo, se lo saca del equipo, se lo
 // destruye y la carga nativa (estado 1) carga solo al siguiente: los demas participantes van en personaje 255 mientras
-// carga. Al terminar (1/22) se lo suma al combate como FUN_00278B00 y se salta a preparar el asalto (estado 4); el
+// carga. Al terminar (1/22) se lo suma al combate como match_build_combat_and_add_fighters_00278B00 y se salta a preparar el asalto (estado 4); el
 // escenario, el otro luchador (con su vida y su cosmo) y el combate siguen como estaban. La pantalla VS y la presentacion
 // (estados 2 y 3) no se repiten: con un combate ya armado se traban (dibujan la pausa del objeto VS reusado).
 // Revividas: el efecto 8 del estado del luchador lo resucita al caer y se borra solo; mientras queden se lo vuelve a poner.
@@ -19,6 +19,11 @@ constexpr std::uint32_t kPose = 3264u, kPoseEnd = 3500u, kNode = 3524u;  // matr
 constexpr std::uint32_t kRemoveNode = 0x00338160u, kGetGame = 0x001363C0u;
 constexpr std::uint32_t kAddToTeam = 0x00281E90u, kFB660 = 0x001FB660u, k32E730 = 0x0032E730u, k1F62D0 = 0x001F62D0u, k2A7CD0 = 0x002A7CD0u;
 constexpr std::uint32_t kDeleteArray = 0x00100380u;  // operator delete[]
+
+constexpr std::uint16_t kNoCharacter = 255;          // id de personaje: entrada vacia / sin elegir
+constexpr std::uint32_t kScanEnd = 0x2000000u;       // fin de los barridos de la RAM del juego (32 MB)
+constexpr std::uint32_t kPartsSpan = 0x4000u;        // bytes desde el luchador en los que se buscan sus partes
+constexpr std::uint32_t kVtableLow = 0x400000u, kVtableHigh = 0x600000u;  // rango donde se acepta una tabla virtual
 
 // Lo que el luchador que sigue lleva de un asalto al siguiente.
 struct Kept {
@@ -76,11 +81,12 @@ std::uint32_t guest(Cpu &c, std::uint32_t target, std::initializer_list<std::uin
 }
 std::uint32_t method(std::uint32_t object, std::uint32_t table, std::uint32_t slot) { return ld32(ld32(object + table) + slot); }
 // Suelta los buffers cargados del luchador (luch+192: el archivo del personaje de 1,2 MB en +960 y los de +900..+964, +1536) como
-// FUN_00157C10, pero sin destruir los objetos (+968/+972/+1520..+1528), que la escena todavia puede tener enlazados. Sin esto
+// release_stream_00157C10, pero sin destruir los objetos (+968/+972/+1520..+1528), que la escena todavia puede tener enlazados. Sin esto
 // cada relevo deja ~3 MB en el monticulo y el segundo se queda sin memoria.
 void release_buffers(Cpu &c, std::uint32_t holder) {
-    if (ld8(holder + 885u) || ld16(holder + 886u) == 255u) return;  // copia prestada o vacio
+    if (ld8(holder + 885u) || ld16(holder + 886u) == kNoCharacter) return;  // copia prestada o vacio
     struct Buffer { std::uint32_t at, flag; };  // flag 0: siempre
+    // MOD-HOOK: offsets de los buffers del luchador que se liberan en cada relevo; si falta uno el monticulo se llena.
     constexpr Buffer kBuffers[] = {{900u, 976u}, {904u, 977u}, {928u, 978u}, {932u, 979u}, {960u, 980u}, {964u, 0u}, {1536u, 0u}};
     for (const Buffer b : kBuffers) {
         const std::uint32_t p = ld32(holder + b.at);
@@ -93,14 +99,14 @@ void release_buffers(Cpu &c, std::uint32_t holder) {
 float lf(std::uint32_t at) { return std::bit_cast<float>(ld32(at)); }
 void sf(std::uint32_t at, float v) { st32(at, std::bit_cast<std::uint32_t>(v)); }
 
-// Saca al luchador de su equipo como el bucle de FUN_0028A6D0.
+// Saca al luchador de su equipo como el bucle de team_remove_all_slots_and_unlink_0028A6D0.
 void leave_team(Cpu &c, std::uint32_t team, std::uint32_t fighter) {
     guest(c, method(fighter, 12u, 56u), {fighter});
     for (std::uint32_t k = 0; k < 16; ++k) {
         if (ld32(team + kSlots + 4u * k) != fighter) continue;
         st32(team + kSlots + 4u * k, 0);
         guest(c, kRemoveNode, {team + kList, fighter + 60u});
-        if (static_cast<std::int16_t>(ld16(team + kLeader)) == static_cast<std::int16_t>(k)) st16(team + kLeader, 0xFFFFu);
+        if (i16(ld16(team + kLeader)) == i16(k)) st16(team + kLeader, 0xFFFFu);
         return;
     }
 }
@@ -114,7 +120,7 @@ void leave_team(Cpu &c, std::uint32_t team, std::uint32_t fighter) {
 void unchain(std::uint32_t fighter) {
     const std::uint32_t node = fighter + kNode, kind = ld32(node), after = ld32(node + 4u);
     bool found = false;
-    for (std::uint32_t at = 8; at < 0x2000000u; at += 4)
+    for (std::uint32_t at = 8; at < kScanEnd; at += 4)
         if (ld32(at) == node && at != node + 4u) {
             const std::uint32_t table = ld32(at - 4u);
             if (table == kind && !found) {
@@ -128,28 +134,28 @@ void unchain(std::uint32_t fighter) {
 }
 
 // Las partes del luchador que cuelgan de la escena (un nodo en +480, hijo de un objeto que les pasa su matriz en cada cuadro con
-// FUN_003188A0) quedan en la lista de hijos del padre: arreglo con los datos en +0, capacidad en +4 y cantidad en +16
-// (FUN_003219E0). Se sacan de cualquier arreglo asi los elementos que caen dentro del luchador.
+// object_apply_mat4_and_notify_children_003188A0) quedan en la lista de hijos del padre: arreglo con los datos en +0, capacidad en +4 y cantidad en +16
+// (get_array_entry_wrapping_negative_index_003219E0). Se sacan de cualquier arreglo asi los elementos que caen dentro del luchador.
 void unparent(std::uint32_t f) {
     std::uint32_t hits[16], count = 0, removed = 0;
-    for (std::uint32_t at = 8; at < 0x2000000u && count < 16u; at += 4) {
+    for (std::uint32_t at = 8; at < kScanEnd && count < 16u; at += 4) {
         const std::uint32_t v = ld32(at);
-        if (v <= f || v >= f + 0x4000u || (at >= f - 0x100u && at < f + 0x4000u)) continue;
+        if (v <= f || v >= f + kPartsSpan || (at >= f - 0x100u && at < f + kPartsSpan)) continue;
         const std::uint32_t table = ld32(v + 144u);
-        if (table >= 0x400000u && table < 0x600000u && (table & 3u) == 0) hits[count++] = at;
+        if (table >= kVtableLow && table < kVtableHigh && (table & 3u) == 0) hits[count++] = at;
     }
     // De atras para adelante: sacar un elemento corre los que le siguen en su arreglo.
     for (std::uint32_t h = count; h-- > 0;) {
         const std::uint32_t part = ld32(hits[h]);
-        if (part <= f || part >= f + 0x4000u) continue;
-        for (std::uint32_t head = 8; head < 0x2000000u; head += 4) {
+        if (part <= f || part >= f + kPartsSpan) continue;
+        for (std::uint32_t head = 8; head < kScanEnd; head += 4) {
             const std::uint32_t data = ld32(head), n = ld32(head + 16u);
             if (data == 0 || (data & 3u) || data > hits[h] || n == 0 || n > 4096u || ld32(head + 4u) < n) continue;
             if (hits[h] >= data + 4u * n || ((hits[h] - data) & 3u)) continue;
             bool children = true;  // en una lista de hijos de verdad todos tienen su tabla en +144
             for (std::uint32_t k = 0; k < n && children; ++k) {
-                const std::uint32_t e = ld32(data + 4u * k), t = (e && e < 0x2000000u) ? ld32(e + 144u) : 0u;
-                children = t >= 0x400000u && t < 0x600000u && (t & 3u) == 0;
+                const std::uint32_t e = ld32(data + 4u * k), t = (e && e < kScanEnd) ? ld32(e + 144u) : 0u;
+                children = t >= kVtableLow && t < kVtableHigh && (t & 3u) == 0;
             }
             if (!children) continue;
             for (std::uint32_t at = hits[h]; at + 4u < data + 4u * n; at += 4) st32(at, ld32(at + 4u));
@@ -170,7 +176,7 @@ constexpr std::uint32_t kFighterSize = 0x4600u;  // el luchador llega hasta +177
 
 void remember(Match &m, std::uint32_t i, std::uint32_t f) {
     m.dead[i] = f, m.ref_count[i] = 0;
-    for (std::uint32_t at = 8; at < 0x2000000u; at += 4) {
+    for (std::uint32_t at = 8; at < kScanEnd; at += 4) {
         const std::uint32_t v = ld32(at);
         if (v < f || v >= f + kFighterSize || ((v - f) & 3u) || (at >= f - 0x100u && at < f + kFighterSize)) continue;
         const std::uint32_t before = ld32(at - 4u);
@@ -187,7 +193,7 @@ void repoint(Match &m, std::uint32_t i, std::uint32_t fighter) {
     m.ref_count[i] = 0;
 }
 
-// La parte por participante de FUN_00278B00, con el control que ya tenia, y lo que hace la presentacion (FUN_002A7CD0).
+// La parte por participante de match_build_combat_and_add_fighters_00278B00, con el control que ya tenia, y lo que hace la presentacion (fighter_hang_objects_002A7CD0).
 void attach(Cpu &c, std::uint32_t match, std::uint32_t i) {
     const std::uint32_t cfg = match + kConfig + i * kEntry, fighter = ld32(match + kFighters + 4u * i);
     const std::uint32_t combat = ld32(match + kCombat), control = ld32(match + kControls + 4u * i);
@@ -198,7 +204,7 @@ void attach(Cpu &c, std::uint32_t match, std::uint32_t i) {
     if (ld32(fighter + 1164u)) guest(c, k32E730, {ld32(fighter + 1164u), world});
     guest(c, k1F62D0, {fighter + 192u, world});
     guest(c, k2A7CD0, {fighter});
-    // Mostrarlo (metodo +40 de su tabla en +12: FUN_002928B0 -> FUN_001FA0C0 sobre el modelo en +192). Lo hace la presentacion
+    // Mostrarlo (metodo +40 de su tabla en +12: fighter_load_figure_table_002928B0 -> fighter_load_table_notify_subobject_001FA0C0 sobre el modelo en +192). Lo hace la presentacion
     // (estado 3), que el relevo se saltea: sin esto el modelo nunca entra en los hijos de la escena 0x527570 y no se dibuja.
     // El mundo es el de la pelea (combate+120): el de siempre, con 0, es el de los menus y su lista de dibujo no alcanza.
     guest(c, method(fighter, 12u, 40u), {fighter, ld32(combat + 120u), 0u});
@@ -208,35 +214,35 @@ void attach(Cpu &c, std::uint32_t match, std::uint32_t i) {
 void load(Match &m, std::uint32_t match, std::uint32_t i) {
     const std::uint32_t cfg0 = match + kConfig;
     for (std::uint32_t j = 0; j < kEntries; ++j)
-        if (j != i) st16(cfg0 + j * kEntry, 255u);
+        if (j != i) st16(cfg0 + j * kEntry, kNoCharacter);
     st16(cfg0 + i * kEntry, m.members[i][m.next[i]++]);
     m.who = i, m.pending[i] = false;
-    st16(match + kLoading, static_cast<std::uint16_t>(i));
+    st16(match + kLoading, u16(i));
     st16(match + kSub, 10u);
     st16(match + kState, 1u);
 }
 
-// Seleccion de personaje en 3V3 (FUN_00198F80, el hijo de FUN_0019AB10): cada jugador confirma tres veces. Las dos primeras
+// Seleccion de personaje en 3V3 (menu_screen_construct_sprites_and_tasks_00198F80, el hijo de character_select_update_0019AB10): cada jugador confirma tres veces. Las dos primeras
 // se anotan en g_picks y el jugador vuelve a elegir como si hubiera cancelado (sin el sonido); la tercera sigue el camino del
 // juego. Se mira al entrar al hijo, antes de que pruebe si los dos decidieron (estado 101), sea cual sea el orden de las tareas.
-constexpr std::uint32_t kSelect = 0x00198F80u, kFighterIds = 0x004654F0u, kAltIds = 0x00465550u;
+constexpr std::uint32_t kSelect = 0x00198F80u, kFighterIds = dato::tabla_ids_personaje_seleccion, kAltIds = dato::tabla_ids_personaje_alternos;
 void select(std::uint32_t child) {
     const std::uint32_t data = ld32(child + 88u), state = ld16(child);
     for (std::uint32_t p = 0; p < 2; ++p) {
         auto &picks = ps2online::g_picks[p];
         std::uint32_t count = 0;
-        while (count < 3 && picks[count].load(std::memory_order_relaxed) != 255u) ++count;
+        while (count < 3 && picks[count].load(std::memory_order_relaxed) != kNoCharacter) ++count;
         if (state == 140u && count) {  // volvieron atras: se empieza de nuevo
-            for (auto &pick : picks) pick = 255;
+            for (auto &pick : picks) pick = kNoCharacter;
             continue;
         }
         const std::uint32_t player = ld32(child + 60u + 4u * p);
         if (!player || !data || ld16(player) != 403u || ld32(player + 68u) != 1u || count >= 2) continue;
         const std::uint32_t chosen = ld16(data + 1392u + 2u * p);
         const std::uint32_t id = ld32((ld8(data + 1396u + p) ? kAltIds : kFighterIds) + 4u * chosen);
-        picks[count] = static_cast<std::uint16_t>(id);
+        picks[count] = u16(id);
         std::fprintf(stderr, "[team] eleccion %u del jugador %u: %u (personaje %u, paleta %d)\n", count + 1, p + 1, chosen, id,
-                     static_cast<std::int16_t>(ld16(data + 1388u + 2u * p)));
+                     i16(ld16(data + 1388u + 2u * p)));
         st8(data + 1396u + p, 0);
         st16(data + 1388u + 2u * p, 0xFFFFu);
         st32(player + 68u, 0);
@@ -264,7 +270,7 @@ void entry(Cpu &c, std::uint32_t pc) {
         for (std::uint32_t i = 0; i < 2; ++i) {
             m.revives[i] = revives;
             m.next[i] = team == 3 ? 1 : 3;
-            for (int k = 0; k < 3; ++k) m.members[i][k] = ps2online::g_picks[i][k].exchange(255, std::memory_order_relaxed);
+            for (int k = 0; k < 3; ++k) m.members[i][k] = ps2online::g_picks[i][k].exchange(kNoCharacter, std::memory_order_relaxed);
         }
         if (m.on) std::fprintf(stderr, "[team] partida %s, revividas %d\n", team == 3 ? "3V3" : "1V1", revives);
         return;
@@ -274,10 +280,11 @@ void entry(Cpu &c, std::uint32_t pc) {
     // Sin elecciones anotadas (revividas en 1V1, o una seleccion que no paso por aca) los relevos salen del plantel.
     if (state == 1u && m.phase == 0 && !m.ordered) {
         m.ordered = true;
+        // MOD-HOOK: orden de los personajes que completan el equipo cuando no hay elecciones (se saltea el titular).
         constexpr std::uint16_t kRoster[] = {5, 7, 0, 1, 2, 3, 4};
         for (std::uint32_t i = 0; i < 2; ++i) {
             const std::uint32_t cfg = match + kConfig + i * kEntry;
-            if (m.members[i][0] != 255u && m.members[i][1] != 255u) {
+            if (m.members[i][0] != kNoCharacter && m.members[i][1] != kNoCharacter) {
                 m.members[i][2] = ld16(cfg);
                 st16(cfg, m.members[i][0]);
             } else {
@@ -308,7 +315,7 @@ void entry(Cpu &c, std::uint32_t pc) {
             }
             if (m.revives[i] > 0 && lf(fighter + kLife) > 0.0f) {
                 st8(flag, 1);
-                sf(flag + 4u, -1.0f);
+                sf(flag + 4u, -1.0f);  // duracion del efecto de revivir
                 m.armed[i] = fighter;
             }
         }
@@ -328,7 +335,7 @@ void entry(Cpu &c, std::uint32_t pc) {
         if (!relieved) return;
         if (down == 2 && relieved == 1) {
             const std::uint32_t i = m.pending[0] ? 0u : 1u;
-            sf(fighters[i] + kLife, 1.0f);
+            sf(fighters[i] + kLife, 1.0f);  // MOD-HOOK: vida con la que queda el ganador de un doble K.O. con reserva
             m.pending[i] = false;
             std::fprintf(stderr, "[team] doble K.O.: gana el lado %u, que tenia reserva\n", i);
             return;

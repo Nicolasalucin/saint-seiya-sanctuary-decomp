@@ -3,7 +3,7 @@
 Este proyecto existe gracias al trabajo previo de otras personas. Los créditos de terceros se mantienen acá y en `NOTICE`.
 
 ## Proyecto
-- Autor y mantenedor: (completar)
+- Autor y mantenedor: Nicolás Alucin (Nicolasalucin)
 
 ## Trabajo de terceros del que depende o que estudiamos
 | Proyecto | Autor/a | Licencia | Relación |

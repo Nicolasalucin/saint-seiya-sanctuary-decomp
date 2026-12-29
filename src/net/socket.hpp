@@ -21,6 +21,7 @@ inline constexpr Address kBroadcast{0xFFFFFFFF, 0};               // con el puer
 std::uint32_t local_ip();                                  // la de la red local; 0 si no hay. No manda nada
 
 // Por dónde van los paquetes. Las pruebas ponen uno propio, con pérdidas y retrasos.
+// MOD-HOOK: otro transporte (relay, otra red) se agrega derivando de Link; Lobby, Seeker y Session no cambian.
 class Link {
 public:
     virtual ~Link() = default;

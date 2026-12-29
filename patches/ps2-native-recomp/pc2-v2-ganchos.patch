@@ -1,0 +1,921 @@
+diff --git a/runtime/src/custom_audio.cpp b/runtime/src/custom_audio.cpp
+--- a/runtime/src/custom_audio.cpp
++++ b/runtime/src/custom_audio.cpp
+@@ -26,7 +26,9 @@
+ };
+ std::vector<Overlay> g_overlays;
+ 
++// kBlock: bytes of one ADX block of one channel; kPerBlock: the samples in it
+ constexpr std::size_t kSectorBytes = 2048, kBlock = 18, kPerBlock = 32;
++// MOD-HOOK: size limits of the replacement files, in bytes (the messages printed below name 256 MB and 1 GB)
+ constexpr std::uint64_t kMostFile = 256u * 1024 * 1024;
+ constexpr std::size_t kMostHeld = 1024u * 1024 * 1024;  // all the replacements together
+ // The game plays a loop of 18 s over again and one of 4 s only once (measured on its menu music; where the limit is, and why,
+@@ -60,6 +62,7 @@
+ };
+ State g;
+ 
++// bytes rounded up to a whole number of sectors (the result is in bytes)
+ std::uint64_t sectors_of(std::uint64_t bytes) { return (bytes + kSectorBytes - 1) / kSectorBytes * kSectorBytes; }
+ void put_le32(std::uint8_t *p, std::uint32_t x) {
+     for (int i = 0; i < 4; ++i) p[i] = static_cast<std::uint8_t>(x >> (8 * i));
+@@ -186,6 +189,7 @@
+ }
+ 
+ namespace {
++// MOD-HOOK: kinds of sound file read, by magic; add one with add_decoder. The order is the preference between files of one entry (.adx first).
+ std::vector<Decoder> &decoders() {
+     static std::vector<Decoder> kinds = {{".wav", "RIFF", parse_wav}, {".ogg", "OggS", decode_ogg}};
+     return kinds;
+@@ -317,7 +321,7 @@
+     out[7] = static_cast<std::uint8_t>(channels);
+     put_be32(out, 8, static_cast<std::uint32_t>(pcm.rate));
+     put_be32(out, 0x0C, static_cast<std::uint32_t>(frames));
+-    put_be16(out, 0x10, 500);
++    put_be16(out, 0x10, 500);  // highpass cutoff in Hz; the predictor below is made from the same value
+     out[0x12] = 4;
+     if (loop) {  // the whole file, from the first block, which starts on a sector
+         put_be16(out, 0x22, 1);
+@@ -366,6 +370,8 @@
+     return out;
+ }
+ 
++// Reads the replacement folders once, at start. Returns where the game must look for the AFS: the old place, or the repacked one past the disc.
++// MOD-HOOK: load order: sounds (<id>.adx/.wav/...), then story texts (<id>.bin, never over a sound), then the Latino overlays on top
+ Extent attach(const Reader &disc, std::uint64_t disc_bytes, Extent afs) {
+     namespace fs = std::filesystem;
+     g_active = false;
+@@ -563,6 +569,7 @@
+     if (!scn_folder.empty())
+         std::fprintf(stderr, "[scn-files] %zu entries replaced from %s\n", g.moved_at ? scn_count : std::size_t{0}, scn_folder.c_str());
+     if (!latin.empty()) {
++        // MOD-HOOK: <PS2_LATINO>/siempre/<id>.bin is always applied, <PS2_LATINO>/<id>.bin only when chosen; neither may be larger than the entry
+         for (const bool always : {true, false}) {
+             const fs::path where = always ? os::path(latin) / "siempre" : os::path(latin);
+             std::error_code error;
+diff --git a/runtime/src/custom_audio_flac.cpp b/runtime/src/custom_audio_flac.cpp
+--- a/runtime/src/custom_audio_flac.cpp
++++ b/runtime/src/custom_audio_flac.cpp
+@@ -50,6 +50,7 @@
+     return static_cast<std::int32_t>(v);
+ }
+ 
++// Rice coded differences from the prediction, in 2^parts equal partitions
+ void residual(Bits &r, std::vector<std::int32_t> &s, std::size_t order) {  // leaves the rest in s[order..]
+     const std::uint32_t method = r.read(2);
+     if (method > 1) throw Bad("the FLAC is damaged");
+@@ -82,6 +83,7 @@
+         if (order > s.size()) throw Bad("the FLAC is damaged");
+         for (std::size_t i = 0; i < order; ++i) s[i] = static_cast<std::int32_t>(r.read_signed(bits));
+     };
++    // kind: 0 constant, 1 verbatim, 8..12 fixed predictor of order 0..4, 32..63 LPC of order 1..32
+     if (kind == 0) {
+         std::ranges::fill(s, static_cast<std::int32_t>(r.read_signed(bits)));
+     } else if (kind == 1) {
+@@ -145,6 +147,7 @@
+         }
+         r.pos = end;
+     }
++    // MOD-HOOK: accepted sample rates (Hz) and bits per sample; `most` is the longest length in seconds
+     if (rate < 1000 || rate > 384000 || stream_bits < 8 || stream_bits > 24) throw Bad("a kind of FLAC that is not supported");
+     const std::uint64_t longest = std::uint64_t(rate) * most;
+     if (frames > longest) throw Bad("it is too long");
+@@ -174,6 +177,7 @@
+         r.align();
+         const std::size_t body = r.pos / 8 - start;
+         if (r.read(16) != crc(file.data() + start, body, 16, 0x8005)) throw Bad("the FLAC is damaged");
++        // Stereo stored as a difference: 8 left + side, 9 side + right, 10 mid + side
+         for (std::size_t i = 0; layout >= 8 && i < block; ++i) {
+             std::int64_t a = ch[0][i], b = ch[1][i];
+             if (layout == 8) b = a - b;
+diff --git a/runtime/src/gs/armor_damage_types.hpp b/runtime/src/gs/armor_damage_types.hpp
+--- a/runtime/src/gs/armor_damage_types.hpp
++++ b/runtime/src/gs/armor_damage_types.hpp
+@@ -26,6 +26,7 @@
+ };
+ 
+ // The armour breaks in three steps: hairlines, open cracks and plates that come off, by how much of its 100 of life the fighter has lost
++// MOD-HOOK: life lost (of 100) that starts each step; lower values break the armour sooner (update the static_assert below too).
+ inline constexpr float kSteps[] = {25.0f, 60.0f, 90.0f};
+ constexpr std::uint32_t step_of(float lost) {
+     std::uint32_t step = 0;
+@@ -63,6 +64,7 @@
+     Blow normal, tech, bba[3];  // the blows of the pad, its technique (circle) and its Big Bang Attacks, in the order of the game
+ };
+ 
++// MOD-HOOK: the shared blows, as {type, grows, marks, bleeds, sheds, zone, shape, many}; a change here reaches every row that uses the name.
+ inline constexpr Blow kPunch{kImpact, 1, 1, 0, 0}, kSmash{kHeavy, 2, 1, 0, 3}, kFinish{kHeavy, 5, 3, 1, 22}, kMind{kMental, 3, 0, 0, 0},
+     kSting{kNeedle, 1, 1, 0, 0}, kShock{kBolt, 3, 1, 0, 3}, kStorm{kBolt, 9, 2, 1, 20}, kFlame{kBurn, 3, 1, 0, 3}, kBlaze{kBurn, 9, 2, 1, 22},
+     kFrost{kIce, 3, 1, 0, 2}, kFreeze{kIce, 9, 2, 1, 18}, kSlash{kCut, 1, 1, 0, 2}, kSever{kCut, 5, 4, 1, 20};
+@@ -72,6 +74,7 @@
+ // A rain of fists is one mark. kVolley is the technique on R1 and circle (action 0x802): the others of the same knight leave what kSmash does.
+ inline constexpr Blow kMeteor{kHeavy, 5, 1, 1, 22, kOnTrunk, kFistDents, 2}, kVolley{kHeavy, 2, 1, 0, 3, kOnTrunk, kFistDents, 1};
+ 
++// MOD-HOOK: one row per character: {id, {r, g, b} from 0 to 1, pad blow, technique, {Big Bang Attack 1, 2, 3}}. An unknown id uses the first.
+ inline constexpr Knight kKnights[] = {
+     {0, {.78f, .80f, .86f}, kPunch, kVolley, {kMeteor, kCrush, kFinish}},                                             // Seiya: Meteor, Rolling Crush, Comet
+     {1, {.30f, .55f, .45f}, kPunch, kSmash, {kFinish, kFinish, kFinish}},                                             // Shiryu
+@@ -102,6 +105,7 @@
+ 
+ // The rows of PS2_CHARACTERS (saintseiya.exe writes it from mods/characters, docs/MODDING_PERSONAJES.md): "id,base,r,g,b,N,T,1,2,3;...", where each
+ // blow is type.grows.marks.bleeds.sheds, or - for the one of `base`. A row for one of the 24 of the game replaces it. Without the variable, none.
++// A negative r, g or b keeps the colour of `base`. A row read here has no zone or shape of its own: a blow that is given goes to the trunk.
+ inline std::vector<Knight> read_knights(const char *text) {
+     std::vector<Knight> rows;
+     for (std::string all = text ? text : ""; !all.empty();) {
+@@ -126,6 +130,7 @@
+             unsigned v[5];
+             if (std::sscanf(blow[i], "%u.%u.%u.%u.%u", &v[0], &v[1], &v[2], &v[3], &v[4]) != 5 || v[0] >= kTypes) continue;
+             const auto top = [](unsigned value, unsigned most) { return static_cast<std::uint8_t>(value < most ? value : most); };
++            // MOD-HOOK: the most that PS2_CHARACTERS may ask for: grows 15, marks 15, bleeds 1, sheds 96
+             *to[i] = {static_cast<Type>(v[0]), top(v[1], 15), top(v[2], 15), top(v[3], 1), top(v[4], 96)};
+         }
+         rows.push_back(k);
+@@ -144,6 +149,7 @@
+ 
+ // The V-blanks between two blows from which the second leaves a mark of its own. The last fist of a rain of them is thrown on its own, and comes up to 40 after
+ // the others when some of those missed. The first of a new rain takes 46 from its button.
++// MOD-HOOK: the V-blanks under which two blows share one mark (needles are exempt); lower leaves more marks in a flurry.
+ constexpr std::uint32_t apart(const Blow &blow) { return blow.shape == kFistDents ? 60u : 15u; }
+ 
+ // The search of the place of a mark looks at 48 strips of the body, of some 65. With threads the blow can be noticed in the middle of the drawing of one, and
+@@ -173,7 +179,8 @@
+     }
+ };
+ 
+-inline constexpr std::uint32_t kNeedles = 15;
++inline constexpr std::uint32_t kNeedles = 15;  // needle holes a fighter keeps; the next one replaces the oldest
++inline constexpr std::uint8_t kNoMark = 255;   // Mark::type of a free place
+ 
+ // A needle moves aside from each of the others in turn, and away from one can be onto another. If it ends nearer than kClear to one, `find` takes it to the
+ // nearest place along the armour where it is not; with no such place it stays. The same when its group joins another one (Home).
+@@ -227,7 +234,7 @@
+ template <class Mark, std::size_t N, class Say> bool join(Mark (&marks)[N], Mark &m, Say say) {
+     bool any = false;
+     for (Mark &o : marks) {
+-        if (o.type == 255 || o.group == m.group || !o.home.same(m.home)) continue;
++        if (o.type == kNoMark || o.group == m.group || !o.home.same(m.home)) continue;
+         Mark &first = &o < &m ? o : m, &late = &o < &m ? m : o;
+         say(m.bone, late.group, first.group);
+         late.group = first.group, any = true;
+@@ -246,6 +253,9 @@
+ // What the shader reads of a fighter (hwdraw.cpp copies it next to the setups of the draw): kHead words and then kMarkWords for each mark.
+ // VU1's thread writes a new slot only when something changes, some times a second at most; a vertex says its slot, so the drawing thread, frames behind,
+ // still finds the one it was made with.
++// Head: 0 the step (8 bits) and the character id, 1 the levels, 2 the metal colour (a byte each), 3 the number of marks; 4 and 5 are zero.
++// Mark: 0 to 2 its place on the bone, 3 group, type, radius and look (a byte each), 4 its normal, 5 which way is down (packed, a byte per axis).
++// MOD-HOOK: kOthers is how many marks that are not needles a fighter keeps; kWords must follow (static_assert) and so must hwdraw.wgsl.
+ inline constexpr std::uint32_t kOthers = 8, kMarks = kNeedles + kOthers, kHead = 6, kMarkWords = 6, kWords = 144, kSlots = 256;
+ static_assert(kHead + kMarks * kMarkWords == kWords);
+ inline std::uint32_t g_slots[kSlots][kWords];
+diff --git a/runtime/src/gs/gl1.cpp b/runtime/src/gs/gl1.cpp
+--- a/runtime/src/gs/gl1.cpp
++++ b/runtime/src/gs/gl1.cpp
+@@ -28,7 +28,7 @@
+ namespace ps2::gs::gl1 {
+ namespace {
+ 
+-constexpr std::uint32_t kPages = kMemorySize / 8192;
++constexpr std::uint32_t kPages = kMemorySize / 8192;  // 8 KB pages of GS memory, the unit for "what changed"
+ using Pages = std::bitset<kPages>;
+ 
+ struct Rect {
+@@ -77,13 +77,14 @@
+     const int format = ChoosePixelFormat(g_dc, &p);
+     if (!format || !SetPixelFormat(g_dc, format, &p)) return false;
+     DescribePixelFormat(g_dc, format, sizeof p, &p);
++    // The window asked for is 1024 x 1024: that is also the largest render target (the client area may come out smaller)
+     g_context = wglCreateContext(g_dc);
+     if (!g_context || !wglMakeCurrent(g_dc, g_context)) return false;
+     RECT r{};
+     GetClientRect(g_window, &r);
+     g_width = std::min<int>(r.right, 1024), g_height = std::min<int>(r.bottom, 1024);
+     glGetIntegerv(GL_MAX_TEXTURE_SIZE, &g_texture_limit);
+-    g_texture_limit = std::min(g_texture_limit, 2048);
++    g_texture_limit = std::min(g_texture_limit, 2048);  // texture() indexes columns with a table of this size
+     std::fprintf(stderr, "[gl1] %s, %s, %s; buffer %dx%d, color %d alpha %d depth %d, texture %d\n", reinterpret_cast<const char *>(glGetString(GL_VENDOR)),
+                  reinterpret_cast<const char *>(glGetString(GL_RENDERER)), reinterpret_cast<const char *>(glGetString(GL_VERSION)), g_width, g_height, p.cColorBits, p.cAlphaBits,
+                  p.cDepthBits, static_cast<int>(g_texture_limit));
+@@ -298,6 +299,7 @@
+ std::unordered_map<std::uint64_t, Source, KeyHash> g_sources;
+ std::unordered_map<std::uint64_t, Picture, KeyHash> g_pictures;
+ std::size_t g_picture_bytes = 0;
++// MOD-HOOK: bytes of textures kept on the card; raise it for fewer uploads, at the cost of video memory
+ constexpr std::size_t kPictureLimit = 96u << 20;
+ std::uint64_t g_uses = 0;
+ bool g_clut_changed = true;
+@@ -307,6 +309,7 @@
+     h = (h ^ v) * 0x9E3779B97F4A7C15ull;
+     return h ^ (h >> 32);
+ }
++// Reads whole blocks of 32 bytes only (a shorter tail is not looked at)
+ std::uint64_t hash(const void *data, std::size_t bytes, std::uint64_t h = 0x1234567) {
+     const std::uint8_t *p = static_cast<const std::uint8_t *>(data);
+     std::uint64_t lane[4] = {h, h + 1, h + 2, h + 3};
+@@ -355,6 +358,8 @@
+ GLuint g_bound = 0;
+ GLint g_bound_filter = 0;
+ 
++// The GL texture for TEX0 / CLAMP of the context, decoded again only when its memory pages or palette changed. u, v: how texels map to it.
++// MOD-HOOK: the texels are decoded here into g_texels before glTexImage2D: the place to filter or replace a texture in this renderer
+ Picture *texture(const State &s, const Context &c, bool use_alpha, const Axis *&u, const Axis *&v) {
+     const std::uint64_t t = c.tex0;
+     const std::uint32_t tbp = static_cast<std::uint32_t>(t) & 0x3FFFu, tbw = static_cast<std::uint32_t>(t >> 14) & 0x3Fu, psm = static_cast<std::uint32_t>(t >> 20) & 0x3Fu;
+@@ -520,6 +525,8 @@
+     }
+ }
+ 
++// The GS blends (A - B) * C + D; each case below is A, B, D and C picks the factor f (g = 1 - f)
++// MOD-HOOK: change a case to change how that GS blend mode looks here
+ void blend_factors(std::uint32_t abcd, bool ad_one, GLenum &src, GLenum &dst) {
+     const std::uint32_t a = abcd & 3u, b = (abcd >> 2) & 3u, c = (abcd >> 4) & 3u, d = (abcd >> 6) & 3u;
+     GLenum f = GL_SRC_ALPHA, g = GL_ONE_MINUS_SRC_ALPHA;  // FIX comes as the alpha of the vertices
+@@ -633,6 +640,7 @@
+     glEnable(GL_DEPTH_TEST);
+     glVertexPointer(3, GL_FLOAT, sizeof(Point), &g_points[0].x);
+     glTexCoordPointer(4, GL_FLOAT, sizeof(Point), &g_points[0].s);
++    // For each GS alpha test (ATST) the one that passes exactly the pixels it rejects: they are drawn again as AFAIL says
+     static constexpr std::uint32_t kOpposite[8] = {1, 0, 5, 6, 7, 2, 3, 4};
+     if (!k.ate) {
+         part(k, 1, true, true, true, count);
+@@ -887,7 +895,7 @@
+     }
+     const Derived &n = g_now;
+     if (n.skip) return;
+-    if (g_points.size() > 12000) flush();
++    if (g_points.size() > 12000) flush();  // limit of one batch, in vertices
+     float x[3], y[3];
+     float bx0 = 4096, by0 = 4096, bx1 = -4096, by1 = -4096;
+     for (int i = 0; i < count; ++i) {
+@@ -902,7 +910,7 @@
+         if (n.fst) a = static_cast<float>(v[i].u) / 16.0f, b = static_cast<float>(v[i].v) / 16.0f, q = 1;
+         else a = v[i].s * n.tw, b = v[i].t * n.th, q = v[i].q;
+     };
+-    if (count == 2 && n.setup.mode == GL_TRIANGLES) {
++    if (count == 2 && n.setup.mode == GL_TRIANGLES) {  // a GS sprite: two triangles, flat colour and depth of the second vertex
+         float s0, t0, s1, t1, q;
+         coord(0, s0, t0, q), coord(1, s1, t1, q);
+         const Vertex &c = v[1];
+diff --git a/runtime/src/gs/gl1.hpp b/runtime/src/gs/gl1.hpp
+--- a/runtime/src/gs/gl1.hpp
++++ b/runtime/src/gs/gl1.hpp
+@@ -14,6 +14,7 @@
+ bool on();
+ void reset();
+ // generation: the caller's count of writes to registers that are not vertices (gs.cpp, g_setup_generation); the state is read again only when it moves
++// count: vertices of one primitive, at most 3. Triangles are kept in a batch and reach the card when the state changes or memory is needed.
+ void draw(const State &s, const Vertex *v, int count, std::uint64_t generation);
+ // Before the CPU reads or writes a rectangle of g_memory: what the card drew there is brought back, and what is written is seen by later draws
+ void before_read(std::uint32_t psm, std::uint32_t bp, std::uint32_t bw, std::uint32_t x, std::uint32_t y, std::uint32_t w, std::uint32_t h);
+@@ -22,6 +23,7 @@
+ void memory_replaced();   // all of g_memory was written (a loaded state)
+ void clut_loaded();
+ // The picture straight from the card when it is in the current target; false: read g_memory (already brought up to date)
++// rgba: w x h texels, alpha forced to 0xFF. halved: only (h + 1) / 2 rows are kept there, each is written twice.
+ bool display(std::uint32_t psm, std::uint32_t bp, std::uint32_t bw, std::uint32_t x, std::uint32_t y, std::uint32_t w, std::uint32_t h, bool halved, std::uint32_t *rgba);
+ 
+ }
+diff --git a/runtime/src/gs/gpu/gpu.cpp b/runtime/src/gs/gpu/gpu.cpp
+--- a/runtime/src/gs/gpu/gpu.cpp
++++ b/runtime/src/gs/gpu/gpu.cpp
+@@ -64,9 +64,9 @@
+ enum Pipeline { kUpload, kCopyRead, kCopyWrite, kLoadClut, kDisplay, kRaster, kResolve, kSnapshot, kDecode, kPipelines };
+ const char *const kEntryPoints[kPipelines] = {"upload", "copy_read", "copy_write", "load_clut", "display", "raster", "resolve", "snapshot", "decode"};
+ 
+-constexpr std::uint32_t kParamStride = 256;
+-constexpr std::uint32_t kClutSlots = 2048;
+-constexpr std::uint32_t kClutEntries = 512;
++constexpr std::uint32_t kParamStride = 256;  // bytes per parameter record (dynamic uniform offset)
++constexpr std::uint32_t kClutSlots = 2048;    // palettes kept on the GPU at once
++constexpr std::uint32_t kClutEntries = 512;   // words per palette slot
+ constexpr std::uint32_t kPrimWords = 28;
+ static_assert(kPrimWords == tiles::kPrimWords, "the tile lists (tiles.cpp) read the shape records");
+ // word 1 of a shape: its kind (0 triangle, 1 sprite, 2 line, 3 point) in the low byte, and kUpscaledSource when its texture is an
+@@ -75,9 +75,9 @@
+ static_assert(kKindMask == tiles::kKindMask, "the tile lists (tiles.cpp) read the shape records");
+ constexpr std::uint32_t kSetupWords = 40;  // 25 fields, then the texture, frame and depth formats as the shader needs them (fmt_words)
+ constexpr std::uint32_t kMipWords = 8;     // the mipmap words of a setup, in a table beside the setups (Batch::mips, make_mip)
+-constexpr std::uint32_t kDecodedWords = 4u << 20;
++constexpr std::uint32_t kDecodedWords = 4u << 20;  // this submit's decoded textures, in words: 16 MB
+ constexpr std::uint32_t kDecodedOverrideWords = 28u << 20;  // allocated in g_decoded only when PS2_TEX_OVERRIDES is enabled
+-constexpr std::uint32_t kDecodePrims = 64;
++constexpr std::uint32_t kDecodePrims = 64;  // MOD-HOOK: batches with more shapes than this decode their textures
+ 
+ 
+ Mode g_mode = Mode::off;
+@@ -115,7 +115,7 @@
+ } g_overlay;
+ float picture_aspect() {
+     const float a = g_picture_aspect.load(std::memory_order_relaxed);
+-    return a > 0.0f ? a : g_options.widescreen ? 16.0f / 9.0f : 4.0f / 3.0f;
++    return a > 0.0f ? a : g_options.widescreen ? 16.0f / 9.0f : 4.0f / 3.0f;  // MOD-HOOK: width / height of the picture on screen
+ }
+ std::uint32_t g_field = 0, g_last_width = 0, g_last_height = 0;
+ std::uint32_t g_picture_epoch = 0;  // counts what changes the picture without the game drawing: the quick menu's panel, a loaded state, a new swap chain
+@@ -929,13 +929,13 @@
+ }
+ 
+ void dispatch_linear(Pipeline p, std::uint32_t items, std::uint32_t param) {
+-    const std::uint32_t groups = (items + 63) / 64;
++    const std::uint32_t groups = (items + 63) / 64;  // 64 items per workgroup; at most 1024 groups across, the rest in y
+     if (!groups) return;
+     g_commands.push_back({p, std::min(groups, 1024u), (groups + 1023) / 1024, param});
+ }
+ 
+-constexpr std::uint32_t kCacheWords = 4u << 20;
+-constexpr std::size_t kCacheMinBytes = 256;
++constexpr std::uint32_t kCacheWords = 4u << 20;  // upload cache, in words: 16 MB
++constexpr std::size_t kCacheMinBytes = 256;      // smaller uploads are not kept in the cache
+ 
+ struct CacheEntry {
+     std::uint64_t key;
+@@ -5337,22 +5337,22 @@
+ std::uint32_t make_setup(const State &st, std::uint64_t attr, std::uint32_t *w) {
+     const Context &c = st.ctx[(attr >> 9) & 1u];
+     std::uint32_t flags = 0;
+-    if (attr & 0x8u) flags |= 1u;
+-    if (attr & 0x10u) flags |= 2u;
+-    if (attr & 0x20u) flags |= 4u;
+-    if (attr & 0x40u) flags |= 8u;
+-    if (attr & 0x100u) flags |= 16u;
+-    if ((c.zbuf >> 32) & 1u) flags |= 32u;
+-    if (c.test & 1u) flags |= 64u;
+-    if ((c.test >> 14) & 1u) flags |= 128u;
+-    if ((c.test >> 15) & 1u) flags |= 256u;
+-    if ((c.test >> 16) & 1u) flags |= 512u;
+-    if (st.pabe & 1u) flags |= 1024u;
+-    if (st.colclamp & 1u) flags |= 2048u;
+-    if (c.fba & 1u) flags |= 4096u;
+-    if ((c.tex0 >> 34) & 1u) flags |= 8192u;
+-    if ((c.tex1 >> 5) & 1u) flags |= 16384u;
+-    if ((st.texa >> 15) & 1u) flags |= 32768u;
++    if (attr & 0x8u) flags |= 1u;             // IIP: Gouraud shading
++    if (attr & 0x10u) flags |= 2u;            // TME: textured
++    if (attr & 0x20u) flags |= 4u;            // FGE: fog
++    if (attr & 0x40u) flags |= 8u;            // ABE: alpha blending
++    if (attr & 0x100u) flags |= 16u;          // FST: texel (UV) coordinates
++    if ((c.zbuf >> 32) & 1u) flags |= 32u;    // ZMSK: depth not written
++    if (c.test & 1u) flags |= 64u;            // ATE: alpha test
++    if ((c.test >> 14) & 1u) flags |= 128u;   // DATE: destination alpha test
++    if ((c.test >> 15) & 1u) flags |= 256u;   // DATM: its mode
++    if ((c.test >> 16) & 1u) flags |= 512u;   // ZTE: depth test
++    if (st.pabe & 1u) flags |= 1024u;         // PABE: per-pixel alpha blend
++    if (st.colclamp & 1u) flags |= 2048u;     // COLCLAMP
++    if (c.fba & 1u) flags |= 4096u;           // FBA: force the top alpha bit
++    if ((c.tex0 >> 34) & 1u) flags |= 8192u;  // TCC: the texture's alpha is used
++    if ((c.tex1 >> 5) & 1u) flags |= 16384u;  // MMAG: linear magnification
++    if ((st.texa >> 15) & 1u) flags |= 32768u;  // AEM
+     const std::uint32_t zpsm = 0x30u | (static_cast<std::uint32_t>(c.zbuf >> 24) & 0xFu);
+     w[0] = flags;
+     w[1] = (static_cast<std::uint32_t>(c.frame) & 0x1FFu) * 32u;
+@@ -5372,7 +5372,7 @@
+     w[12] = static_cast<std::uint32_t>(c.tex0) & 0x3FFFu;
+     w[13] = static_cast<std::uint32_t>(c.tex0 >> 14) & 0x3Fu;
+     w[14] = static_cast<std::uint32_t>(c.tex0 >> 20) & 0x3Fu;
+-    w[15] = std::min<std::uint32_t>(static_cast<std::uint32_t>(c.tex0 >> 26) & 0xFu, 10u) | (std::min<std::uint32_t>(static_cast<std::uint32_t>(c.tex0 >> 30) & 0xFu, 10u) << 8);
++    w[15] = std::min<std::uint32_t>(static_cast<std::uint32_t>(c.tex0 >> 26) & 0xFu, 10u) | (std::min<std::uint32_t>(static_cast<std::uint32_t>(c.tex0 >> 30) & 0xFu, 10u) << 8);  // log2 size, max 1024
+     w[16] = static_cast<std::uint32_t>(c.tex0 >> 51) & 0xFu;
+     w[17] = static_cast<std::uint32_t>(c.tex0 >> 56) & 0x1Fu;
+     w[18] = (static_cast<std::uint32_t>(c.clamp >> 4) & 0x3FFu) | ((static_cast<std::uint32_t>(c.clamp >> 14) & 0x3FFu) << 16);
+@@ -5911,7 +5911,7 @@
+         }
+     }
+     if (const char *scale = std::getenv("PS2_SCALE")) use_scale(std::string_view(scale) == "1.5" ? kScaleWide : static_cast<std::uint32_t>(std::clamp(std::atoi(scale), 1, 4)));
+-    ps2::set_video_scale(g_scale);
++    ps2::set_video_scale(g_scale);  // MOD-HOOK: internal resolution (PS2_SCALE: 1, 1.5, 2, 3 or 4); limits also in known_scale
+     // PS2_SHARP_2D: how upscaled 2D art (text, icons, menus) is filtered, see SHARP in gs.wgsl: 0 plain bilinear, 1 sharp (the
+     // default), 2 sharpest
+     if (const char *sharp = std::getenv("PS2_SHARP_2D")) g_sharp_2d = std::clamp<std::uint32_t>(static_cast<std::uint32_t>(std::atoi(sharp)), 0u, 2u);
+@@ -7042,7 +7042,7 @@
+ void set_pace(Pace pace) {
+     if (!g_surface) return;
+     const auto offered = [](WGPUPresentMode m) { return std::find(g_offered_modes.begin(), g_offered_modes.end(), m) != g_offered_modes.end(); };
+-    const WGPUPresentMode calm = offered(WGPUPresentMode_Mailbox) ? WGPUPresentMode_Mailbox : WGPUPresentMode_Fifo;
++    const WGPUPresentMode calm = offered(WGPUPresentMode_Mailbox) ? WGPUPresentMode_Mailbox : WGPUPresentMode_Fifo;  // MOD-HOOK: vsync mode
+     const WGPUPresentMode wanted = pace == Pace::immediate && offered(WGPUPresentMode_Immediate) ? WGPUPresentMode_Immediate : calm;
+     if (wanted == g_present_mode) return;
+     g_present_mode = wanted;
+diff --git a/runtime/src/gs/gpu/hwdraw.cpp b/runtime/src/gs/gpu/hwdraw.cpp
+--- a/runtime/src/gs/gpu/hwdraw.cpp
++++ b/runtime/src/gs/gpu/hwdraw.cpp
+@@ -510,7 +510,7 @@
+ namespace {
+ 
+ constexpr std::uint32_t kHwSetup = 48;  // a setup (40 words) plus 8 of the trial's: [40] bit 0 = the output alpha is the blend factor
+-constexpr std::uint32_t kDecodedWords = 4u << 20;
++constexpr std::uint32_t kDecodedWords = 4u << 20;  // words (4 bytes each): 16 MB
+ constexpr std::uint32_t kCacheWords = 16u << 20;  // PS2_GPU_HW_CACHE: 64 MB, a fixed place for every texture of the frame
+ 
+ WGPUStringView sv(const char *s) { return WGPUStringView{s, WGPU_STRLEN}; }
+@@ -971,6 +971,7 @@
+ // where it is cheap, and a run that would need it and is longer than g_indep_max shapes goes, with its whole batch, to the painter, which is exact by itself ("when the test fails, the draw
+ // goes to the painter"). Runs that need no check (the test "always", flat depth with "greater or equal", no alpha-test split) are not affected. PS2_GPU_HW_INDEP_MAX=<shapes>; "all" checks every run and is
+ // the live default since 2026-12-19: helper threads do the check ahead of the batch (PRE) and the painter trips it saves cost more than the check (whole frame 7.8 -> 7.0 ms in the first pillar).
++// MOD-HOOK: the routing limits below are set in live_init (and by PS2_GPU_HW_INDEP_MAX, _INDEP_PIXELS, _SWITCH_MIN); they decide card or painter.
+ std::uint32_t g_indep_max = 0;
+ std::uint64_t g_indep_pix = 0;  // PS2_GPU_HW_INDEP_PIXELS: a run that needs the check and has at most this many pixels in the boxes of its shapes stays on the card
+ // Switching from the painter to the card costs a load of the picture (and later a write-back of it): a small batch that would switch is not worth it and goes to the painter. A batch that follows
+@@ -979,7 +980,8 @@
+ bool g_last_card = false;
+ std::uint64_t g_small_switch = 0, g_small_dirty = 0;
+ std::uint64_t g_over_alpha = 0;  // batches with a shape blended by its own alpha over 0x80 (the chip's factor goes over 1.0, the card's stops there): to the painter
+-std::uint64_t g_cut_hash = 1469598103934665603ull;
++constexpr std::uint64_t kFnvOffset = 1469598103934665603ull;  // start value of the FNV-1a style hashes here
++std::uint64_t g_cut_hash = kFnvOffset;
+ std::uint64_t g_heavy_batches = 0, g_heavy_shapes = 0, g_checked_runs = 0, g_checked_shapes = 0, g_checked_cuts = 0;
+ 
+ // the independence check of one run is a job: the shapes of the run (cut down to what the check reads), the depth test, and the answer, the shapes that start a new segment.
+@@ -3299,6 +3301,7 @@
+ }
+ 
+ // The rows the picture of a target needs: this batch's, rounded up to a page, or the tallest seen for this address in the last 600 frames.
++constexpr int kHeightMemoryFrames = 600;  // MOD-HOOK: how long a tall picture height is remembered (longer: fewer regrowths, more card memory)
+ std::uint32_t page_rows(std::uint32_t psm) { return (psm == 2 || psm == 0x0A) ? 64 : 32; }
+ 
+ void ensure_gen(Tgt &t, int need_h, std::uint64_t frame) {
+@@ -3306,7 +3309,7 @@
+     const std::uint64_t key = (static_cast<std::uint64_t>(t.fbp) << 16) | (static_cast<std::uint64_t>(t.fbw) << 8) | t.fpsm;
+     const int rows = static_cast<int>(page_rows(t.fpsm));
+     int h = std::min(2048, (need_h + rows - 1) / rows * rows);
+-    if (const auto it = LV.heights.find(key); it != LV.heights.end() && frame < it->second.second + 600) h = std::max(h, it->second.first);
++    if (const auto it = LV.heights.find(key); it != LV.heights.end() && frame < it->second.second + kHeightMemoryFrames) h = std::max(h, it->second.first);
+     if (t.g && t.g->h >= need_h && t.g->w == w) return;
+     if (t.g) {  // growth: what the old picture holds newer goes to memory, the new picture is loaded from there
+         ++LV.st.growths;
+@@ -3326,6 +3329,7 @@
+     return nullptr;
+ }
+ 
++// Frees the least recently used pictures (never `keep`) until the card path is under its memory cap; each is written back to graphics memory first.
+ void evict_for(Tgt *keep) {
+     while (LV.bytes > LV.cap_bytes) {
+         Tgt *old = nullptr;
+@@ -3585,8 +3589,8 @@
+     }
+ }
+ const LookEntry &entry_of(const std::uint32_t *s) {
+-    std::uint64_t h = 1469598103934665603ull;
+-    for (std::uint32_t i = 0; i < kSetupWords; ++i) h = (h ^ s[i]) * 1099511628211ull;
++    std::uint64_t h = kFnvOffset;
++    for (std::uint32_t i = 0; i < kSetupWords; ++i) h = (h ^ s[i]) * 1099511628211ull;  // FNV prime
+     LookEntry &e = g_look_cache[(h ^ (h >> 29)) & 511u];
+     if (!e.used || std::memcmp(e.words, s, sizeof e.words) != 0) {
+         std::memcpy(e.words, s, sizeof e.words);
+@@ -4223,6 +4227,7 @@
+ 
+ // The one condition under which the compute painter draws a set-up instead of the card, with PS2_NATIVE_RENDER=1 and without: the chip does something there that the
+ // card's fixed blending, depth and alpha tests cannot (classify), or its program is not made yet. Returns the reason, or nullptr for the card.
++// MOD-HOOK: add a condition here to force a kind of set-up to the painter (slower on the card path, but exact).
+ const char *painter_takes(const std::uint32_t *s, Look &l) {
+     using namespace live;
+     if (!s[2] || s[2] * 64 > 4096) return "picture width";
+@@ -5440,6 +5445,7 @@
+     if (const std::string t = os::env("PS2_HW_CHECK_CHUNK"); !t.empty()) g_check_chunk = static_cast<std::uint32_t>(std::atoi(t.c_str()));
+     g_copy_part = g_dsta_write && native_parts().copy;
+     g_copy_card = g_dsta_write && native_parts().card_copy;
++    // MOD-HOOK: default smallest batch (in shapes) that may move from the painter to the card.
+     g_switch_min = g_dsta_write ? 1 : g_indep_max == ~0u ? 8 : 256;  // PS2_NATIVE_RENDER: small batches go to the card too, so the final picture comes from it
+     if (const std::string m = os::env("PS2_GPU_HW_SWITCH_MIN"); !m.empty()) g_switch_min = static_cast<std::uint32_t>(std::atoll(m.c_str()));
+     if (const std::string m = os::env("PS2_GPU_HW_INDEP_PIXELS"); !m.empty()) g_indep_pix = static_cast<std::uint64_t>(std::atoll(m.c_str()));
+diff --git a/runtime/src/gs/gpu/hwdraw.hpp b/runtime/src/gs/gpu/hwdraw.hpp
+--- a/runtime/src/gs/gpu/hwdraw.hpp
++++ b/runtime/src/gs/gpu/hwdraw.hpp
+@@ -39,7 +39,7 @@
+ 
+ // One recorded command of a captured submit (the compute commands of gpu.cpp, pipeline numbers as in its enum).
+ struct Cmd {
+-    std::uint32_t pipeline, x, y, param;
++    std::uint32_t pipeline, x, y, param;  // x, y: workgroup counts; param: index of the command's parameter record
+ };
+ struct Sub {
+     std::vector<Cmd> commands;
+@@ -86,9 +86,9 @@
+     std::uint32_t prim_count;
+     const std::uint32_t *setups;   // 40 words per setup
+     std::uint32_t setup_count;
+-    std::uint32_t fbp, fbw, fpsm, zbp, zpsm;
++    std::uint32_t fbp, fbw, fpsm, zbp, zpsm;  // frame and depth buffers: base in 256-byte blocks, width in units of 64 pixels, pixel format codes
+     bool zte, zwrite;
+-    int minx, miny, maxx, maxy;
++    int minx, miny, maxx, maxy;  // box of the batch in pixels, both ends included
+     const std::uint64_t *reads;    // byte ranges (low, high) of the textures the batch reads
+     std::uint32_t read_count;
+     std::uint64_t frame;
+diff --git a/runtime/src/gs/gpu/light.hpp b/runtime/src/gs/gpu/light.hpp
+--- a/runtime/src/gs/gpu/light.hpp
++++ b/runtime/src/gs/gpu/light.hpp
+@@ -18,17 +18,21 @@
+ 
+ namespace ps2::gs::light {
+ 
+-constexpr std::size_t kRecordWords = 28, kSetupStride = 40;
++constexpr std::size_t kRecordWords = 28, kSetupStride = 40;  // 32-bit words per shape record and per set-up (same layout as gpu.cpp)
++// MOD-HOOK: particle count above which a batch is thinned; lower thins more batches (faster, more visible).
+ constexpr std::uint32_t kThreshold = 400;  // particle shapes in one batch above which the batch is thinned
+ 
+ // Set-up words: 0 flags (make_setup: 8 ABE, 32 ZMSK, 64 ATE), 7 modes (bits 0..2 ATST, bits 4..5 AFAIL).
++constexpr std::uint32_t kFlagAbe = 8u, kFlagZmsk = 32u, kFlagAte = 64u;  // blending on, depth not written, alpha test on
++
++// MOD-HOOK: which materials count as a droppable particle.
+ inline bool particle_setup(const std::uint32_t *setup) {
+     const std::uint32_t flags = setup[0];
+-    if (!(flags & 8u)) return false;
+-    if (flags & 32u) return true;
++    if (!(flags & kFlagAbe)) return false;
++    if (flags & kFlagZmsk) return true;
+     const std::uint32_t atst = setup[7] & 7u, afail = (setup[7] >> 4) & 3u;
+-    if (!(flags & 64u) || atst == 1u) return false;
+-    return afail == 3u || (atst == 0u && afail == 1u);
++    if (!(flags & kFlagAte) || atst == 1u) return false;       // ATST 1 = ALWAYS
++    return afail == 3u || (atst == 0u && afail == 1u);         // AFAIL 3 = RGB_ONLY; ATST 0 = NEVER with AFAIL 1 = FB_ONLY
+ }
+ 
+ // Record words: 0 set-up index, 1 kind (low byte: 0 triangle, 1 sprite), 4..9 the corners of a triangle (x, y floats).
+@@ -36,6 +40,7 @@
+     return (rec[1] & 0xFFu) <= 1u && rec[0] < setup_count && particle_setup(setups + rec[0] * kSetupStride);
+ }
+ 
++// True when two triangle records have at least two corners with bit-identical (x, y): 8 bytes per corner, from word 4.
+ inline bool share_edge(const std::uint32_t *a, const std::uint32_t *b) {
+     int shared = 0;
+     for (int i = 0; i < 3; ++i)
+@@ -88,6 +93,7 @@
+     if (particle_shapes <= threshold) return count;
+     std::vector<std::uint8_t> &gone = lone;  // from here on: per unit, dropped
+     std::uint32_t number = 0;
++    // MOD-HOOK: the share of lone particles that is dropped (here every second one).
+     for (std::uint8_t &g : gone) g = g ? static_cast<std::uint8_t>(number++ & 1u) : 0u;
+     std::size_t kept = 0;
+     for (std::size_t i = 0; i < count; ++i) {
+diff --git a/runtime/src/gs/gpu/motion.cpp b/runtime/src/gs/gpu/motion.cpp
+--- a/runtime/src/gs/gpu/motion.cpp
++++ b/runtime/src/gs/gpu/motion.cpp
+@@ -49,9 +49,10 @@
+ };
+ 
+ constexpr int kLive = 2;                        // the scene that holds the GS during a replay
+-constexpr double kField = 0.02;                 // PAL
++constexpr double kField = 0.02;                 // PAL: seconds of one video field
++// MOD-HOOK: limits of a recorded picture; over them it is shown as usual, with nothing drawn between
+ constexpr std::size_t kMostBytes = 24u << 20;   // a picture that uploads more than this is not recorded
+-constexpr std::size_t kMostPrims = 200000;
++constexpr std::size_t kMostPrims = 200000;      // primitives of one picture
+ 
+ Picture g_pictures[3];
+ std::uint64_t g_number = 0;  // of the picture being recorded; 0: none yet
+@@ -129,6 +130,7 @@
+ std::uint32_t g_shown = ~0u, g_change = 0, g_fields = 2;
+ int g_rest = 0;  // pictures to leave alone after one that was still being drawn when it was paired
+ 
++// The time in seconds of each field of the game, smoothed: presents arrive with jitter
+ struct {
+     bool known = false;
+     std::uint32_t frame = 0;
+@@ -153,6 +155,7 @@
+ } g_clock;
+ 
+ bool g_on = false;
++// MOD-HOOK: g_rate is the default pictures a second (set_rate changes it; 0 or less: no limit). g_allowed: the cap mind_the_pace lowers.
+ double g_rate = 60.0, g_allowed = 1000.0, g_next = 0;
+ std::uint32_t g_pace_frame = 0;
+ double g_pace_at = 0, g_hold = 2.0, g_held_until = 0;  // after the pace was lost: how long the extra pictures wait to come back
+@@ -328,7 +331,7 @@
+     }
+     const std::uint32_t n = frame - g_pace_frame;
+     if (n < 25) return;
+-    const double pace = n * kField / (now - g_pace_at);
++    const double pace = n * kField / (now - g_pace_at);  // 1.0: the game runs at full speed
+     const double top = g_rate > 0 ? g_rate : 1000.0;
+     if (pace < 0.97) {
+         g_allowed = std::min(g_allowed, top) * (pace < 0.85 ? 0.6 : 0.85);
+@@ -469,6 +472,7 @@
+     return true;
+ }
+ 
++// Returns how many seconds the caller may wait before calling again
+ double tick() {
+     constexpr double kIdle = 0.02;
+     if (!g_recording || !g_pair.on) return kIdle;
+@@ -520,6 +524,7 @@
+         g_stats.match_ms = g_pairing.ms();
+         g_pair.matched = true;
+         g_pair.still = !g_match.moved;
++        // MOD-HOOK: below this share of paired primitives it is a scene cut and nothing is drawn between the two pictures
+         g_pair.cut = g_match.share() < 0.5;
+         g_stats.still += g_pair.still;
+         g_stats.cuts += !g_pair.still && g_pair.cut;
+diff --git a/runtime/src/gs/gpu/motion_match.hpp b/runtime/src/gs/gpu/motion_match.hpp
+--- a/runtime/src/gs/gpu/motion_match.hpp
++++ b/runtime/src/gs/gpu/motion_match.hpp
+@@ -111,10 +111,11 @@
+ 
+ class Matcher {
+ public:
++    // MOD-HOOK: how hard pairs are searched for; larger values find faster moving pieces but cost time and may pair the wrong ones
+     static constexpr std::int64_t kReach = 16;      // candidates looked at on each side of the expected one
+     static constexpr std::int32_t kFar = 160 * 16;  // a vertex that moved more than this is another one
+     static constexpr int kAround = 6;               // neighbours on each side, in drawing order, whose way decides between candidates
+-    static constexpr float kPixel = 16.0f;
++    static constexpr float kPixel = 16.0f;          // one pixel in vertex units (12.4 fixed point)
+ 
+     void run(const Geometry &a, const Geometry &b, const Displays &shown, Match &out) {
+         out.back.assign(b.vertices.size(), Match::Back{});
+@@ -324,6 +325,7 @@
+             if (pick_[i] < 0) continue;
+             Pace p;
+             if (about(b, i, p)) {  // unlike everything near it: the real one was not drawn in the earlier picture
++                // MOD-HOOK: the limits below (in pixels) drop a pair that would move unlike its neighbours; that piece is then not blended
+                 const float off = apart(way_[i], p);
+                 if (flat_[b.prims[i].setup] || swarm_[i]) {
+                     if (swarm_[i] && off > 32 * kPixel && length(way_[i].x, way_[i].y) > 32 * kPixel) pick_[i] = -1, touch(i);
+@@ -361,6 +363,7 @@
+         const Pace w{static_cast<float>(sx) / pb.count, static_cast<float>(sy) / pb.count};
+         const __m128i unlike = _mm_sad_epu8(load(fa.light), load(fb.light));
+         const float tint = static_cast<float>(_mm_cvtsi128_si32(unlike) + _mm_cvtsi128_si32(_mm_unpackhi_epi64(unlike, unlike)));
++        // MOD-HOOK: the weights of the cost (distance, change of shape, drawing order, colour) decide which candidate wins; lowest is best
+         choices_.push_back({static_cast<std::int32_t>(other), w, 0.4f * length(w.x, w.y) + 0.5f * spread + 4.0f * skew + 0.5f * tint / pb.count});
+     }
+ 
+@@ -449,6 +452,7 @@
+     // Every place of the later picture gets one way back, whatever primitive uses it: neighbours cannot come apart. A place nobody
+     // knows, or that disagrees with most of those it is joined to, takes the mean of its neighbours.
+     void spread(const Geometry &a, const Geometry &b, Match &out) {
++        // table_: open addressed hash of the places, a power of two at least twice the vertices
+         std::size_t room = 1024;
+         while (room < b.vertices.size() * 2) room *= 2;
+         table_.assign(room, ~0u);
+diff --git a/runtime/src/gs/gpu/overlay.hpp b/runtime/src/gs/gpu/overlay.hpp
+--- a/runtime/src/gs/gpu/overlay.hpp
++++ b/runtime/src/gs/gpu/overlay.hpp
+@@ -8,6 +8,7 @@
+ 
+ namespace ps2::gs::gpu {
+ 
++// MOD-HOOK: give your own picture here (menu, HUD); it shows over the game's picture without touching the game or its captures.
+ // rgba: straight alpha, red in the low byte, `width` x `height`, its top left corner at x, y in window pixels. nullptr takes it away.
+ void set_overlay(const std::uint32_t *rgba, std::uint32_t width, std::uint32_t height, std::uint32_t x, std::uint32_t y);
+ // The last picture of the game once more, with the picture look of now and the overlay: for a game that waits (the menu is open) and
+diff --git a/runtime/src/gs/sheen.hpp b/runtime/src/gs/sheen.hpp
+--- a/runtime/src/gs/sheen.hpp
++++ b/runtime/src/gs/sheen.hpp
+@@ -22,6 +22,7 @@
+ // 4 when only the damage or the blood is asked for: the normals travel, but the armour keeps the game's own reflection.
+ inline int armor_sheen() {
+     static const int value = [] {
++        // MOD-HOOK: the mode without PS2_ARMOR_SHEEN; material() in hwdraw.wgsl reads it
+         const int sheen = armor_flag("PS2_ARMOR_SHEEN");
+         return sheen ? sheen : armor_damage() || bba_blood() ? 4 : 0;
+     }();
+@@ -29,6 +30,8 @@
+ }
+ 
+ // PS2_ARMOR_SHEEN_LEVEL=low|mid|high (high when unset): how strong it is. low is the first version, only a faint gloss.
++// Returns 0, 1 or 2. Only the first letter counts ('0' and '1' work too); anything else is high.
++// MOD-HOOK: change the last value of the expression below to pick another default level.
+ inline int armor_sheen_level() {
+     static const int value = [] {
+         const char *s = std::getenv("PS2_ARMOR_SHEEN_LEVEL");
+diff --git a/runtime/src/texture_mods.cpp b/runtime/src/texture_mods.cpp
+--- a/runtime/src/texture_mods.cpp
++++ b/runtime/src/texture_mods.cpp
+@@ -14,6 +14,7 @@
+ std::vector<Picture> g_list;
+ using Bytes = std::vector<std::uint8_t>;
+ 
++// MOD-HOOK: largest width or height of a replacement PNG, in pixels (the error text below names it too)
+ constexpr std::uint32_t kMostSide = 8192;
+ 
+ // Deflate (RFC 1951), with a table per code: the bit by bit reader of the renderer's own overrides takes seconds for a 4096 x 4096 picture.
+@@ -175,6 +176,7 @@
+ 
+ }  // namespace
+ 
++// Hash of the content; never 0. Changing it changes the value for the same data.
+ std::uint64_t bytes(const void *data, std::size_t size) {
+     const auto *p = static_cast<const std::uint8_t *>(data);
+     std::uint64_t h = 0x9E3779B97F4A7C15ull ^ size, v;
+@@ -192,6 +194,8 @@
+ void set(std::vector<Picture> pictures) { g_list = std::move(pictures); }
+ const std::vector<Picture> &list() { return g_list; }
+ 
++// words: one per pixel, red in the low byte, alpha in the GS scale (0x80 is opaque). file is a UTF-8 path.
++// MOD-HOOK: the PNG kinds accepted: every colour type, 1 to 16 bits (16 keeps the high byte), no interlacing
+ bool load_png(const std::string &file, std::uint32_t &w, std::uint32_t &h, std::vector<std::uint32_t> &words, std::string &why) {
+     const auto fail = [&](const char *text) {
+         why = text;
+@@ -280,6 +284,8 @@
+     return true;
+ }
+ 
++// Resizes w x h to bw x bh inside an out_w x out_h buffer; the rest repeats the last column and row
++// MOD-HOOK: the resize filter (colours are weighted by alpha, so clear texels do not tint their neighbours)
+ std::vector<std::uint32_t> fit(const std::vector<std::uint32_t> &from, std::uint32_t w, std::uint32_t h, std::uint32_t bw, std::uint32_t bh, std::uint32_t out_w, std::uint32_t out_h) {
+     std::vector<std::uint32_t> out(static_cast<std::size_t>(out_w) * out_h);
+     if (w == bw && h == bh) {
+diff --git a/runtime/src/vu_wounds.inc b/runtime/src/vu_wounds.inc
+--- a/runtime/src/vu_wounds.inc
++++ b/runtime/src/vu_wounds.inc
+@@ -4,6 +4,13 @@
+ // thread the picture can change by a frame from run to run; with one, it is the same every time.
+ namespace dmg = gs::damage;
+ 
++constexpr int kCombatPointer = 0x4EE0C8;  // game address of the pointer to the fight; 0 out of one
++// Byte offsets in the game's fighter
++constexpr int kLifeOffset = 16316;      // float, 0 to 100
++constexpr int kCharacterOffset = 1078;  // u16, the id of dmg::Knight
++constexpr int kActionOffset = 16818;    // u16, what it is doing
++constexpr int kBoneBytes = 272;         // one bone of its model
++
+ std::atomic<std::uint32_t> g_frames{0};  // V-blanks: the clock of everything here
+ std::atomic<bool> g_fresh{false};  // the fight was thrown away or made anew since VU1 last looked at it
+ std::atomic<std::uint64_t> g_scene{0};  // the last cinematic: who takes it << 32, its turn << 16, what it is << 8, and 1 while it goes on
+@@ -60,7 +67,7 @@
+     bool dirty = true;
+     std::uint32_t shed = 0, bleeding = 0;  // pieces, and V-blanks of blood, still to come out
+     float spot[3]{};  // where from, measured from the root
+-    Fighter() { for (Mark &m : marks) m.type = 255; }
++    Fighter() { for (Mark &m : marks) m.type = dmg::kNoMark; }
+ };
+ Fighter g_fighters[2];
+ std::uint32_t g_shown = 0, g_slot = 0;
+@@ -106,7 +113,9 @@
+     bool on;
+     std::uint32_t seed;
+ };
++// MOD-HOOK: how many drops, stains and pieces can be alive (the oldest is reused) and the V-blanks stains and resting pieces last.
+ constexpr std::uint32_t kDrops = 160, kStains = 48, kPieces = 96, kStainLife = 420, kStainFade = 70, kRest = 120, kRestFade = 24;
++// kStep: seconds of one V-blank (50 Hz). MOD-HOOK: kGravity, in world units per second squared, makes pieces and blood fall faster.
+ constexpr float kStep = 1.0f / 50.0f, kGravity = 42.0f, kPi = 3.14159265f;
+ Drop g_drops[kDrops]{};
+ Stain g_stains[kStains]{};
+@@ -163,6 +172,7 @@
+     }
+ }
+ 
++// MOD-HOOK: the look of the blood: share of each kind (60% mist, 34% trails, 6% heavy), speeds, sizes and lives (in V-blanks).
+ void bleed(const Fighter &f, std::uint32_t count) {
+     for (std::uint32_t i = 0; i < count; ++i) {
+         const std::uint32_t h = mix32(++g_salt * 104729u);
+@@ -297,7 +307,7 @@
+     };
+     std::uint32_t *m = w + dmg::kHead;
+     for (const Mark &mark : f.marks) {
+-        if (mark.type == 255) continue;
++        if (mark.type == dmg::kNoMark) continue;
+         std::memcpy(m, mark.p, sizeof mark.p);
+         const std::uint32_t type = mark.shape == dmg::kThorn ? dmg::kNeedle : mark.type;
+         m[3] = mark.group | type << 8 | static_cast<std::uint32_t>(mark.radius) << 16 | static_cast<std::uint32_t>(mark.look) << 24;
+@@ -325,7 +335,8 @@
+     const std::uint32_t waist = ram<std::uint16_t>(base + 1056), head = ram<std::uint16_t>(base + 7680), bones = ram<std::uint32_t>(base + 1060);
+     pose = Pose{};
+     if (!bones || std::max(waist, head) >= ram<std::uint16_t>(base + 1058)) return;
+-    const std::uint32_t w = bones + 272 * waist + 64, h = bones + 272 * head + 64, c = bones + 272 * ram<std::uint16_t>(h + 100) + 64;
++    const std::uint32_t w = bones + kBoneBytes * waist + 64, h = bones + kBoneBytes * head + 64;
++    const std::uint32_t c = bones + kBoneBytes * ram<std::uint16_t>(h + 100) + 64;  // h + 100: the parent of the head, at +164 of its bone
+     pose.size = std::clamp(ram<float>(base + 7136), 1.1f, 1.5f);
+     for (std::uint32_t i = 0; i < 3; ++i) {
+         pose.waist[i] = ram<float>(w + 48 + 4 * i), pose.chest[i] = ram<float>(c + 48 + 4 * i), pose.head[i] = ram<float>(h + 48 + 4 * i);
+@@ -341,6 +352,7 @@
+     if (breaks) f.loss += lost;
+     if (breaks && lands && !again) ++f.hits;
+     f.dirty = true;
++    // MOD-HOOK: pieces that fall on reaching each step; 26 is also tested below (8 pieces for a mental blow that reaches the last step).
+     static constexpr std::uint32_t kBroken[] = {0, 9, 16, 26};  // the pieces of each step, once in a fight
+     const std::uint32_t step = dmg::step_of(100.0f - f.hp), crossed = step > dmg::step_of(100.0f - f.worst) ? kBroken[step] : 0u;
+     if (gs::armor_damage()) f.shed += breaks ? std::max<std::uint32_t>(crossed, again ? 0u : blow.sheds + (lands ? 4u * f.grade : 0u)) : crossed == 26u ? 8u : 0u;
+@@ -400,26 +412,26 @@
+ // rival with the life it had left (fights in a row) is still the same one, and keeps them.
+ bool fight() {
+     const std::uint64_t scene = g_scene.load(std::memory_order_acquire);  // before the lives, so that no blow of a cinematic is seen after its end
+-    const std::uint32_t combat = ram<std::uint32_t>(0x4EE0C8);
++    const std::uint32_t combat = ram<std::uint32_t>(kCombatPointer);
+     if (!combat) return false;
+     std::uint32_t bases[2], ids[2];
+     for (int t = 0; t < 2; ++t) {
+         bases[t] = ram<std::uint32_t>(combat + 276 + 132 * t + 64);
+         if (!bases[t]) return false;
+-        ids[t] = ram<std::uint16_t>(bases[t] + 1078);
++        ids[t] = ram<std::uint16_t>(bases[t] + kCharacterOffset);
+     }
+     const std::uint32_t now = g_frames.load();
+     const bool fresh = g_fresh.exchange(false);
+     if (fresh) clear_debris();
+     bool keep[2];
+     for (int t = 0; t < 2; ++t)
+-        keep[t] = ids[t] == g_fighters[t].id && (!fresh || (ids[t ^ 1] != g_fighters[t ^ 1].id && ram<float>(bases[t] + 16316) < 99.9f));
++        keep[t] = ids[t] == g_fighters[t].id && (!fresh || (ids[t ^ 1] != g_fighters[t ^ 1].id && ram<float>(bases[t] + kLifeOffset) < 99.9f));
+     for (int t = 0; t < 2; ++t) {
+         Fighter &f = g_fighters[t];
+         if (keep[t] && bases[t] == f.base && !fresh) continue;
+         if (logging()) {
+             std::uint32_t marks = 0;
+-            for (const Mark &m : f.marks) marks += m.type != 255;
++            for (const Mark &m : f.marks) marks += m.type != dmg::kNoMark;
+             std::fprintf(stderr, "[limpia] cuadro %u luchador %d %s: id %u -> %u, base %08X -> %08X, pelea nueva %d, marcas %u, "
+                          "niveles %08X, peor vida %.1f\n", now, t, keep[t] ? "sigue" : "limpio", f.id, ids[t], f.base, bases[t], fresh,
+                          marks, f.levels, f.worst);
+@@ -435,10 +447,10 @@
+     static const char *turn = as;
+     for (int t = 0; t < 2; ++t) {
+         Fighter &f = g_fighters[t];
+-        f.hp = forced ? static_cast<float>(std::atof(forced)) : ram<float>(f.base + 16316);
++        f.hp = forced ? static_cast<float>(std::atof(forced)) : ram<float>(f.base + kLifeOffset);
+         for (int i = 0; i < 3; ++i) f.root[i] = ram<float>(f.base + 480 + 48 + 4 * i);
+         if (t == 0 && g_clock != now) stand(f.root[1]);
+-        const std::uint32_t action = ram<std::uint16_t>(f.base + 16818);
++        const std::uint32_t action = ram<std::uint16_t>(f.base + kActionOffset);
+         if (action >= 0x801u && action <= 0x805u) f.technique = now + 1, f.action = action;
+     }
+     for (int t = 0; t < 2; ++t) {
+@@ -450,6 +462,7 @@
+         // A rematch opens with the life the last fight ended with, and then fills it
+         if (f.last >= 0.0f && f.hp != f.last && !f.settled) f.settled = true, f.worst = std::max(f.hp, f.last);
+         if (f.last >= 0.0f && f.hp < f.last - 0.01f) {
++            // MOD-HOOK: in V-blanks, how long later hits still belong to a Big Bang Attack (100) and to a technique (120).
+             const bool lands = f.attack < 3, again = !lands && f.landed != 0 && now + 1 - f.landed < 100u;
+             if (lands) f.landed = now + 1;
+             const dmg::Knight &who = dmg::knight(rival.id);
+@@ -494,7 +507,7 @@
+ 
+ void tick() {
+     if (gs::armor_damage() || gs::bba_blood())
+-        if (const std::uint32_t combat = ram<std::uint32_t>(0x4EE0C8))
++        if (const std::uint32_t combat = ram<std::uint32_t>(kCombatPointer))
+             for (std::uint32_t t = 0; t < 2; ++t)
+                 if (const std::uint32_t base = ram<std::uint32_t>(combat + 276 + 132 * t + 64))
+                     remember(base, g_poses[(g_frames.load(std::memory_order_relaxed) + 1) % kPoses][t]);
+@@ -504,7 +517,7 @@
+     // after phase 4, the pose of who won and the menu under it. A K.O. and getting up again are phases 1 and 3, so they
+     // are the same fight.
+     static std::uint32_t seen = 0, before = 0;
+-    const std::uint32_t combat = ram<std::uint32_t>(0x4EE0C8), phase = combat ? ram<std::uint32_t>(combat) : 0;
++    const std::uint32_t combat = ram<std::uint32_t>(kCombatPointer), phase = combat ? ram<std::uint32_t>(combat) : 0;
+     if (combat != seen || (before == 4 && phase != 4)) g_fresh = true;
+     seen = combat, before = phase;
+     // A cinematic is phase 2, and each one has its turn: two in a row can be the same attack on the same fighter. The game writes who takes it (+1996) and
+@@ -585,7 +598,7 @@
+ [[gnu::noinline]] void settle(Fighter &f, std::uint32_t n, const float (*local)[3], const std::uint16_t *bone) {
+     --f.homing;
+     for (Mark &m : f.marks) {
+-        if (m.type == 255) continue;
++        if (m.type == dmg::kNoMark) continue;
+         std::uint32_t v = 0;
+         while (v < n && !(bone[v] == m.bone && apart(local[v], m.own) < 1e-10f)) ++v;
+         if (v == n) continue;
+@@ -609,12 +622,13 @@
+     return true;
+ }
+ 
++// MOD-HOOK: the least distance, in world units, between two needle holes; higher spreads them more.
+ constexpr float kApart = 0.95f;  // between two needles on the same bone
+ void place(Fighter &f, Aim &a) {  // a mark where the search ended
+     if (astray(f, a)) return;
+     const bool needle = a.type == dmg::kNeedle;
+     Mark &m = f.marks[needle ? f.needles++ % dmg::kNeedles : dmg::kNeedles + f.others++ % dmg::kOthers];
+-    m.type = 255;
++    m.type = dmg::kNoMark;
+     const std::uint32_t h = mix32(g_blows * 77u + f.needles * 5u + f.others);
+     const float slip = std::sqrt(apart(a.local, a.near));
+     float along = slip > 1e-4f ? std::min(0.1f + 0.5f * unit_hash(h), 0.8f / slip) : 0.0f;
+@@ -630,12 +644,13 @@
+         m.p[i] = a.local[i] + along * (a.near[i] - a.local[i]), m.own[i] = a.local[i], m.n[i] = a.n[i], m.d[i] = d[i];
+         for (int j = 0; j < 3; ++j) m.seen[j][i] = a.world[i] + (j == 0 ? 0.0f : 1e3f);  // the other two, when it passes
+     }
++    // MOD-HOOK: the radius of a mark, in hundredths of a unit: 10 for a hole, 60 to 120 for the rest.
+     m.bone = a.bone, m.aliases = 0, m.radius = static_cast<std::uint8_t>(needle || a.shape == dmg::kThorn ? 10.0f : 60.0f + 60.0f * unit_hash(h ^ 9u));
+     m.shape = a.shape, m.look = a.shape % dmg::kThorn == 0 ? 0u : static_cast<std::uint8_t>(a.shape | (a.many & 3u) << 2 | (h >> 9 & 15u) << 4);
+     std::uint32_t used = 0;
+     std::uint8_t group = 0;
+     for (const Mark &o : f.marks) {
+-        if (o.type == 255) continue;
++        if (o.type == dmg::kNoMark) continue;
+         used |= 1u << o.group;
+         // The same bone, if both are as far apart in the world as they are on it
+         if (!group && o.bone == m.bone && std::fabs(std::sqrt(apart(o.seen[0], m.seen[0])) - std::sqrt(apart(o.p, m.own))) < 0.35f) group = o.group;
+@@ -708,7 +723,8 @@
+         std::fprintf(stderr, "[dano] cuadro %u luchador %d d=%.2f/%.2f raiz=%.2f,%.2f,%.2f medio=%.2f vida=%.1f peor=%.1f perdida=%.1f "
+                      "id=%u niveles=%08X golpes=%u fase=%u accion=%04X\n", g_frames.load(), side, std::sqrt(d[0]), std::sqrt(d[1]),
+                      f.root[0], f.root[1], f.root[2], f.height, f.hp, f.worst, f.loss, f.id, f.levels, f.hits,
+-                     ram<std::uint32_t>(ram<std::uint32_t>(0x4EE0C8)), static_cast<unsigned>(ram<std::uint16_t>(f.base + 16818)));
++                     ram<std::uint32_t>(ram<std::uint32_t>(kCombatPointer)),
++                     static_cast<unsigned>(ram<std::uint16_t>(f.base + kActionOffset)));
+     if (g_drawn != g_frames.load()) {  // what flies and lies around goes once a frame, after the first strip of armour
+         g_drawn = g_frames.load(), g_debris.next = 0, g_debris.model = vertices[0];
+         std::memcpy(g_debris.axis, axis, sizeof g_debris.axis), std::memcpy(g_debris.ahead, ahead, sizeof g_debris.ahead);
+@@ -769,7 +785,7 @@
+             while (j < bones && found[j].bone != b) ++j;
+             if (j == bones) {
+                 std::uint8_t group = 0;
+-                for (Mark &m : f.marks) if (m.type != 255 && carries(m, f, b, k, n, local, bone) && !group) group = m.group;
++                for (Mark &m : f.marks) if (m.type != dmg::kNoMark && carries(m, f, b, k, n, local, bone) && !group) group = m.group;
+                 if (bones < 32) ++bones; else j = 31;
+                 found[j].bone = b, found[j].group = group;
+             }
+@@ -784,6 +800,7 @@
+ 
+     for (Aim &a : f.aims) {
+         if (!looks || a.left <= 0 || --a.left > 0 || a.best < -1e29f) continue;
++        // MOD-HOOK: V-blanks of blood from where the blow landed; more gives a longer spurt
+         if (a.spills) std::memcpy(f.spot, a.world, sizeof f.spot), f.bleeding = 14;
+         if (a.marks) place(f, a);
+     }

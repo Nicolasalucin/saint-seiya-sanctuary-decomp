@@ -15,6 +15,14 @@ namespace fs = std::filesystem;
 
 namespace {
 
+// MOD-HOOK: topes de lo que admite un mod.json o un nombre de carpeta; los mensajes de error repiten algunos de estos numeros.
+constexpr int kMostJsonDepth = 16;    // listas y objetos anidados
+constexpr int kMostIdLength = 64;     // bytes del id
+constexpr int kMostFolderName = 100;  // bytes en UTF-8
+constexpr int kMostPriority = 1000;
+constexpr int kMostWords = 32;        // entradas de provides y requires_renderer
+constexpr int kMostWordLength = 32;   // bytes de cada entrada; lo que sobra se corta
+
 std::string lower(std::string s) {
     for (char &c : s)
         if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
@@ -67,6 +75,7 @@ private:
         }
         return true;
     }
+    // Agrega el punto de codigo v en UTF-8 (de 1 a 4 bytes).
     static void put(std::string &out, unsigned v) {
         const auto add = [&](unsigned b) { out += static_cast<char>(b); };
         if (v < 0x80) add(v);
@@ -95,6 +104,7 @@ private:
             case 't': out += '\t'; break;
             case 'u':
                 if (!hex(v)) return false;
+                // Par sustituto de UTF-16: los dos \u forman un solo punto de codigo; uno suelto es error.
                 if (v >= 0xD800 && v < 0xDC00) {
                     if (!take('\\') || !take('u') || !hex(low) || low < 0xDC00 || low > 0xDFFF) return fail("\\u incompleto");
                     v = 0x10000 + ((v - 0xD800) << 10) + (low - 0xDC00);
@@ -129,7 +139,7 @@ private:
         return true;
     }
     bool value(Json &out, int depth) {
-        if (depth > 16) return fail("demasiados niveles");
+        if (depth > kMostJsonDepth) return fail("demasiados niveles");
         if (at_ >= s_.size()) return fail("falta un valor");
         switch (s_[at_]) {
         case '{':
@@ -178,7 +188,7 @@ std::string shown(const std::string &s, std::size_t most) {
 }
 
 bool good_id(const std::string &id) {
-    if (id.empty() || id.size() > 64) return false;
+    if (id.empty() || id.size() > kMostIdLength) return false;
     return std::all_of(id.begin(), id.end(), [](char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-' || c == '.'; });
 }
 
@@ -199,6 +209,7 @@ std::optional<std::array<int, 3>> version_of(const std::string &s) {
     return digits ? std::optional(v) : std::nullopt;
 }
 
+// MOD-HOOK: alias de renderizador que acepta requires_renderer y la opcion de graficos.
 std::string renderer_id(std::string s) {
     s = lower(s);
     return s == "dx12" ? "d3d12" : s == "gl" || s == "gl33" ? "opengl" : s == "gl11" ? "gl1" : s;
@@ -206,7 +217,7 @@ std::string renderer_id(std::string s) {
 
 // Los nombres que admite la clave mods del ini (mods::good_name, que no se puede usar desde el launcher).
 bool good_folder(const std::string &name) {
-    if (name.empty() || name.size() > 100 || name.front() == '.' || name.back() == '.') return false;
+    if (name.empty() || name.size() > kMostFolderName ||name.front() == '.' || name.back() == '.') return false;
     return std::none_of(name.begin(), name.end(), [](char c) { return static_cast<unsigned char>(c) < 32 || std::string("/\\:*?\"<>|,").find(c) != std::string::npos; });
 }
 
@@ -319,6 +330,7 @@ std::optional<Manifest> parse_manifest(const std::string &text, std::string &why
         std::size_t most;
         bool needed;
     };
+    // MOD-HOOK: claves de texto de mod.json: clave, destino, tope en bytes (se corta lo que sobra) y si es obligatoria.
     const Field fields[] = {{"id", &m.id, 64, true},           {"name", &m.name, 80, true},          {"version", &m.version, 32, true},       {"author", &m.author, 80, true},
                             {"description", &m.description, 400, true}, {"game_version", &m.game_version, 64, true}, {"category", &m.category, 32, true}, {"conflict_group", &m.conflict_group, 64, false}};
     for (const Field &f : fields) {
@@ -333,7 +345,7 @@ std::optional<Manifest> parse_manifest(const std::string &text, std::string &why
     if (!good_id(m.id)) return bad("id: solo letras sin tilde, números, punto, guion y guion bajo (hasta 64)");
     if (!version_fits(kModsVersion, m.game_version)) return bad("game_version no se entiende; por ejemplo \">=0.9.1\"");
     if (const Json *v = json->find("priority")) {
-        if (!v->is(Kind::number) || v->number < 0 || v->number > 1000 || v->number != static_cast<int>(v->number)) return bad("priority va de 0 a 1000, sin decimales");
+        if (!v->is(Kind::number) || v->number < 0 || v->number > kMostPriority ||v->number != static_cast<int>(v->number)) return bad("priority va de 0 a 1000, sin decimales");
         m.priority = static_cast<int>(v->number);
     }
     const std::pair<const char *, bool *> flags[] = {{"locks_resolution_1x", &m.locks_1x}, {"online_safe", &m.online_safe}};
@@ -345,10 +357,10 @@ std::optional<Manifest> parse_manifest(const std::string &text, std::string &why
     const auto words = [&](const char *key, std::vector<std::string> &to) {
         const Json *v = json->find(key);
         if (!v) return true;
-        if (!v->is(Kind::list) || v->list.size() > 32) return false;
+        if (!v->is(Kind::list) || v->list.size() > kMostWords) return false;
         for (const Json &w : v->list) {
             if (!w.is(Kind::text)) return false;
-            to.push_back(shown(w.text, 32));
+            to.push_back(shown(w.text, kMostWordLength));
         }
         return true;
     };
@@ -502,6 +514,7 @@ std::string strip_kind(const std::string &path) {
     return path;
 }
 
+// MOD-HOOK: que carpetas y extensiones de un mod cuentan para los conflictos; .wav, .ogg y .flac compiten con el .adx del mismo nombre.
 std::string target_of(const std::string &path) {
     std::string key = lower(path);
     if (starts(key, "plugins/")) return "";  // no se cargan

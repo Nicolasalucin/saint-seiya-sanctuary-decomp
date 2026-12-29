@@ -46,14 +46,19 @@ struct Options {
     bool textures = true;  // usar mods/textures
     bool mods = true;      // usar las demás carpetas de mods/ (audio, subtítulos)
     bool keyboard_p2 = false;
-    // Mod de graficos: tres interruptores independientes (brillo_armaduras, danio_armaduras, sangre) y la intensidad del brillo
+    // Graficos mejorados: tres interruptores independientes (brillo_armaduras, danio_armaduras, sangre) y dos intensidades
     bool armor_sheen = false, armor_damage = false, blood = false;
     int sheen_percent = 100;  // brillo_intensidad, de 0 a 100
+    int damage_percent = 100;  // danio_intensidad, de 0 a 100
     std::string renderer = "auto";  // auto, vulkan, dx12 u opengl (graficos en el ini)
     std::map<std::string, std::string> keys;  // botón -> tecla de SDL, solo las que no son las de fábrica
     bool operator==(const Options &o) const;
     bool operator!=(const Options &o) const { return !(*this == o); }
 };
+
+// «PS2 fiel»: los tres interruptores apagados. choose_look() pasa de un aspecto al otro y no toca nada si ya es ese.
+bool faithful(const Options &o);
+void choose_look(Options &o, bool improved);
 
 inline constexpr const char *kScales[] = {"1x", "2x", "3x", "4x"};
 inline constexpr const char *kTexturesMod = "textures";

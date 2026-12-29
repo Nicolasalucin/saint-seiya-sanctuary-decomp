@@ -114,6 +114,7 @@ void subframe(Bits &r, std::vector<std::int32_t> &s, unsigned bits) {
         for (std::int32_t &v : s) v = fit(static_cast<std::int64_t>(v) * (std::int64_t(1) << wasted));
 }
 
+// CRC sin reflejar, de `width` bits (8 para la cabecera de cada cuadro, 16 para el cuadro entero)
 std::uint32_t crc(const std::uint8_t *p, std::size_t n, unsigned width, std::uint32_t poly) {
     std::uint32_t c = 0;
     const std::uint32_t top = 1u << (width - 1), mask = (top << 1) - 1;
@@ -142,7 +143,9 @@ void decode(const std::vector<std::uint8_t> &file, Sound &out, std::uint32_t mos
         }
         r.pos = end;
     }
+    // MOD-HOOK: frecuencias (Hz) y bits por muestra que se aceptan en un reemplazo FLAC
     if (out.rate < 1000 || out.rate > 384000 || stream_bits < 8 || stream_bits > 24) throw Bad("forma de FLAC no soportada");
+    // `most` esta en segundos; `longest`, en muestras por canal
     const std::uint64_t longest = std::uint64_t(out.rate) * most;
     if (frames > longest) throw Bad("dura demasiado");
     static constexpr std::array<unsigned, 8> kBits{0, 8, 12, 0, 16, 20, 24, 0};
@@ -181,6 +184,7 @@ void decode(const std::vector<std::uint8_t> &file, Sound &out, std::uint32_t mos
             }
             ch[0][i] = fit(a), ch[1][i] = fit(b);
         }
+        // la salida es siempre de 16 bits: con mas se redondea, con menos se escala
         const std::size_t take = frames ? static_cast<std::size_t>(std::min<std::uint64_t>(block, frames - done)) : block;
         for (std::size_t i = 0; i < take; ++i)
             for (const auto &c : ch) {

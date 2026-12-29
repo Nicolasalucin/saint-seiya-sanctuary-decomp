@@ -20,6 +20,7 @@
 namespace launcher {
 
 namespace {
+constexpr int kReadBufferBytes = 4096;  // tamano de cada lectura de la tuberia; una linea mas larga se arma en varias
 // Corta el texto recibido en lineas completas; lo que queda sin salto se guarda para la proxima vez.
 void split_lines(std::string &pending, const char *data, size_t n, std::vector<std::string> &out) {
     pending.append(data, n);
@@ -56,6 +57,8 @@ Process::~Process() {
 #ifdef _WIN32
 
 namespace {
+constexpr DWORD kStopWaitMs = 5000;  // espera maxima a que el hijo muera despues de TerminateProcess
+
 std::wstring widen(const std::string &s) {
     if (s.empty()) return {};
     int n = MultiByteToWideChar(CP_UTF8, 0, s.data(), (int)s.size(), nullptr, 0);
@@ -121,8 +124,9 @@ std::string Process::start(const Command &c) {
     impl_->process = pi.hProcess;
     impl_->pipe_read = read_end;
     Impl *im = impl_.get();
+    // Hilo lector: stdout y stderr del hijo llegan mezclados por la misma tuberia.
     im->reader = std::thread([im] {
-        char buf[4096];
+        char buf[kReadBufferBytes];
         std::string pending;
         DWORD got;
         while (ReadFile(im->pipe_read, buf, sizeof(buf), &got, nullptr) && got) {
@@ -153,7 +157,7 @@ void Process::stop() {
     if (!impl_) return;
     if (impl_->process) {
         if (WaitForSingleObject(impl_->process, 0) == WAIT_TIMEOUT) TerminateProcess(impl_->process, 1);
-        WaitForSingleObject(impl_->process, 5000);
+        WaitForSingleObject(impl_->process, kStopWaitMs);
         CloseHandle(impl_->process);
         impl_->process = nullptr;
     }
@@ -163,6 +167,11 @@ void Process::stop() {
 }
 
 #else  // POSIX
+
+namespace {
+constexpr int kStopPolls = 250;      // consultas antes de SIGKILL (250 x 20 ms = 5 s)
+constexpr int kStopPollUs = 20000;   // microsegundos entre consultas
+}  // namespace
 
 std::string Process::start(const Command &c) {
     if (impl_) stop();
@@ -227,7 +236,7 @@ std::string Process::start(const Command &c) {
     impl_->pipe_read = fds[0];
     Impl *im = impl_.get();
     im->reader = std::thread([im] {
-        char buf[4096];
+        char buf[kReadBufferBytes];
         std::string pending;
         ssize_t got;
         while ((got = read(im->pipe_read, buf, sizeof(buf))) > 0) {
@@ -261,9 +270,9 @@ void Process::stop() {
         kill(impl_->pid, SIGTERM);
         int status = 0;
         bool gone = false;
-        for (int i = 0; i < 250 && !gone; ++i) {  // hasta 5 s, como la rama de Windows; despues SIGKILL
+        for (int i = 0; i < kStopPolls && !gone; ++i) {  // hasta 5 s, como la rama de Windows; despues SIGKILL
             gone = waitpid(impl_->pid, &status, WNOHANG) != 0;
-            if (!gone) usleep(20000);
+            if (!gone) usleep(kStopPollUs);
         }
         if (!gone) {
             kill(impl_->pid, SIGKILL);

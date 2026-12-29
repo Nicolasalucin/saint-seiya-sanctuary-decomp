@@ -25,7 +25,8 @@ using assets::lower;
 using assets::path_of;
 using assets::utf8;
 
-constexpr std::size_t kMostNotes = 40;
+constexpr std::size_t kMostNotes = 40;  // avisos que se guardan; el resto solo se cuenta
+// MOD-HOOK: tope de bytes de un archivo en el que export_base busca imagenes; subirlo hace exportar mas lento
 constexpr std::uintmax_t kMostScanned = 64u << 20;  // los archivos mas grandes son video: no traen imagenes sueltas
 
 struct Name {
@@ -51,6 +52,7 @@ void write_file(const fs::path &to, const std::vector<std::uint8_t> &bytes) {
     fs::rename(part, to);
 }
 
+// MOD-HOOK: texto del LEEME.txt que queda junto a la carpeta exportada
 constexpr const char *kReadme =
     "Plantilla para armar un mod de Saint Seiya: The Sanctuary\r\n"
     "=========================================================\r\n\r\n"
@@ -131,6 +133,7 @@ void in_parallel(std::size_t count, unsigned threads, const std::function<void(s
 }
 
 bool good_name(const std::string &name) {
+    // hasta 100 bytes, sin punto al principio ni al final, sin caracteres de control, separadores de ruta ni coma (separa la lista)
     if (name.empty() || name.size() > 100 || name.front() == '.' || name.back() == '.') return false;
     return std::ranges::none_of(name, [](char c) { return static_cast<unsigned char>(c) < 32 || std::string_view("/\\:*?\"<>|,").find(c) != std::string_view::npos; });
 }
@@ -193,6 +196,7 @@ std::size_t bank_limit(const std::unordered_map<std::string, const GameFile *> &
 // Grupo de tomas intercambiables (START/NN, VOICE/THOUSAND/JP/SELNN, VOICE/WIN/WINNN): la ruta sin el «_XX» final.
 // Vacio para cualquier otro sonido.
 std::string take_group(const std::string &stem) {
+    // MOD-HOOK: carpetas cuyas tomas un doblaje puede repetir para completar las que no trae
     if (stem.find("/start/") == std::string::npos && stem.find("/voice/thousand/jp/") == std::string::npos &&
         stem.find("/voice/win/") == std::string::npos)
         return {};
@@ -303,6 +307,7 @@ Plan plan(const std::vector<GameFile> &game, const fs::path &folder, const std::
         for (const auto &[found, path] : have) {
             std::string key = found;
             if (described) {
+                // MOD-HOOK: lo que un mod con mod.json trae y no reemplaza archivos del juego
                 if (key == kManifest || key == "voz_latina" || key.starts_with("shaders/") || key.starts_with("config/") || key.starts_with("plugins/") || key.starts_with("latino/")) continue;
                 if (!by_key.contains(key)) key = strip_kind(key);
             }
@@ -313,6 +318,7 @@ Plan plan(const std::vector<GameFile> &game, const fs::path &folder, const std::
         }
         for (const auto &[key, path] : rest) {
             const Name n = split(key);
+            // MOD-HOOK: formatos de sonido que se aceptan como reemplazo
             if (n.ext == ".wav" || n.ext == ".ogg" || n.ext == ".flac") {
                 auto it = by_sound.find(n.stem);
                 if (it == by_sound.end()) it = by_sound.find(split(n.stem).ext == ".adx" ? split(n.stem).stem : "");
@@ -389,7 +395,7 @@ Plan plan(const std::vector<GameFile> &game, const fs::path &folder, const std::
 Exported export_base(const std::vector<GameFile> &game, const fs::path &folder, unsigned threads, const std::function<void(std::size_t, std::size_t)> &progress) {
     fs::create_directories(folder);
     std::uintmax_t need = 2048ull << 20;  // las imagenes, con margen
-    for (const GameFile &f : game)
+    for (const GameFile &f : game)  // en WAV, cada 18 bytes de ADX pasan a ser 64 (32 muestras de 16 bits)
         if (split(lower(f.key)).ext == ".adx") need += fs::file_size(f.path) * 64 / 18;
     std::error_code error;
     if (const fs::space_info room = fs::space(folder, error); !error && room.available < need)

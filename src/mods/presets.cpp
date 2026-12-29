@@ -12,6 +12,14 @@ namespace mods {
 namespace fs = std::filesystem;
 using Kind = Json::Kind;
 
+namespace {
+
+constexpr int kFullBeat = 64;               // damage y marks del ultimo momento: el ataque completo
+constexpr std::size_t kMostAttacks = 180;   // 60 personajes por 3 ataques
+
+}  // namespace
+
+// MOD-HOOK: las claves que admiten config/graphics.json y config/performance.json, con sus rangos.
 void read_preset(const std::string &text, const std::string &from, Preset &to, std::vector<std::string> &notes) {
     std::string why;
     const auto json = parse_json(text, why);
@@ -33,8 +41,9 @@ void read_preset(const std::string &text, const std::string &from, Preset &to, s
         else if (key == "efectos_ligeros") good = flag(to.light_particles);
         else if (key == "audio_hd") good = flag(to.audio_hd);
         else if (key == "placa_bajo_consumo") good = flag(to.low_power);
-        else if (key == "brillo_intensidad") {
-            if ((good = whole(100)) && !to.sheen_percent) to.sheen_percent = static_cast<std::uint32_t>(v.number);
+        else if (key == "brillo_intensidad" || key == "danio_intensidad") {
+            std::optional<std::uint32_t> &percent = key == "brillo_intensidad" ? to.sheen_percent : to.damage_percent;
+            if ((good = whole(100)) && !percent) percent = static_cast<std::uint32_t>(v.number);
         } else if (key == "disco_en_ram_mb") {
             if ((good = whole(1024)) && !to.disc_ram_mb) to.disc_ram_mb = static_cast<int>(v.number);
         } else if (key == "escala") {
@@ -51,7 +60,7 @@ bool read_bba(const std::string &text, std::vector<BbaScript> &out, std::string 
     const auto json = parse_json(text, why);
     if (!json) return false;
     const Json *list = json->find("attacks");
-    if (!list || !list->is(Kind::list) || list->list.empty() || list->list.size() > 180) return why = "falta la lista attacks", false;
+    if (!list || !list->is(Kind::list) || list->list.empty() || list->list.size() > kMostAttacks) return why = "falta la lista attacks", false;
     const auto number = [](const Json &of, const char *key, double least, double most, double &v) {
         const Json *j = of.find(key);
         if (!j || !j->is(Kind::number) || j->number < least || j->number > most) return false;
@@ -76,13 +85,14 @@ bool read_bba(const std::string &text, std::vector<BbaScript> &out, std::string 
         for (const Json &b : beats->list) {
             BbaBeat n;
             double at = 0;
-            if (!number(b, "at", 0.1, 5000, at) || !whole(b, "damage", 1, 64, n.damage) || !whole(b, "marks", 0, 64, n.marks))
+            // MOD-HOOK: rangos de cada momento (at, damage, marks).
+            if (!number(b, "at", 0.1, 5000, at) || !whole(b, "damage", 1, kFullBeat, n.damage) || !whole(b, "marks", 0, kFullBeat, n.marks))
                 return why = where + "cada momento lleva at (0.1 a 5000), damage (1 a 64) y marks (0 a 64)", false;
             n.at = static_cast<float>(at);
             if (!(n.at > last.at) || n.damage <= last.damage || n.marks < last.marks) return why = where + "los momentos tienen que avanzar en at y damage, y marks no puede bajar", false;
             s.beats.push_back(last = n);
         }
-        if (last.damage != 64 || last.marks != 64) return why = where + "el ultimo momento tiene que ser damage 64 y marks 64", false;
+        if (last.damage != kFullBeat || last.marks != kFullBeat) return why = where + "el ultimo momento tiene que ser damage 64 y marks 64", false;
         made.push_back(std::move(s));
     }
     out = std::move(made);
@@ -113,6 +123,7 @@ Extras read_extras(const fs::path &folder, const std::vector<std::string> &activ
         if (!info) continue;  // sin mod.json solo cambia archivos del juego, como en la v0.9
         if (!info->online_safe) out.online_unsafe.push_back(info->name);
         if (info->locks_1x && !out.preset.scale) out.preset.scale = "1x";
+        // MOD-HOOK: archivos de preset de un mod, en orden: graphics.json manda sobre performance.json.
         for (const char *file : {"config/graphics.json", "config/performance.json"})
             if (fs::exists(root / file, error)) {
                 if (const auto t = read_small(root / file, kMostManifest, why)) read_preset(*t, name + "/" + file, out.preset, out.notes);

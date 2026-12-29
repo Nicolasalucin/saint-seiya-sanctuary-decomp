@@ -23,6 +23,8 @@ std::optional<Menus> parse_menus(const std::string &text) {
 }
 
 namespace {
+// Nombres en saintseiya.ini, en el mismo orden que los enum Limit, Scale y Look: el indice es el valor del enum.
+// MOD-HOOK: un limite, escala o modo de imagen nuevo va aqui, en su enum y en limit_rate / scale_code / look_code.
 constexpr const char *kLimits[] = {"vsync", "50", "60", "120", "144", "ilimitado"};
 constexpr const char *kScales[] = {"1x", "1.5x", "2x", "3x", "4x"};
 constexpr const char *kLooks[] = {"nitida", "pixeles", "suave"};
@@ -53,6 +55,7 @@ Limit next_limit(Limit limit) { return static_cast<Limit>((static_cast<std::size
 
 double limit_rate(Limit limit, double refresh) {
     switch (limit) {
+    // refresh en Hz; por debajo de 20 se toma como dato no valido del monitor y se usan 60
     case Limit::vsync: return refresh >= 20 ? refresh : 60;
     case Limit::fps50: return 50;
     case Limit::fps60: return 60;
@@ -96,9 +99,9 @@ std::optional<std::uint32_t> parse_percent(const std::string &text) { return num
 std::vector<std::pair<std::string, std::string>> armor_switches(const Settings &s) {
     if (!s.armor_sheen && !s.armor_damage && !s.blood) return {};
     // La misma forma de dibujar con la que se probaron las marcas y el brillo.
-    std::vector<std::pair<std::string, std::string>> out = {{"PS2_GPU_HW", "1"}, {"PS2_NATIVE_RENDER", "1"}, {"PS2_NATIVE_VIF", "1"}, {"PS2_NATIVE_MALLAS", "1"}};
+    std::vector<std::pair<std::string, std::string>> out = {{"PS2_GPU_HW", "1"}, {"PS2_NATIVE_RENDER", "1"}, {"PS2_NATIVE_VIF", "1"}, {"PS2_NATIVE_MALLAS", "1"}, {"PS2_ARMOR_FINE", "1"}};
     if (s.armor_sheen) out.insert(out.end(), {{"PS2_ARMOR_SHEEN", "1"}, {"PS2_ARMOR_SHEEN_AMOUNT", std::to_string(s.armor_sheen_percent)}});
-    if (s.armor_damage) out.emplace_back("PS2_ARMOR_DAMAGE", "1");
+    if (s.armor_damage) out.insert(out.end(), {{"PS2_ARMOR_DAMAGE", "1"}, {"PS2_ARMOR_DAMAGE_AMOUNT", std::to_string(s.armor_damage_percent)}});
     if (s.blood) out.emplace_back("PS2_BBA_BLOOD", "1");
     return out;
 }
@@ -111,6 +114,7 @@ std::uint32_t scale_code(Scale scale) {
 }
 
 float picture_aspect(Aspect aspect, std::uint32_t width, std::uint32_t height) {
+    // MOD-HOOK: proporcion minima y maxima en 16:9; subir kWidest abre mas campo visual en monitores ultra anchos.
     constexpr float kClassic = 4.0f / 3.0f, kWidest = 21.0f / 9.0f;
     if (aspect == Aspect::classic || !width || !height) return kClassic;
     return std::clamp(static_cast<float>(width) / static_cast<float>(height), kClassic, kWidest);
@@ -123,6 +127,8 @@ Settings parse_settings(const std::string &text, std::vector<std::string> &probl
         const auto a = t.find_first_not_of(" \t\r"), b = t.find_last_not_of(" \t\r");
         return a == std::string::npos ? std::string() : t.substr(a, b - a + 1);
     };
+    // Cada rama exige clave y valor validos a la vez: si no, la linea entera termina en `problems`.
+    // MOD-HOOK: claves que acepta saintseiya.ini; una nueva suma su rama aqui y su linea en settings_text.
     for (std::string line; std::getline(in, line);) {
         line = trim(line);
         if (line.empty() || line[0] == '#') continue;
@@ -143,7 +149,8 @@ Settings parse_settings(const std::string &text, std::vector<std::string> &probl
             (key == "contador_fps" ? s.fps_counter : key == "audio_hd" ? s.audio_hd : key == "efectos_ligeros" ? s.light_particles : s.keyboard_p2) = value == "si";
         else if ((key == "brillo_armaduras" || key == "danio_armaduras" || key == "sangre") && (value == "si" || value == "no"))
             (key == "brillo_armaduras" ? s.armor_sheen : key == "danio_armaduras" ? s.armor_damage : s.blood) = value == "si";
-        else if (const auto percent = parse_percent(value); key == "brillo_intensidad" && percent) s.armor_sheen_percent = *percent;
+        else if (const auto percent = parse_percent(value); (key == "brillo_intensidad" || key == "danio_intensidad") && percent)
+            (key == "brillo_intensidad" ? s.armor_sheen_percent : s.armor_damage_percent) = *percent;
         else if (key.rfind("tecla_", 0) == 0 && platform::key_button(key.substr(6)) >= 0 && platform::known_key(value)) s.keys[key.substr(6)] = value;
         else if (key == "mods" && equal != std::string::npos) {
             std::vector<std::string> bad;
@@ -168,7 +175,8 @@ std::string settings_text(const Settings &s) {
                        "# online_puerto: el puerto UDP de la sala que crea este jugador. online_retraso: auto, o de 0 a 8 cuadros de 20 ms.\n"
                        "# mods: carpetas de mods/ en uso, separadas por comas; la primera tiene prioridad. Ejemplo: mods = DoblajeLatino, TexturasHD\n"
                        "# contador_fps, audio_hd, efectos_ligeros y teclado_2p: si o no. tecla_<boton> = <tecla>: el teclado del jugador 1 (lo arma el launcher).\n"
-                       "# brillo_armaduras, danio_armaduras y sangre (mod de graficos): si o no, cada uno por su lado; brillo_intensidad: de 0 a 100. Valen al volver a abrir el juego.\n") +
+                       "# brillo_armaduras, danio_armaduras y sangre (graficos mejorados): si o no, cada uno por su lado; los tres en no = PS2 fiel.\n"
+                       "# brillo_intensidad y danio_intensidad: de 0 a 100. Valen al volver a abrir el juego.\n") +
            "pantalla = " + (s.fullscreen ? "completa" : "ventana") + "\n" + "aspecto = " + (s.aspect == Aspect::wide ? "16:9" : "4:3") + "\n" +
            "menus = " + (s.menus == Menus::fill ? "completa" : "clasico") + "\n" +
            "graficos = " + platform::backend_name(s.backend) + "\n" +
@@ -177,7 +185,7 @@ std::string settings_text(const Settings &s) {
            "online_direccion = " + s.online_address + "\n" + "mods = " + names + "\n" + "contador_fps = " + (s.fps_counter ? "si" : "no") + "\n" +
            "audio_hd = " + (s.audio_hd ? "si" : "no") + "\n" + "efectos_ligeros = " + (s.light_particles ? "si" : "no") + "\n" + "teclado_2p = " + (s.keyboard_p2 ? "si" : "no") + "\n" +
            "brillo_armaduras = " + (s.armor_sheen ? "si" : "no") + "\n" + "brillo_intensidad = " + std::to_string(s.armor_sheen_percent) + "\n" +
-           "danio_armaduras = " + (s.armor_damage ? "si" : "no") + "\n" + "sangre = " + (s.blood ? "si" : "no") + "\n" + keys;
+           "danio_armaduras = " + (s.armor_damage ? "si" : "no") + "\n" + "danio_intensidad = " + std::to_string(s.armor_damage_percent) + "\n" + "sangre = " + (s.blood ? "si" : "no") + "\n" + keys;
 }
 
 Settings load_settings(const std::filesystem::path &file, std::vector<std::string> &problems) {

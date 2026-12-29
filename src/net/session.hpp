@@ -33,8 +33,10 @@ enum class End { none, left, lost, no_room, other_build, other_state, full, desy
 class Session {
 public:
     static constexpr std::uint32_t kHistory = 256;       // cuadros que se recuerdan
+    // MOD-HOOK: tope del retraso de entrada; mas alto tolera peor conexion a costa de respuesta.
     static constexpr std::uint32_t kLargestDelay = 12;   // en cuadros de 20 ms
-    static constexpr double kTimeout = 8.0, kJoinTimeout = 120.0;  // el otro puede estar armando la sala por primera vez
+    // MOD-HOOK: segundos sin noticias antes de dar la pelea por perdida (kTimeout) o la sala por inexistente (kJoinTimeout).
+    static constexpr double kTimeout = 8.0,kJoinTimeout = 120.0;  // el otro puede estar armando la sala por primera vez
 
     // `peer` vacío: crea la sala y espera. Con dirección: se une. El puerto 0 del juego es siempre de quien crea la sala.
     Session(Link &link, const Terms &terms, std::optional<Address> peer, double now);

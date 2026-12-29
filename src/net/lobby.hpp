@@ -21,6 +21,7 @@ struct Rules {
     std::uint8_t revives = 0;           // resurrecciones por jugador (una bolsa por lado), 0 (OFF) a kMostRevives
     friend bool operator==(const Rules &, const Rules &) = default;
 };
+// MOD-HOOK: topes de las reglas; subirlos amplia lo que el anfitrion puede elegir (cambiar tambien Lobby::kVersion en lobby.cpp).
 inline constexpr std::uint8_t kMostDelay = 8, kMostRevives = 3;
 // Lleva team a 1 o 3 y revives a 0..kMostRevives.
 Rules sane(Rules r);
@@ -29,6 +30,7 @@ enum class Stage { waiting, joined, started, ended };
 
 class Lobby {
 public:
+    // En segundos (kAsks es una cantidad de intentos STUN). MOD-HOOK: paciencia y frecuencia de envios de la sala.
     static constexpr double kEvery = 0.25, kTimeout = 6.0, kJoinTimeout = 30.0, kPunchEvery = 0.5, kAskEvery = 1.0;
     static constexpr int kAsks = 5;
 

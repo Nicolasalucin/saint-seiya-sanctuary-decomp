@@ -11,6 +11,7 @@ namespace {
 
 using Bytes = std::vector<std::uint8_t>;
 using assets::le32;
+// MOD-HOOK: lado maximo, en pixeles, de una imagen del juego que se reconoce
 constexpr std::uint32_t kMostSide = 1024;
 
 std::uint32_t le16(const std::uint8_t *p) { return static_cast<std::uint32_t>(p[0] | p[1] << 8); }
@@ -24,6 +25,7 @@ std::size_t read_image(const Bytes &file, std::size_t at, Image &out) {
     if (header < 48 || header > 4096 || !out.width || !out.height || out.width > kMostSide || out.height > kMostSide) return 0;
     const std::size_t area = std::size_t{out.width} * out.height;
     std::size_t need = 0;
+    // MOD-HOOK: formatos de pixel de TIM2/TIM3 que se entienden
     switch (type) {
     case 1: out.format = Image::rgba5551, need = area * 2; break;
     case 2: out.format = Image::rgb888, need = area * 3; break;
@@ -124,8 +126,8 @@ Bytes zlib(const Bytes &in) {
     static constexpr int kLengthBits[] = {0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0};
     static constexpr int kFar[] = {1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577};
     static constexpr int kFarBits[] = {0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13};
-    put(1, 1), put(1, 2);
-    std::vector<std::size_t> last(1 << 15, ~std::size_t{0});
+    put(1, 1), put(1, 2);  // un solo bloque: el ultimo, con codigos fijos
+    std::vector<std::size_t> last(1 << 15, ~std::size_t{0});  // por hash de 4 bytes, donde se vieron la ultima vez
     for (std::size_t i = 0; i < in.size();) {
         std::size_t length = 0, far = 0;
         if (i + 4 <= in.size()) {
@@ -150,7 +152,7 @@ Bytes zlib(const Bytes &in) {
     }
     symbol(256);
     if (held) put(0, 8 - held);
-    std::uint32_t a = 1, b = 0;
+    std::uint32_t a = 1, b = 0;  // Adler-32, el control que pide zlib
     for (std::uint8_t v : in) a = (a + v) % 65521, b = (b + a) % 65521;
     be32(out, b << 16 | a);
     return out;
@@ -199,7 +201,7 @@ Bytes png(const Bytes &rgba, std::uint32_t width, std::uint32_t height) {
     const std::size_t row = std::size_t{width} * 4;
     rows.reserve((row + 1) * height);
     for (std::uint32_t y = 0; y < height; ++y) {
-        rows.push_back(0);
+        rows.push_back(0);  // filtro PNG de la fila: ninguno
         rows.insert(rows.end(), rgba.begin() + static_cast<std::ptrdiff_t>(y * row), rgba.begin() + static_cast<std::ptrdiff_t>((y + 1) * row));
     }
     chunk(out, "IDAT", zlib(rows));

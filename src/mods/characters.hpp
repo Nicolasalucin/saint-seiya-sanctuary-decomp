@@ -14,6 +14,7 @@ struct Characters {
     std::vector<std::string> notes;  // que se uso y que no, para el registro
 };
 
+// MOD-HOOK: un personaje nuevo o cambiado se agrega como .ini en la carpeta, sin recompilar.
 // Los .ini de la carpeta, por nombre. Uno con un error no se usa entero y deja una nota; sin la carpeta, vacio.
 Characters read_characters(const std::filesystem::path &folder);
 // Con varias carpetas, la primera que define un personaje manda.

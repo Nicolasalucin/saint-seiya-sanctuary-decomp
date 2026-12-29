@@ -1,13 +1,13 @@
 // Pantalla ancha de verdad (Hor+). Lo incluye overrides.cpp; aspect_entry() corre al entrar a cada funcion enganchada, antes del reemplazo.
 // Por que: el juego ignora el ajuste 16:9 de la consola y dibuja siempre en 4:3 (F-0159); presentar eso en 16:9 lo estira.
 // Que hace, con k = (4/3) / proporcion de la imagen:
-//   - Proyeccion: 00317A00, llamada por la camara (0015E340), recibe en f13 la escala horizontal, 1,0. Con k se ve mas arena a los lados. Es la
+//   - Proyeccion: camera_build_view_screen_matrices_00317A00, llamada por la camara (camera_apply_fov_via_method_0015E340), recibe en f13 la escala horizontal, 1,0. Con k se ve mas arena a los lados. Es la
 //     misma constante que cambia el parche de pantalla ancha de PCSX2 (F-0015), pero solo la horizontal.
-//   - Logica: 002868F0 (camara de pelea con dos luchadores) usa camara+320 para saber si los dos entran en cuadro. Se le muestra la matriz de
+//   - Logica: fight_camera_mode_04_pair_002868F0 (camara de pelea con dos luchadores) usa camara+320 para saber si los dos entran en cuadro. Se le muestra la matriz de
 //     4:3, calculada por el juego, y decide lo mismo en las dos proporciones.
-//   - Sprites: los cinco armadores de paquetes 2D terminan en 00325650 con las X ya en coordenadas del GS. Se acercan al centro por k. Excepto
+//   - Sprites: los cinco armadores de paquetes 2D terminan en packet_append_block_00325650 con las X ya en coordenadas del GS. Se acercan al centro por k. Excepto
 //     los colores lisos a pantalla entera (fundidos), y los que usan de textura la propia pantalla (desenfoques), que la cubren toda. Los destellos del sol
-//     (003433B0) ya estan en su lugar por la proyeccion: solo se angostan.
+//     (maybe_FlareDraw_003433B0) ya estan en su lugar por la proyeccion: solo se angostan.
 //   - Una imagen que cubre toda la pantalla (titulo, video, ilustraciones): con g_picture_fill se agranda entera, sin deformarla, hasta cubrir
 //     16:9, y pierde un octavo arriba y otro abajo. Lo que falte de ancho (clasico, o ventanas mas anchas que 16:9) es una franja negra con su
 //     misma transparencia. Los logos del arranque no se agrandan: son letras sobre negro, y el recorte las cortaria.
@@ -33,12 +33,16 @@ constexpr std::uint32_t kObjectMatrix = 0x003164B4u;  // donde vuelve el envio d
 constexpr std::uint32_t kSkinned = 0x004CCD40u;  // tabla virtual de las piezas que llevan una matriz por hueso; las demas usan la del objeto
 constexpr std::uint32_t kScreenMatrix = 320u;  // de la camara: proyeccion por pantalla
 constexpr int kWidth = 512 * 16, kHeight = 512 * 16;  // el cuadro en coordenadas del GS
+constexpr int kPixel = 16;  // un pixel en coordenadas del GS; tambien la tolerancia para "toca el borde"
+// MOD-HOOK: tope del agrandado de las imagenes a pantalla completa; mas alto recorta mas arriba y abajo.
 constexpr float kMostZoom = 4.0f / 3.0f;       // lo que hace falta para cubrir 16:9
 constexpr std::uint16_t kHalfTexel = 8;
 // Agrandamiento de los personajes de los costados del titulo en 16:9 (1,2: cierra el hueco bajo "Press START" sin taparle la cara al logo).
+// MOD-HOOK: subirlo acerca los personajes al centro y tapa mas el logo.
 constexpr float kTitleZoom = 1.2f;
 // Acercamiento de la camara del menu principal en 16:9: con 1,18 se ve un ancho de 1,13 veces el de 4:3 y la caja de al lado queda afuera
 // (con 1,0 se veian 3 cajas; probado en el giro del carrusel, 2700 a 3000, nunca mas de 2). La logica no cambia: mismos ciclos que sin el.
+// MOD-HOOK: zoom del menu principal; se limita a 1/k (ver menu_zoom).
 constexpr float kMenuZoom = 1.18f;
 constexpr std::uint32_t kLogos = 6u, kTitle = 8u, kSelect = 11u, kStory = 12u;  // modos del juego: logos del arranque; titulo y menu principal; seleccion y VS; historia
 
@@ -82,7 +86,7 @@ float menu_zoom() {
 
 // El modo en el que esta el juego (F-0159), o 0 si todavia no hay ninguno.
 std::uint32_t game_mode() {
-    std::uint32_t at = 0x004EE014u;
+    std::uint32_t at = dato::puntero_juego;
     for (const std::uint32_t offset : {24u, 4u, 60u}) {
         const std::uint32_t object = ld32(at);
         if (object < 0x00100000u || object >= kRamSize - 64u) return 0;
@@ -121,11 +125,11 @@ void sprite_packet(Cpu &c, std::uint32_t kind) {
         const int x = ld16(src + first + i * step), y = ld16(src + first + i * step + 2u);
         low = std::min(low, x), high = std::max(high, x), upper = std::min(upper, y), lower = std::max(lower, y);
     }
-    const bool full = low <= origin + 16 && high >= origin + kWidth - 16;
-    const bool tall = upper <= top + 16 && lower >= top + kHeight - 16;
+    const bool full = low <= origin + kPixel && high >= origin + kWidth - kPixel;
+    const bool tall = upper <= top + kPixel && lower >= top + kHeight - kPixel;
     if ((kind == kFlat && (full || tall)) || (kind == kTextured && s.screen_copy)) return;
     const bool covers = full && tall && kind != kFlat;
-    const auto at_edge = [](int x, int edge) { return std::abs(x - edge) <= 16; };
+    const auto at_edge = [](int x, int edge) { return std::abs(x - edge) <= kPixel; };
     if (!flare && !covers && kind == kTextured) {
         if (at_edge(low, origin) && at_edge(high, origin + kWidth)) return;  // panel de lado a lado
         if (at_edge(high, origin) || at_edge(low, origin + kWidth)) return;  // su borde, pegado por fuera
@@ -173,8 +177,8 @@ void sprite_packet(Cpu &c, std::uint32_t kind) {
         for (const auto &side : sides) {
             if (side[0] >= side[1]) continue;
             for (std::uint32_t i = 0; i < count; ++i) {
-                const std::uint32_t at = src + first + i * step, rgb = color ? at + static_cast<std::uint32_t>(color) : src + 80u;
-                st16(at, static_cast<std::uint16_t>(ld16(at) == low ? side[0] : side[1]));
+                const std::uint32_t at = src + first + i * step, rgb = color ? at + u32(color) : src + 80u;
+                st16(at, u16(ld16(at) == low ? side[0] : side[1]));
                 st16(rgb, 0), st8(rgb + 2u, 0);  // negro; la transparencia queda
             }
             call_apart(c, kSendPacket);
@@ -188,16 +192,17 @@ void sprite_packet(Cpu &c, std::uint32_t kind) {
         const std::uint32_t left = src + 48u, right = src + 72u, far = ld16(right) > ld16(left) ? right : left;
         if (std::abs(static_cast<int>(ld16(right)) - static_cast<int>(ld16(left))) > 16) {
             s.trimmed = far, s.trimmed_was = ld16(far);
-            st16(far, static_cast<std::uint16_t>(s.trimmed_was - kHalfTexel));
+            st16(far, u16(s.trimmed_was - kHalfTexel));
         }
     }
     // El marco de piedra de la pantalla VS (F-0166): las dos columnas van pegadas cada una a su borde, sin cambiar de forma; los escalones van de su
     // columna al retrato, que sigue centrado, y se estiran a lo ancho para unirlos. Se reconocen por el rectangulo exacto, en pixeles de 512x512.
     struct Piece { int x0, y0, x1, y1, from, to; };  // y a que se pega cada punta: -1 borde izquierdo, 0 centro, +1 borde derecho
+    // MOD-HOOK: rectangulos del marco VS; una textura con otra geometria no se reconoce y se trata como sprite comun.
     static constexpr Piece kFrame[] = {{8, 9, 112, 301, -1, -1}, {72, 9, 328, 146, -1, 0}, {400, 210, 504, 502, 1, 1}, {184, 365, 440, 502, 0, 1}};
     const Piece *piece = nullptr;
     if (kind == kTextureMesh && fill && k < 1.0f && !covers && game_mode() == kSelect) {
-        const auto near = [](int at, int px) { return std::abs(at - px * 16) <= 16; };
+        const auto near = [](int at, int px) { return std::abs(at - px * kPixel) <= kPixel; };
         for (const Piece &p : kFrame)
             if (near(low - origin, p.x0) && near(high - origin, p.x1) && near(upper - top, p.y0) && near(lower - top, p.y1)) piece = &p;
     }
@@ -211,16 +216,16 @@ void sprite_packet(Cpu &c, std::uint32_t kind) {
         const std::uint32_t at = src + first + i * step;
         if (piece) {
             const float t = static_cast<float>(ld16(at) - low) / static_cast<float>(std::max(1, high - low));
-            st16(at, static_cast<std::uint16_t>(std::floor(from_x + (to_x - from_x) * t + 0.5f)));
+            st16(at, u16(std::floor(from_x + (to_x - from_x) * t + 0.5f)));
             continue;
         }
-        st16(at, static_cast<std::uint16_t>(narrow(ld16(at))));
+        st16(at, u16(narrow(ld16(at))));
         if (titled) {
             const float base = static_cast<float>(top + kHeight);
-            st16(at + 2u, static_cast<std::uint16_t>(std::clamp(std::floor(base + (static_cast<float>(ld16(at + 2u)) - base) * kTitleZoom + 0.5f), 0.0f, 65535.0f)));
+            st16(at + 2u, u16(std::clamp(std::floor(base + (static_cast<float>(ld16(at + 2u)) - base) * kTitleZoom + 0.5f), 0.0f, 65535.0f)));
         } else if (zoom > 1.0f) {
             const float middle = static_cast<float>(top + kHeight / 2);
-            st16(at + 2u, static_cast<std::uint16_t>(std::clamp(std::floor(middle + (static_cast<float>(ld16(at + 2u)) - middle) * zoom + 0.5f), 0.0f, 65535.0f)));
+            st16(at + 2u, u16(std::clamp(std::floor(middle + (static_cast<float>(ld16(at + 2u)) - middle) * zoom + 0.5f), 0.0f, 65535.0f)));
         }
     }
 }
@@ -228,6 +233,7 @@ void sprite_packet(Cpu &c, std::uint32_t kind) {
 // Cuanto hay que ensanchar una lamina (cuatro esquinas, en pixeles desde el centro de la imagen de 4:3) para que siga cubriendo la imagen ancha.
 // Solo si en 4:3 la cubria: entonces lo justo, hasta 1/k. Si se esta yendo del cuadro, el ensanche baja de a poco hasta 1 y no hay saltos.
 float plate_stretch(const float (&x)[4], const float (&y)[4], float k) {
+    // kHalf: medio cuadro en pixeles; kGone: fraccion cubierta por debajo de la cual la lamina ya no se ensancha.
     constexpr float kHalf = 256.0f, kGone = 0.75f;
     const auto share = [](float covered) { return std::clamp((covered - kGone) / (1.0f - kGone), 0.0f, 1.0f); };
     const float up = -std::min({y[0], y[1], y[2], y[3]}), down = std::max({y[0], y[1], y[2], y[3]});
@@ -356,7 +362,7 @@ void entry(Cpu &c, std::uint32_t pc) {
             static Cpu saved;
             std::memcpy(&saved, &c, sizeof c);
             c.budget = 1000000;
-            c.r[ra].sd[0] = static_cast<std::int32_t>(kUpdateProjection);
+            c.r[ra].sd[0] = i32(kUpdateProjection);
             call(c, kUpdateProjection, 1u);  // vuelve a pasar por kProjection
             std::memcpy(&c, &saved, sizeof c);
         }
@@ -371,7 +377,7 @@ void entry(Cpu &c, std::uint32_t pc) {
             }
         }
         break;
-    case kIdentity:  // lo primero que llama 002868F0 despues de multiplicar
+    case kIdentity:  // lo primero que llama fight_camera_mode_04_pair_002868F0 despues de multiplicar
         if (s.swapped) std::memcpy(g_ram + std::exchange(s.swapped, 0u), s.wide, sizeof s.wide);
         break;
     case kDrawCamera: s.camera = c.r[a0].w[0]; break;

@@ -15,6 +15,7 @@ namespace fs = std::filesystem;
 namespace mods {
 namespace {
 
+// MOD-HOOK: ids de personaje: 0 a 23 son los del juego, los nuevos llegan hasta kMostId
 constexpr int kOriginals = 24, kMostId = 59;  // el juego usa 60 y 64 para otros combos (SAINT/COMBO)
 
 struct Row {
@@ -36,6 +37,7 @@ std::optional<int> number(const std::string &s, int least, int most) {
 
 // "aguja 6 8 1 14": etiqueta, cuanto suma (0-15), marcas (0-15), sangra (0-1), pedazos (0-96)
 std::optional<std::string> blow(const std::string &text) {
+    // MOD-HOOK: etiquetas de golpe (su posicion es el numero que va en la tabla) y el maximo de cada valor
     static const std::array<const char *, 8> tags = {"impacto", "pesado", "aguja", "rayo", "fuego", "hielo", "corte", "mental"};
     static const std::array<int, 4> most = {15, 15, 1, 96};
     std::istringstream in(text);
@@ -57,6 +59,7 @@ std::optional<std::string> blow(const std::string &text) {
 std::string parse(const fs::path &file, Row &row) {
     std::ifstream in(file, std::ios::binary);
     if (!in) return "no se puede leer";
+    // MOD-HOOK: claves de golpe del .ini y su columna en la tabla
     static const std::map<std::string, int> blows = {{"normal", 0}, {"tecnica", 1}, {"bba1", 2}, {"bba2", 3}, {"bba3", 4}};
     std::string line;
     for (int n = 1; std::getline(in, line); ++n) {
@@ -125,7 +128,7 @@ Characters read_characters(const std::vector<fs::path> &folders) {
         all += line + "," + std::to_string(r.voice) + "\n";
     }
     if (rows.empty()) return out;
-    out.id = 0xCBF29CE484222325ull;
+    out.id = 0xCBF29CE484222325ull;  // FNV-1a de 64 bits; 0 queda reservado para "sin personajes"
     for (const unsigned char c : all) out.id = (out.id ^ c) * 0x100000001B3ull;
     if (!out.id) out.id = 1;
     char sum[60];

@@ -69,11 +69,10 @@ Con un tope por encima de 60 la presentación pasa a modo inmediato en Direct3D 
 `PS2_FAST_NEAREST` (`0` apagado, `1` texel bajo el punto, `2` primer tap) y `PS2_FAST_SKIP8X8` (no leer el rectángulo 8×8 de profundidad del sol).
 Con alguna de ellas en `1` y sin `--mode fast`, el log dice `Modo: custom`: no es exacto.
 
-Cifras medidas y límites: `docs/re/FINDINGS.md`, F-0086 a F-0089.
 
 ## Opciones de imagen y sonido (F-0098)
 
-Todas están **apagadas por defecto en `ps2run`**: sin ellas, el juego es idéntico a lo de siempre (450/450 capturas, mismos ciclos, mismo sonido bit a bit; ver `docs/re/FINDINGS.md` F-0098).
+Todas están **apagadas por defecto en `ps2run`**: sin ellas, el juego es idéntico a lo de siempre (450/450 capturas, mismos ciclos, mismo sonido bit a bit).
 
 | Opción | Valores | Variable | Qué hace |
 |---|---|---|---|
@@ -85,21 +84,32 @@ Todas están **apagadas por defecto en `ps2run`**: sin ellas, el juego es idént
 
 **El launcher** (v0.8) guarda en `saintseiya.ini` el contador de FPS (apagado por defecto; `contador_fps`), la resolución interna 1x-4x, 50/60 FPS y el audio HD; no tiene perfiles. Con el contador encendido la imagen no es idéntica en píxeles a la referencia.
 
-## Mod de gráficos: brillo, daño y sangre (`saintseiya.exe`, F-0261)
+## Gráficos mejorados: brillo, daño y sangre (`saintseiya.exe`, F-0261, F-0268)
 
-Tres interruptores independientes, **apagados de fábrica**. Están en el launcher (pestaña **Mod de gráficos**), en `saves/saintseiya.ini` y en la línea
-de órdenes. Valen al volver a abrir el juego, no a mitad de una pelea.
+Es parte del juego: no necesita ningún mod ni archivos aparte. En el launcher, pestaña **Gráficos mejorados**, el selector **Aspecto** tiene dos posiciones:
+
+- **PS2 fiel** (de fábrica): la imagen original. Apaga los tres interruptores, y el juego no recibe ninguna variable de este apartado.
+- **Mejorado**: enciende el brillo (70 %) y el daño (100 %). La sangre queda aparte. Después se puede cambiar cada parte por separado.
+
+Para volver a la imagen original: **PS2 fiel** en el launcher, o `brillo_armaduras`, `danio_armaduras` y `sangre` en `no`. Todo vale al volver a abrir el
+juego, no a mitad de una pelea.
 
 | Launcher | `saintseiya.ini` | Línea de órdenes | Qué hace |
 |---|---|---|---|
 | Brillo de las armaduras | `brillo_armaduras = si` | `--brillo on` | Reflejo metálico. Solo toca las armaduras: ni el marcador ni el escenario. |
-| Intensidad del brillo | `brillo_intensidad = 0..100` | `--brillo 0..100` | Cuánto de ese reflejo se pone sobre el del juego. 100 es el brillo completo; 0 lo apaga. |
-| Daño de las armaduras | `danio_armaduras = si` | `--danio on` | Grietas según la vida perdida, la marca de cada golpe fuerte y pedazos que se sueltan. |
+| Intensidad del brillo | `brillo_intensidad = 0..100` | `--brillo 0..100` | Cuánto de ese reflejo se pone sobre el del juego; 0 lo apaga. |
+| Daño de las armaduras | `danio_armaduras = si` | `--danio on` | Desgaste, grietas según la vida perdida, la marca de cada golpe fuerte y pedazos que se sueltan. |
+| Intensidad del daño | `danio_intensidad = 0..100` | `--danio 0..100` | Cuánto se notan el desgaste, las grietas y las marcas; 0 lo apaga. |
 | Sangre | `sangre = si` | `--sangre on` | Gotas y manchas en los ataques que hacen sangrar. |
 
+- **Brillo**: los destellos no titilan cuando la armadura se curva dentro de un píxel, las luces fuertes se doblan antes de llegar al blanco, los degradados no
+  hacen escalones y el reflejo toma el color de la luz de la escena. No hay resplandor de pantalla completa: tocaría el marcador y el escenario.
+- **Daño**: antes de la primera grieta el metal se opaca por zonas según la vida perdida, y cada escalón nuevo crece en medio segundo en lugar de aparecer
+  de golpe. Las formas se calculan en el momento: no hay texturas nuevas ni archivos del juego en el repositorio.
 - Necesitan Vulkan o Direct3D 12. Con OpenGL 3.3, GDI u OpenGL 1.1 quedan apagados y el registro lo dice.
-- Con cualquiera de los tres encendido el juego se dibuja con `PS2_GPU_HW=1`, `PS2_NATIVE_RENDER=1`, `PS2_NATIVE_VIF=1` y
-  `PS2_NATIVE_MALLAS=1`. Con los tres apagados no se toca ninguna de esas variables. Una que ya venga puesta en el entorno manda.
+- Con cualquiera de los tres encendido el juego se dibuja con `PS2_GPU_HW=1`, `PS2_NATIVE_RENDER=1`, `PS2_NATIVE_VIF=1`, `PS2_NATIVE_MALLAS=1` y
+  `PS2_ARMOR_FINE=1`. Con los tres apagados no se toca ninguna de esas variables. Una que ya venga puesta en el entorno manda (`PS2_ARMOR_FINE=0` da el
+  aspecto de la 0.9).
 - **La resolución interna queda en 1x** mientras alguno esté encendido, aunque se elija 2x o más: la placa dibuja así las armaduras.
 - Son solo dibujo: no cambian la pelea ni la memoria del juego.
 

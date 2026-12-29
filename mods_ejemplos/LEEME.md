@@ -7,7 +7,7 @@ launcher, pestaña **Audio y Mods**. La guía está en `docs/MODS_V091.md`.
 |---|---|
 | `preset_armaduras` | Brillo, daño y sangre desde un archivo |
 | `rendimiento_basico` | Opciones de rendimiento |
-| `bba_tiempos` | Tiempos de Big Bang Attack (se leen, pero la 0.9.1 todavía no los usa) |
+| `bba_tiempos` | Tiempos de Big Bang Attack (se leen, pero la 1.0 todavía no los usa) |
 | `plantilla_audio` | Voces, música, efectos y textos |
 | `plantilla_texturas` | Imágenes |
 

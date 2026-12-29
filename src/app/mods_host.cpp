@@ -27,13 +27,21 @@ namespace {
 namespace fs = std::filesystem;
 using Bytes = std::vector<std::uint8_t>;
 
+constexpr std::uint64_t kFnvPrime = 0x100000001B3ull;  // FNV-1a de 64 bits
+constexpr int kAdxHeadBytes = 64;                      // lo que se lee del original para saber su forma
+constexpr int kPngHeadBytes = 24;                      // firma e IHDR hasta el ancho y el alto
+constexpr int kDefaultShoutRate = 48000;               // Hz, si el banco no tiene registro para esa muestra
+constexpr int kQuietJobs = 20;                         // con menos sonidos por convertir no se muestra la ventana de avance
+constexpr int kMostRejectLines = 20;                   // imagenes rechazadas que se anotan en el registro
+constexpr int kLatinoLabelLines = 67;                  // lineas minimas para que exista la 66 («Latino»)
+
 std::uint64_t mix(std::uint64_t h, const void *data, std::size_t size) {
     const auto *p = static_cast<const std::uint8_t *>(data);
-    for (std::size_t i = 0; i < size; ++i) h = (h ^ p[i]) * 0x100000001B3ull;
+    for (std::size_t i = 0; i < size; ++i) h = (h ^ p[i]) * kFnvPrime;
     return h;
 }
 std::uint64_t mix(std::uint64_t h, const std::string &text) { return mix(h, text.c_str(), text.size() + 1); }
-constexpr std::uint64_t kSeed = 0xCBF29CE484222325ull;
+constexpr std::uint64_t kSeed = 0xCBF29CE484222325ull;  // base de FNV-1a
 
 // La suma del archivo del autor de un sonido, guardada junto al convertido (su nombre ya cambia si el archivo cambia de ruta, largo o fecha):
 // un pack de doblaje se lee entero una sola vez.
@@ -65,6 +73,7 @@ void add_flac() {
 
 // El sonido de un mod, en la forma pedida: WAV, OGG Vorbis o FLAC. Lanza con el motivo si no se puede.
 // Con `rate` 0 queda a la frecuencia del archivo.
+// MOD-HOOK: los formatos de sonido son los decodificadores registrados en custom_audio; add_flac muestra como sumar otro.
 ps2::custom_audio::Pcm decode(const fs::path &from, std::uint32_t channels, std::uint32_t rate) {
     namespace ca = ps2::custom_audio;
     const Bytes file = mods::read_file(from);
@@ -104,7 +113,7 @@ Bytes convert(const mods::Plan::Bank &bank) {
         for (const fs::path &file : files) try {
             // Cada muestra suena a la frecuencia de su registro: un reemplazo a otra cambiaria de velocidad y de tono.
             const ps2::custom_audio::Pcm pcm = decode(file, 1, 0);
-            const std::uint32_t rate = index < shape.size() ? shape[index].rate : 48000;
+            const std::uint32_t rate = index < shape.size() ? shape[index].rate : kDefaultShoutRate;
             changes.push_back({index, mods::resample(pcm.samples, static_cast<std::uint32_t>(pcm.rate), rate), {}});
             used[index] = file;
             break;
@@ -167,8 +176,8 @@ bool prepare_mods(const SetupOptions &options, const fs::path &folder, const std
     std::set<fs::path> used;
     for (const mods::Plan::Sound &sound : out.plan.sounds) {
         Job job{.sound = &sound, .original = {}, .count = 0, .options = {}, .from = {}, .made = {}, .ready = false};
-        Bytes head(64);
-        std::ifstream(sound.original, std::ios::binary).read(reinterpret_cast<char *>(head.data()), 64);
+        Bytes head(kAdxHeadBytes);
+        std::ifstream(sound.original, std::ios::binary).read(reinterpret_cast<char *>(head.data()), kAdxHeadBytes);
         if (!mods::adx_head(head, job.original, job.count)) {
             std::fprintf(stderr, "[mods] %s: el original no es un sonido conocido\n", sound.key.c_str());
             continue;
@@ -182,6 +191,7 @@ bool prepare_mods(const SetupOptions &options, const fs::path &folder, const std
             }
             const std::uint64_t size = fs::file_size(file, error);
             const auto when = fs::last_write_time(file, error).time_since_epoch().count();
+            // El nombre en cache sale de ruta, largo, fecha y forma del original. El 1 es la version de la conversion: cambiarlo rehace todo.
             const std::uint32_t shape[] = {1, job.original.channels, job.original.rate, job.original.loop, job.original.loop_start, job.original.loop_end, job.count};
             std::uint64_t h = mix(kSeed, assets::utf8(fs::absolute(file, error)));
             h = mix(mix(mix(h, &size, sizeof size), &when, sizeof when), shape, sizeof shape);
@@ -252,7 +262,7 @@ bool prepare_mods(const SetupOptions &options, const fs::path &folder, const std
             });
         };
         SetupOptions quiet = options;
-        quiet.headless = options.headless || todo.size() < 20;  // unos pocos no llegan a un segundo
+        quiet.headless = options.headless || todo.size() < kQuietJobs;  // unos pocos no llegan a un segundo
         if (!with_progress(quiet, "preparando los mods", work)) return false;
     }
 
@@ -309,7 +319,7 @@ void use_pictures(const mods::Plan &plan) {
     std::atomic<std::size_t> rejected{0};
     std::mutex lock;
     const auto reject = [&](const mods::Plan::Picture &p, const char *why) {
-        if (rejected++ >= 20) return;
+        if (rejected++ >= kMostRejectLines) return;
         const std::lock_guard hold(lock);
         std::fprintf(stderr, "[mods] %s no se usa: %s\n", assets::utf8(p.png).c_str(), why);
     };
@@ -325,6 +335,7 @@ void use_pictures(const mods::Plan &plan) {
                 continue;
             }
             const mods::Image &image = images[p->index];
+            // MOD-HOOK: solo se reemplazan imagenes RGBA8888 o indexadas con paleta RGBA8888.
             if (image.indexed() ? image.colors.empty() || image.color_format != mods::Image::rgba8888 : image.format != mods::Image::rgba8888) {
                 reject(*p, "el original no trae sus colores y el juego se los pone después");
                 continue;
@@ -333,8 +344,8 @@ void use_pictures(const mods::Plan &plan) {
             std::vector<fs::path> files = {p->png};
             files.insert(files.end(), p->next.begin(), p->next.end());
             for (const fs::path &file : files) {
-                Bytes head(24);
-                std::ifstream(file, std::ios::binary).read(reinterpret_cast<char *>(head.data()), 24);
+                Bytes head(kPngHeadBytes);
+                std::ifstream(file, std::ios::binary).read(reinterpret_cast<char *>(head.data()), kPngHeadBytes);
                 if (mods::png_size(head, out.png_w, out.png_h) && (files.size() == 1 || whole_png(file))) {
                     out.file = assets::utf8(file);
                     break;
@@ -372,6 +383,7 @@ bool export_mods(const SetupOptions &options, const fs::path &folder) {
     return true;
 }
 
+// MOD-HOOK: un mod se reconoce como doblaje latino por tener un archivo VOZ_LATINA en su raiz.
 void latino_voice(const fs::path &card, const fs::path &folder, std::vector<std::string> &names, const std::vector<std::string> &off) {
     std::ifstream in(fs::path(card).concat(".voz"));
     std::string word;
@@ -397,10 +409,11 @@ bool latino_voice_label(const ActiveMods &mods) {
         const Bytes d{std::istreambuf_iterator<char>(in), {}};
         const auto u16 = [&](std::size_t at) -> std::size_t { return at + 2 <= d.size() ? static_cast<std::size_t>(d[at] | d[at + 1] << 8) : 0u; };
         const auto u32 = [&](std::size_t at) -> std::size_t { return u16(at) | u16(at + 2) << 16; };
+        // Formato FJF: cantidad de idiomas (u16) en el byte 4, desde el 8 un desplazamiento u32 por idioma, y alli su cantidad de lineas.
         const std::size_t languages = u16(4);
         if (d.size() < 8 || d[0] != 'F' || d[1] != 'J' || d[2] != 'F' || languages == 0) return false;
         for (std::size_t i = 0; i < languages; ++i)
-            if (u16(u32(8 + 4 * i)) < 67) return false;
+            if (u16(u32(8 + 4 * i)) < kLatinoLabelLines) return false;
         return true;
     }
     return false;

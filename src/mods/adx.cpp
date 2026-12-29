@@ -11,7 +11,7 @@ using Bytes = std::vector<std::uint8_t>;
 std::uint32_t be16(const std::uint8_t *p) { return static_cast<std::uint32_t>(p[0] << 8 | p[1]); }
 std::uint32_t be32(const std::uint8_t *p) { return be16(p) << 16 | be16(p + 2); }
 
-constexpr std::size_t kBlock = 18, kPerBlock = 32;
+constexpr std::size_t kBlock = 18, kPerBlock = 32;  // bytes por bloque y por canal; muestras que trae
 
 }  // namespace
 
@@ -19,6 +19,7 @@ bool adx_head(const Bytes &file, Sound &out, std::uint32_t &count) {
     if (file.size() < 0x20 || be16(&file[0]) != 0x8000 || file[4] != 3 || file[5] != kBlock || file[6] != 4) return false;
     out = {};
     out.channels = file[7], out.rate = be32(&file[8]), count = be32(&file[0x0C]);
+    // MOD-HOOK: formas de ADX que se aceptan (canales y Hz)
     if (out.channels < 1 || out.channels > 2 || out.rate < 1000 || out.rate > 96000) return false;
     const std::size_t data = be16(&file[2]) + 4;
     if (file[0x12] == 4 && data >= 0x38 && file.size() >= 0x38 && be32(&file[0x24]) == 1) {
@@ -31,6 +32,7 @@ bool adx_head(const Bytes &file, Sound &out, std::uint32_t &count) {
 bool adx_decode(const Bytes &file, Sound &out) {
     std::uint32_t count = 0;
     if (!adx_head(file, out, count)) return false;
+    // coeficientes de prediccion (1/4096) a partir de la frecuencia de corte del encabezado (0x10, en Hz)
     const double z = std::cos(2 * std::numbers::pi * be16(&file[0x10]) / out.rate), a = std::numbers::sqrt2 - z, b = std::numbers::sqrt2 - 1;
     const double c = (a - std::sqrt((a + b) * (a - b))) / b;
     const int c1 = static_cast<int>(std::floor(c * 8192)), c2 = static_cast<int>(std::floor(c * c * -4096));
@@ -58,6 +60,7 @@ bool adx_decode(const Bytes &file, Sound &out) {
 LoopPoints loop_points(const Sound &original, std::uint32_t count, std::uint32_t frames) {
     constexpr auto kStep = static_cast<std::uint32_t>(kPerBlock);
     LoopPoints p{original.loop_start / kStep * kStep, frames};
+    // MOD-HOOK: tramo minimo que tiene que quedar para repetir desde el punto original (rate muestras = 1 s)
     if (std::uint64_t{p.start} + original.rate > frames) return {0, frames};  // menos de un segundo para repetir
     if (frames <= std::uint64_t{count} + original.rate) p.end = std::min(frames, original.loop_end);
     return p;

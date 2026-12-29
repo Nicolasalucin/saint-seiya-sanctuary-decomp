@@ -24,54 +24,41 @@ bool clear_three_words_return_self_001C7880(Cpu &c) {
 
 // ---- lote pc2-l11 ----
 
-// hud_life_bar_set_life_001C9000: pone la vida de la barra +100 en *a1 recortada a [0, 200]. Si cambio y la barra no estaba
-// marcada (+120) con el contador +108 en 0 o menos, sale ahi; si no, borra la marca, guarda la vida anterior en +104 y pone
-// +108 en 0. Tiene un punto de corte cuando la vida queda en 0. Confianza: media en el sentido de +104/+108.
+// hud_life_bar_set_life_001C9000(a0 = barra_vida_hud_2, a1 = vida, float *): la vida que muestra la barra, entre 0 y 200. Si cambio, lo que se acaba de perder (vida_mostrada) vuelve a empezar desde la de
+// antes; salvo que ya estuviera quieto (bajada_activa y velocidad_bajada en 0): ahi queda donde estaba.
+// MOD-HOOK: la vida mas alta que muestra: kMaxLife. Es solo lo que se dibuja, no la vida del luchador.
 bool hud_life_bar_set_life_001C9000(Cpu &c) {
-    constexpr std::uint32_t kMaxLife = 0x43480000u;  // 200.0
+    constexpr Float kMaxLife{f32(200.0f)};
     const std::uint32_t bar = argument(c, 0);
-    c.f[1] = ld32(c.r[a1].w[0]);
-    c.f[2] = ld32(bar + 100u);
-    fpu_compare(c, fp::key(c.f[2]) == fp::key(c.f[1]));
+    const Float life{ld32(argument(c, 1))}, before{ld32(bar + barra_vida_hud_2::vida_objetivo)};
+    const bool same = equal(c, before, life);
     cost(c, 5);
-    if ((c.fcr31 & kFpuCondition) == 0) {
-        c.f[0] = 0u;
-        fpu_compare(c, fp::key(c.f[1]) <= fp::key(c.f[0]));
-        cost(c, 5);
-        const bool empty = (c.fcr31 & kFpuCondition) != 0;
-        st32(bar + 100u, c.f[1]);
+    if (!same) {
+        const bool empty = less_or_equal(c, life, kZero);
+        st32(bar + barra_vida_hud_2::vida_objetivo, life.bits);
+        leave_in_f0(c, empty ? kZero : kMaxLife);
+        cost(c, empty ? 7 : 11);
         if (empty) {
-            cost(c, 2);
-            st32(bar + 100u, c.f[0]);
+            st32(bar + barra_vida_hud_2::vida_objetivo, kZero.bits);
+            c.f[2] = before.bits;  // si se corta aca, sigue el original, que la espera en f2
             if (cut_point(c, 0x001C9044u)) return true;
-        } else {
-            li(c, v1, kMaxLife);
-            c.f[0] = kMaxLife;
-            fpu_compare(c, fp::key(c.f[1]) <= fp::key(c.f[0]));
-            cost(c, 6);
-            if ((c.fcr31 & kFpuCondition) == 0) {
-                st32(bar + 100u, c.f[0]);
-                cost(c, 1);
-            }
+        } else if (!less_or_equal(c, life, kMaxLife)) {
+            st32(bar + barra_vida_hud_2::vida_objetivo, kMaxLife.bits);
+            cost(c, 1);
         }
-        c.r[v1].d[0] = ld8(bar + 120u);
+        const std::uint32_t falling = ld8(bar + barra_vida_hud_2::bajada_activa);
+        leave_in_v1(c, falling);
         cost(c, 3);
-        if (c.r[v1].d[0] == 0u) {
-            c.f[1] = ld32(bar + 108u);
-            c.f[0] = 0u;
-            fpu_compare(c, fp::key(c.f[1]) <= fp::key(c.f[0]));
-            cost(c, 6);
-            if ((c.fcr31 & kFpuCondition) != 0) {
-                cost(c, 2);
-                return return_nothing(c);
-            }
-            cost(c, 2);
+        if (falling == 0u) {
+            leave_in_f0(c, kZero);
+            cost(c, 8);
+            if (less_or_equal(c, Float{ld32(bar + barra_vida_hud_2::velocidad_bajada)}, kZero)) return return_nothing(c);
         } else {
             cost(c, 1);
         }
-        st8(bar + 120u, 0u);
-        st32(bar + 104u, c.f[2]);
-        st32(bar + 108u, 0u);
+        st8(bar + barra_vida_hud_2::bajada_activa, 0u);
+        st32(bar + barra_vida_hud_2::vida_mostrada, before.bits);
+        st32(bar + barra_vida_hud_2::velocidad_bajada, kZero.bits);
         cost(c, 2);
     }
     cost(c, 2);
@@ -80,23 +67,19 @@ bool hud_life_bar_set_life_001C9000(Cpu &c) {
 
 // ---- lote pc2-l12 ----
 
-// hud_clock_expired_001C6D00: v0 = 1 si el reloj no esta parado (bit 0 de banderas apagado) y le queda menos de 1.0
-// segundo; si no 0 (f0 queda en 1.0 si miro los segundos). Confianza: alta en lo que hace.
+// hud_clock_expired_001C6D00(a0 = reloj_combate): v0 = si se acabo el tiempo: el reloj no esta parado y le queda menos de un segundo.
+// MOD-HOOK: de esto depende que la ronda termine por tiempo: kStopped (el bit que lo para) y el segundo que tiene que quedar.
 bool clock_expired(Cpu &c) {
+    constexpr std::uint32_t kStopped = 1u;
     const std::uint32_t clock = argument(c, 0);
-    c.r[v0].d[0] = (ld16(clock + reloj_combate::banderas) & 1u) == 0u ? 1u : 0u;
+    bool expired = (ld16(clock + reloj_combate::banderas) & kStopped) == 0u;
     cost(c, 7);
-    if (c.r[v0].d[0] != 0u) {
-        constexpr std::uint32_t kOne = 0x3F800000u;
-        c.f[0] = kOne;
-        fpu_compare(c, fp::key(ld32(clock + reloj_combate::segundos)) < fp::key(kOne));
-        cost(c, 7);
-        li(c, v0, 1);
-        if ((c.fcr31 & kFpuCondition) == 0) {
-            li(c, v0, 0);
-            cost(c, 1);
-        }
+    if (expired) {
+        expired = less(c, Float{ld32(clock + reloj_combate::segundos)}, kOne);
+        leave_in_f0(c, kOne);
+        cost(c, expired ? 7 : 8);
     }
+    c.r[v0].d[0] = expired;
     cost(c, 2);
     return return_nothing(c);
 }

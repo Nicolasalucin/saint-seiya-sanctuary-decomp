@@ -1,0 +1,125 @@
+inicio,fin,modulo,confianza,evidencia
+0x00100218,0x00104080,core_engine,media,"F-0151: arranque y memoria del ejecutable: CMemoryAllocator (00100740..00101460), carga de modulos IOP (00101DA0), RunFnPtrTable (00102800) que corre los inicializadores; en 00104080 empieza la biblioteca de Sony"
+0x00134C98,0x00135000,core_engine,media,"F-0153: libpad: 00134C98 ubica la ranura de un mando (112 bytes por puerto, 28 por ranura, en 0x511390) y las demas la leen; las usa el objeto de mandos 0031A750 a 0031B730"
+0x00135000,0x00137000,core_engine,media,"anclas: 00135B00 (espera de fin de fotograma), 00136040 (arranque: abre el AFS y construye la camara), 001363C0"
+0x00137000,0x00137A00,core_engine,media,"F-0153: arbol de tareas: agregar hija 00137320, despacho 00137140, raiz 001373A0 (el constructor 00136ED0 y la destruccion 00136DC0 estan en el rango anterior)"
+0x00137A30,0x00137BF0,core_engine,media,"F-0153: camara libre de depuracion: 00137F30 la mueve con el mando y 00137A80 arma su matriz (tabla 4B974C, la instala 00137990 del arranque)"
+0x00137C00,0x00137F00,math3d,media,"anclas: 00137CA0 (copia de Mat4, F-0140), 00137D00 y 00137DB0 (arman una Mat4 desde un angulo)"
+0x00137F30,0x00138630,core_engine,media,"F-0153: tarea de depuracion del modo 2: la crean 00137990 y 00492500, del arranque (tabla 4B974C)"
+0x001388A0,0x00138900,core_engine,media,F-0153: ayudantes de la pantalla de depuracion: solo los llama 0013A250 (modo 2 del secuenciador)
+0x00138AB0,0x00139280,core_engine,media,"F-0153: menu de depuracion del modo 2: 00138BD0 lo construye, 00138D40 lo mueve con el mando; solo se llega desde 0013A250"
+0x00139700,0x0013AB00,core_engine,alta,"F-0148: secuenciador de modos (0013A520, constructor 0013A8C0) y los pasos que crean y destruyen cada pantalla, 00139700 a 0013A400"
+0x0013AC40,0x0013D030,core_engine,media,"F-0153: mandos: 0013BA40 lee los puertos con 0031ACF0, 0031B060 y 0031B250 (libpad), 0013C210 a 0013CDF0 interpretan los botones, 0013B5E0 la palanca, y 0013B120 a 0013B1E0 los consultan por puerto (336 bytes cada uno)"
+0x0013D030,0x0013FA00,graphics_vu,media,"F-0153: recursos graficos: 0013D0A0 reubica un modelo leido, 0013E100 elige el programa segun el formato de vertice, 0013EE30 estado de la textura (libre, lista, en espera de 2 fotogramas)"
+0x0013FA00,0x001402F0,graphics_vu,media,"F-0153: animacion de modelos: 0013FB20 a 0013FF00 arman la matriz de cada hueso (003189D0, 00322D30) para 0014F130 y 0014FAC0; 0013FFF0 y 00140060 destruyen y construyen la malla (002B7680, 002B7570)"
+0x001402F0,0x00140580,dialogue,media,F-0153: textos de la ventana: 001402F0 (tabla 4B9A88) los libera con 00144960
+0x00140580,0x001427F0,dialogue,media,"F-0153: ventana de texto: 00142380 muestra la linea N (orden 0x11 del guion, textos del mapa 14 y 15, charla de la carrera), 00140D50 la actualiza, 001448D0 tamanos de letra, 00143210 dibuja los cuadros"
+0x00142A20,0x00145100,dialogue,media,"F-0153: ventana de texto: 00142380 muestra la linea N (orden 0x11 del guion, textos del mapa 14 y 15, charla de la carrera), 00140D50 la actualiza, 001448D0 tamanos de letra, 00143210 dibuja los cuadros"
+0x00145100,0x00148000,math3d,media,"F-0153: geometria sobre vectores y matrices recibidos por parametro: direccion al azar dentro de un cono (00145270, 00145AE0), base a partir de un vector (00145610), giro (00145C40), distancias y cruces de segmentos (00146840, 00146EA0, 00147510)"
+0x00148000,0x0014DB00,graphics_vu,media,"F-0153: sprites y texturas: 00148690, 0014A7F0, 0014BAE0 y 0014CB60 arman paquetes; 0014D7B0 crea una textura con los formatos del GS PSMT8 (19) y PSMT8H (27)"
+0x0014DB00,0x00153FE0,graphics_vu,media,F-0153: modelos: clases que derivan de los nodos 003182D0 y 00319220 y recorren sus mallas (00150560); 001523F0 los pone en la lista de dibujo 00321C40
+0x00154140,0x00154E00,formats_io,alta,"F-0142: tabla de nombres, ranuras y clase peticion_archivo (00154140..00154C20), constructor 00154D40"
+0x001588C0,0x00159920,camera,alta,"F-0142: controlador_camara (001588C0, 00158BA0, 00158CA0, 00159760, 001597F0)"
+0x001599E0,0x00159EF0,graphics_vu,media,F-0153: cuadricula con textura propia (tabla 4BA898): 00159E10 la arma con 0014D600 y 00328560 y 00159BD0 la dibuja con 003284E0
+0x00159EF0,0x0015B510,graphics_vu,media,"F-0153: cuadros con textura: 0015A900 arma el nodo (00319160) y su paquete (0014BFF0, 0014C240), 0015A530 y 0015A600 lo ponen en la lista de dibujo (00321C40); la usan seleccion, escenas y pelea"
+0x0015CA00,0x0015CE60,dialogue,media,"F-0153: deformacion de la pagina del comic: clases 4BAA78 y 4BAB1C, que solo instalan 0015CA00 y 0015CA70; 0015CD50 avanza cuatro esquinas hacia su destino"
+0x0015CE60,0x0015DE70,stage,media,"F-0153: parte animada del decorado: todas sus tablas (4BAB58, 4BAB7C, 4BAEEC, 4BAFCC) las instalan 0015FA10, 0015FBC0 y 0015DE00, junto a los constructores del decorado"
+0x0015DE70,0x0015EB80,camera,alta,F-0142: clase camara; en la traza de a0 estas funciones solo reciben camaras (0015E240..0015EB60)
+0x0015F070,0x0015FF20,stage,media,"F-0153: decorado: 0015F0B0 lo destruye, 0015F150 lo carga y 0015FC40 lo dibuja (tabla 4BACA8)"
+0x0015FF20,0x00165500,stage,media,traza de a0 de la pelea: 0015FF20..00165490 reciben siempre el escenario (combate+1160)
+0x00169860,0x0016A2E0,dialogue,media,"F-0153: clase base de las ventanas de texto con opciones: las tablas 4BB048, 4BD328, 4BD488 y 4BD648 las instalan 00189B90, 00189C00, 0018A370 y 0018A590, y 0016A250 usa la ventana de texto 001427F0"
+0x0017BCD0,0x001847F0,scene_objects,media,"F-0153: constructores y destructores de las clases que crea 0016C000 y deposito de objetos (001838D0 reserva, 00183D00 y 00183E90 los recorren)"
+0x00188330,0x00189200,graphics_vu,media,"F-0153: fundido de pantalla completa: 00188F20 lo arranca con color y velocidad, 00188AC0 avanza, 00188A10 pregunta si termino, 00189070 toma el rectangulo de la pantalla (0x4EE1F0)"
+0x00189200,0x001892C0,graphics_vu,media,"F-0153: entradas del fundido de pantalla para sus clases base secundarias (tablas 4BD278 a 4BD2F4): corrigen el puntero y saltan a 00188330, 00188430, 00188460 y 001886F0"
+0x001892C0,0x00189450,formats_io,media,"F-0153: descompresion LZSS: 00189300 usa una ventana de 4096 bytes en la memoria rapida (0x70001000, posicion inicial 4078); la llaman los lectores de archivos 00156930, 00163190 y 0019AB10"
+0x0018A010,0x0018AA20,dialogue,media,"F-0153: ventana de texto con opciones derivada de la anterior (tablas 4BD414, 4BD5D4, 4BD648): usa 00140930, 00142430 y 00143CA0"
+0x001AA080,0x001AF5B0,scene_objects,media,"F-0153: emisores de particulas: 24 clases que solo crean las de 0016C000 (001E7030 a 001F0830); cada una avanza sus particulas con 00319760 y arma su paquete con 0032A810, 0032B3B0 o 0032CFE0"
+0x001AF5B0,0x001AFBF0,core_engine,media,"F-0153: numeros al azar: 001AF5B0 es Mersenne Twister MT19937 (624 palabras en 0x512270, constantes 9908B0DF, 9D2C5680 y EFC60000) y 001AFAD0 lo siembra; los usan todos los modulos"
+0x001AFBF0,0x001B5EF0,stage,media,"F-0153: escena 3D: clase base (tablas 4BB114, 4BF3B8, 4BF998, 4CB9B8) que carga el decorado, los personajes y las luces y los dibuja; de ella derivan la escena de historia (0016AFE0) y el combate (001D57C0)"
+0x001B5FD0,0x001BA160,stage,media,"F-0153: escena 3D: clase base (tablas 4BB114, 4BF3B8, 4BF998, 4CB9B8) que carga el decorado, los personajes y las luces y los dibuja; de ella derivan la escena de historia (0016AFE0) y el combate (001D57C0)"
+0x001C5EF0,0x001CB750,hud,alta,traza de a0 de la pelea: 001C5F40..001CB5A0 reciben el hud (combate+1156) o sus objetos; reloj (F-0141) y barras (F-0139) adentro
+0x001CBD70,0x001CC430,scene_objects,media,"F-0153: reparto por tipo de objeto (tabla 4BADA4 y las de sus derivadas, que instala 0016C000)"
+0x001CC440,0x001CD000,audio,alta,traza de a0: 001CC440..001CCFA0 reciben siempre bancos de sonido (combate+136 entre ellos)
+0x001CEAA0,0x001CFD00,audio,media,F-0142: 001CEAA0 busca una voz libre de 4 y reproduce un archivo ADX; 001CEE00 la detiene; 001CF640 la arranca
+0x001D8870,0x001D8D00,stage,media,"F-0153: camara y luces de la escena 3D: las arman y avanzan 001B20F0, 001AFFD0, 001B0DF0 y 001B3D20"
+0x001D8D00,0x001D8D50,graphics_vu,media,"F-0153: atajos de la lista de dibujo (00321C40, 00321AA0)"
+0x001D9A50,0x001DAED0,combat,media,"F-0153: pantalla de la pelea con tarea propia (tablas 4BFD2C y 4BFD7C): la crea 001DAB10, del combate"
+0x001DAED0,0x001DBA60,ui_menu,media,F-0153: 80 particulas 2D con posicion al azar (001AF5B0) sobre sprites 0014C240: las usan las pantallas de coleccion (003BDE70 a 003BDF00) y la de 001D9A50
+0x001DFC00,0x001E0800,scene_objects,media,"F-0153: objeto con archivo propio (tabla 4BFE00, la instalan 001E0650 y 001E06D0)"
+0x001F1DE0,0x001F5230,stage,media,"F-0153: escena 3D de historia: 001F3A30 y 001F2B90 crean el decorado (0015F0B0), 001F3360 a 001F4510 mueven luces y fuego (fire_%02d)"
+0x001F5230,0x001F6E00,scene_objects,media,"F-0153: malla dinamica pegada a los huesos de un personaje: 001F5CF0 la mueve con 0014F060 y numeros al azar, 001F5A30 la escribe en 0032F1C0 y 0032F3E0; la poseen las clases 4C1958 y 4C1A38"
+0x001F8EC0,0x001FB000,scene_objects,media,F-0153: personaje: clase base 4C1958 y 4C1A38 y su parte por personaje 4C1BE8 (001FA1A0 elige la clase segun el numero de personaje); sus metodos reciben el estado o el personaje
+0x001FB000,0x0021B000,scene_objects,media,"F-0149: clases por personaje (tablas virtuales de 23 metodos, base 001FA190): las trazas las ven crearse igual en pelea y en escenas de historia; varias leen ademas la global del combate"
+0x0021B750,0x0021F330,scene_objects,media,F-0153: clases graficas de los objetos y efectos (tablas 4C0BF8 a 4C3440): las instalan las fabricas 00173D10 a 0017F9A0 de 0016C000
+0x0021F330,0x0021F410,audio,media,F-0153: voces del personaje: tarea 4C34E0 que carga y libera su banco con 001CCFA0 y 001CCEB0
+0x0021F410,0x0021FB00,audio,alta,traza de a0: 0021F410..0021FAA0 reciben siempre bancos de sonido; 0021F580 calcula el paneo
+0x0021FB00,0x0021FC00,audio,media,F-0153: voces del personaje: tarea 4C34E0 que carga y libera su banco con 001CCFA0 y 001CCEB0
+0x00220000,0x00220630,graphics_vu,media,"F-0153: nodo con malla compartida: 00220080 lo arma, 00220240 y 00220000 construyen y destruyen (00319500, 00329320), 00220290 dibuja con 0014CB60"
+0x00220630,0x00220EB0,graphics_vu,media,"F-0153: modelo leido de un archivo con su dibujo (tablas 4C35B8, 4C3600 y 4C3620): 00220680 y 00220860 arman mallas y texturas (0013EB80, 001516F0); lo usan la escena sin pelea y la coleccion de juguetes"
+0x00222F40,0x002234E0,scene_objects,media,F-0153: modelos que un objeto carga por su cuenta: 00222C50 espera el archivo y 00223160 lo separa en mallas (0013D0A0)
+0x00223500,0x00223900,ui_menu,media,"F-0153: color animado de las opciones: 00223580 interpola dos RGBA (+16 y +32) entre +48 y +52 con cuatro formas segun +2; lo llaman 11 funciones de menus, 7 del mapa y 5 de seleccion"
+0x00223940,0x00223E50,stage,media,F-0153: cambio de color de los materiales del decorado: 00223B90 recorre la tabla y aplica 0015EB90 a 0015EE60; solo lo llama la escena 3D
+0x00223F40,0x00224320,formats_io,media,"F-0153: paquete de texturas: 002241C0 lee el archivo (00153FE0) y crea cada textura (0014D5C0), 002242F0 la busca por numero"
+0x00255260,0x002552C0,ui_menu,media,F-0153: metodo de las listas (tablas 4C9888 y derivadas)
+0x00255590,0x0025CAA0,ui_menu,media,"F-0153: listas y ventanas de menu: 00255CC0 (lista_menu), 002568F0 (ventana_lista) y sus clases base 00258030, 002579D0, 0025A670"
+0x0025CAA0,0x0025CD00,formats_io,media,F-0153: textos del sistema por idioma: 0025CBB0 lee el archivo 6787 + idioma al arrancar y 0025CB70 devuelve la direccion del texto N
+0x0025D420,0x0025D9E0,ui_menu,media,"F-0153: ayudantes de las listas y de las animaciones 2D (0025E3F0, 0025FA00, 00260FD0)"
+0x0025D9E0,0x002629E0,ui_menu,media,"F-0153: animaciones 2D de la interfaz (*ANIM.BIN): las usan los carteles del hud (001C7350), el mapa de Demon Fist (0038CD90, CIRCLEANIM.BIN) y New content (00395C70)"
+0x002642B0,0x00265520,scene_objects,media,"F-0153: personaje de las escenas sin pelea: clases 4CA9E8 y 4CAB08, que instalan 002642B0, 002648C0, 00264B40 y 00265490; las crea 001FA1A0"
+0x002710C0,0x00274290,mode_select,media,"F-0153: pantalla del titulo y menu principal: clases 4CAC2C, 4CACAC, 4CAD2C y 4CADAC, que instalan 00270F30 y 002710C0; solo corren en el titulo"
+0x00274390,0x00274530,core_engine,media,F-0153: arranque: 002743C0 carga los modulos IOP y 00274490 es el hilo principal (crea el juego 00136040 y llama a 001364B0 por fotograma)
+0x00274530,0x00274DE0,formats_io,media,"F-0153: imagenes TIM2: 00274C80 valida la cabecera (texto Tim2CheckFileHeaer), 00274740 lee un color de la paleta, 00274A00 y 00274B80 ubican mipmap e imagen dentro del archivo"
+0x00274DE0,0x00275520,camera,media,"F-0153: camara para dibujar (tabla 4CAE28): 002753E0 la construye encima de camera_construct_0015E9E0, 002750C0 arma vista y proyeccion"
+0x00276500,0x00284BA0,combat,media,"anclas: 00276500 (borra la global del combate), 00281200 (actualizacion), 00283420 (la escribe)"
+0x00284BA0,0x00289820,camera,alta,"F-0142: modos 2 a 10 de camara_pelea (00284BA0..002884B0), 00288C00..002897B0"
+0x00289BF0,0x0028AA20,combat,media,"equipos: 00289E20, 0028A120, 0028A1A0, 0028A280 (los recorre battle_update), 0028A510, 0028A550"
+0x0028AA20,0x002AA600,fighter,alta,tabla virtual del luchador (0x4CB3C0) desde 0028AA20; 002914xx..002AA480 reciben siempre un luchador en la traza de a0
+0x002ACE20,0x002AF400,stage,alta,traza de a0: 002ACE20..002AF3A0 reciben siempre el escenario; colision 002AD070 y 002AD810
+0x002B0A80,0x002B0C40,fighter,alta,"traza de a0: 002B0A80, 002B0A90, 002B0C20 reciben siempre un luchador"
+0x002B1600,0x002B1B20,fighter,media,"F-0153: control del luchador: clase base de las tablas 4CB7EC (jugador) y 4CD77C, 4CD87C, 4CD96C (maquina); 002B19B0 la construye y 002B14F0 decide si puede actuar"
+0x002B3670,0x002B4DA4,fighter,alta,F-0139 a F-0142: metodos de estado_luchador (002B3670..002B4D00)
+0x002B5720,0x002B7700,ui_menu,media,"anclas: 002B5720 (idioma, F-0114), 002B57B0 (carga TITLE\LOGO_JP.TPL y MSG_CAUTION), 002B6E20 (voz BGM\VOICE\MAINTITLE)"
+0x002B7780,0x002BC700,audio,alta,F-0151: cliente de SSD.IRX y RSSD.IRX: 001CCC70 carga los dos modulos y enseguida llama a 002B7780 con memoria y liberacion; desde el juego solo entran los bancos de sonido (001CC520..001CCEB0)
+0x00314D90,0x00314F10,core_engine,media,"F-0153: tarea principal con semaforo (tabla 4CBCF0): 00314E10 la construye y 00314D90 la destruye (DeleteSema, llamada 65 del nucleo)"
+0x00314F10,0x00315100,audio,media,"F-0153: pelicula CRI Sofdec: tarea 4CBD90, con mwPlyStartSeamless y mwPlyReleaseSeamless (00315040)"
+0x00316380,0x00317900,graphics_vu,media,"F-0151: 00316380..003168E0 arman paquetes VIF (UNPACK 0x6C05, MSCAL 0x14) y 003170A0, 00317180 preparan el contexto de dibujo del fotograma"
+0x00317900,0x00317D80,graphics_vu,media,F-0153: nodos de escena: multiplican la matriz del padre y recorren a los hijos
+0x00317E00,0x0031A390,graphics_vu,media,"F-0153: nodos de escena y mallas: 003188A0 matriz y recorrido, 00318BD0 y 003191A0 arman paquetes, 003195D0 cambia bits de un registro del GS, 003182D0 base de los modelos"
+0x0031A600,0x0031A750,graphics_vu,media,F-0153: clases derivadas de los nodos de escena (destructor base 0031A1B0)
+0x0031A750,0x0031B060,core_engine,media,"F-0153: mandos: 0031A750 y 0031A9C0 copian los 32 bytes que lee libpad (00134D48), 0031AE80 arma y 0031ACF0 pregunta el estado de los puertos; los usa 0013BA40"
+0x0031C670,0x003226E0,graphics_vu,media,"F-0151: 0031C6C0..0031DB30 arman paquetes; 0031E060 a 0031F900 son el controlador del fotograma (espera a la ruta, reinicia el GS, escribe GS CSR) y 00320420 a 00321C40 sus colas con semaforo"
+0x003226E0,0x00324000,math3d,alta,F-0140: 00322740 (mat4_multiply) a 00323F00 (vec3_normalize); 003226E0 multiplica para la camara
+0x003240A0,0x003241F0,core_engine,media,"F-0153: texto con memoria propia: 00324110 mide con strlen (00127558), pide uno mas y copia con strcpy (00127440); 003240B0 lo libera"
+0x003241F0,0x003246D0,graphics_vu,media,F-0153: textura con memoria propia (tabla 4CC718): la instalan 003245E0 y 00324660 sobre 003276D0; solo la usan funciones de dibujo
+0x003246D0,0x0032E400,graphics_vu,media,"F-0151: armadores de paquetes 003253A0..00325720 y sus usuarios (72 de 81 caen en estos rangos graficos); doble bufer 00324A80, pantalla 00324BD0, borrado de VRAM 003250B0, mallas 0032B3B0; incluye la interpolacion de animacion 00328E60"
+0x0032E400,0x0032FE80,graphics_vu,media,"F-0153: mallas con datos en doble bufer (0032F000, 0032F600) y su dibujo (0032E750, por 0014CB60 y 00327A50)"
+0x0032FE80,0x00330E00,stage,alta,traza de a0: 0032FE80..00330DF0 reciben siempre el escenario
+0x00331010,0x003313C0,combat,media,"F-0153: carteles de la pelea: clase 4CD218, que solo instalan 001D3620, 001D5A00 y 001D7800"
+0x00331470,0x003318A0,scene_objects,media,F-0153: personaje de una escena sin pelea: clase base 4CD348 que instala 003318B0
+0x00331AC0,0x00332530,dialogue,media,F-0153: ventana de texto con marco: 00331AC0 actualiza la lista base y la ventana 00140D50; 00331E70 la arma con rectangulo y textos
+0x00338860,0x00339330,ai_cpu,media,"F-0153: distancia y alcance para la maquina: 00339240 (tabla 4CD750, la usa 0033EE00) mide con 00338890 y 00338D60"
+0x0034B0B0,0x0034C0F0,formats_io,media,"F-0153: animacion de texturas por archivo: 0034B5A0 ubica la pista (busqueda binaria 0034B6C0), 0034B0B0 avanza el cuadro y 0034B180 la reinicia"
+0x00352670,0x00352810,core_engine,media,"F-0153: modo de video: segun 0x4EE224 (2 = PAL) dan el alto (448 o 512), los cuadros por segundo (60 o 50) y el area de borrado; 003527D0 lo elige"
+0x00352F50,0x00353170,ui_menu,media,F-0153: aviso con textos del sistema (tabla 4CE2EC): usa 0025CB30 y 00353840
+0x00353170,0x00358A00,ui_menu,alta,F-0114 a F-0126 (pantalla de idiomas) y 00357EC0 (carga TITLE\OPTION.TPL)
+0x00367670,0x00368000,ui_menu,media,ancla: 00367670 carga RESULT\RESULT_JP.TPL y MSG_RESULT.BIN
+0x0036F040,0x0036FDB0,scene_objects,media,F-0153: copia del modelo de un personaje con color propio: 0036FA60 la arma y solo la llama la clase base del personaje (001FB670); clase 4CED18 sobre la de 00220CF0
+0x00370070,0x00374640,story_map,media,"tutorial: 00370070, 00370C20, 003717E0, 00372310, 00372E30, 00373950 y 00374630 piden BGM\VOICE\TUTO. Es el capitulo 1 de la historia (F-0155)"
+0x00377370,0x00377F00,scene_objects,media,F-0153: personaje de la escena (tabla 4CEF08): lo crea 001FA1A0
+0x00385030,0x00387600,ui_menu,alta,"00385030, 00386540 y 003870B0 cargan HOLIDAY\*"
+0x00396DD0,0x0039C610,story_map,media,"F-0153: pantallas de Demon Fist: tareas 4CFF1C, 4D002C, 4D007C y 4D00CC que crean 003980A0 y 003971D0; solo corren en el modo 14"
+0x0039D840,0x0039E5F0,scene_objects,media,F-0153: personaje de la escena (tabla 4D0158): lo construye 0039E3F0 sobre 001FB670 y lo crea 001FA1A0
+0x003A8340,0x003AD1B0,story_map,media,"F-0153: pantallas de Demon Fist: tareas 4D072C, 4D07CC y 4D084C, con textos 00142380 y datos del Papa (00379B10 a 00379C70); solo corren en el modo 14"
+0x003ADA60,0x003ADD10,ui_menu,media,F-0153: archivos de la interfaz por idioma: 003ADB20 y 003ADBA0 esperan la lectura y la separan; los llaman 20 funciones de las pantallas
+0x003ADD10,0x003ADE80,formats_io,alta,F-0142: carga un recurso por numero con desplazamiento por idioma
+0x003ADE80,0x003AE010,ui_menu,media,F-0153: archivos de la interfaz por idioma: 003ADB20 y 003ADBA0 esperan la lectura y la separan; los llaman 20 funciones de las pantallas
+0x003AE010,0x003AE5A0,formats_io,media,"F-0153: memory card: 003AE010, 003AE3A0 y 003AE550 llaman a libmc (0012DF98, 0012CF28 y 0012CE90)"
+0x003AE660,0x003B2780,ui_menu,media,"F-0153: widgets de los menus: listas y cuadros con sprites (tablas 4D0928, 4D09B0, 4D0A28, 4D0A48, 4D0A68, 4D0A88 y 4D0AA8) que se construyen unos sobre otros (003AFFA0, 003AF750)"
+0x003B2EB0,0x003B3C90,story_map,media,F-0153: pantalla de Demon Fist (tabla 4D0B3C) con ventana de texto y datos del Papa (00379B40)
+0x003B6AD0,0x003B9E00,story_map,media,"003B6AD0, 003B6DA0 y 003B9CC0 cargan POPE\MSG_KYOUKOUSTART.BIN"
+0x003BB160,0x003BBF80,scene_objects,media,F-0153: personajes de la escena (tablas 4D0E68 y 4D0ED8): los crea 001FA1A0
+0x003BC8F0,0x003BD5D0,ui_menu,media,"F-0153: aviso de salto: tarea creada al arrancar (003BD4D0) con 4 sprites; 003BCF80 cuenta los botones apretados por fotograma y 003BD480 la activa desde seleccion, mapa, escenas y pelea"
+0x003BD5D0,0x003BE900,ui_menu,media,F-0153: ayudantes de las pantallas de coleccion y opciones (003B6040 a 003B9CC0)
+0x003C09A0,0x003C1B00,camera,media,"modos 1 y 9 de camara_pelea (003C09A0, 003C0A30) y 003C1AD0 (recibe camara_pelea)"
+0x003C2A00,0x003C3150,ui_menu,media,"F-0153: menu de pausa con lista: deriva de lista_menu (00255CC0, 00258030) y la crean el mapa y las pantallas"
+0x003D4C38,0x003D5250,core_engine,media,F-0153: nucleo: alarmas con el contador 3 del EE (0xB0001800 y 0xB0001820); se copia a 0x80076000 (tabla de 64 en 0x80076700)

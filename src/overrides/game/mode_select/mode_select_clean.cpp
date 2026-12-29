@@ -15,7 +15,7 @@ bool clear_32_set_byte_34(Cpu &c) {
     const std::uint32_t object = argument(c, 0);
     st16(object + 32u, 0u);
     cost(c, 3);
-    st8(object + 34u, static_cast<std::uint8_t>(argument(c, 1)));
+    st8(object + 34u, u8(argument(c, 1)));
     return return_nothing(c);
 }
 
@@ -27,30 +27,30 @@ bool table_1396_byte_001946A0(Cpu &c) {
 }
 
 
-// FUN_001946D0: byte a0+1396+(a1 & 0xFFFF) = a2, la escritura de la tabla que lee FUN_001946A0. Confianza: alta.
+// FUN_001946D0: byte a0+1396+(a1 & 0xFFFF) = a2, la escritura de la tabla que lee menu_get_byte_table_1396_entry_001946A0. Confianza: alta.
 bool set_table_1396_byte_001946D0(Cpu &c) {
     set32(c.r[v1], (argument(c, 1) & 0xFFFFu) + argument(c, 0));
     cost(c, 4);
-    st8(c.r[v1].w[0] + 1396u, static_cast<std::uint8_t>(argument(c, 2)));
+    st8(c.r[v1].w[0] + 1396u, u8(argument(c, 2)));
     return return_nothing(c);
 }
 
 // Escribe a2 en la tabla de u16 que empieza en a0+base, en el indice (a1 & 0xFFFF) (v1 queda con la direccion menos
-// base): FUN_00194660 (base 1388) y FUN_001946E0 (base 1392). Confianza: alta.
+// base): set_halfword_array_1388_entry_00194660 (base 1388) y set_short_array_item_at_1392_001946E0 (base 1392). Confianza: alta.
 bool set_u16_table_entry(Cpu &c, std::uint32_t base) {
     set32(c.r[v1], ((argument(c, 1) & 0xFFFFu) << 1) + argument(c, 0));
     cost(c, 5);
-    st16(c.r[v1].w[0] + base, static_cast<std::uint16_t>(argument(c, 2)));
+    st16(c.r[v1].w[0] + base, u16(argument(c, 2)));
     return return_nothing(c);
 }
 
-// Lee la entrada (a1 & 0xFFFF) de la tabla de u16 en a0+base: FUN_00194680 (1388, con signo), FUN_001946B0 (1392) y
-// FUN_00194700 (1428, con signo). Confianza: alta.
+// Lee la entrada (a1 & 0xFFFF) de la tabla de u16 en a0+base: get_short_array_element_at_1388_00194680 (1388, con signo), menu_get_half_at_1392_by_index_001946B0 (1392) y
+// get_short_array_item_at_1428_00194700 (1428, con signo). Confianza: alta.
 bool u16_table_entry(Cpu &c, std::uint32_t base, bool is_signed) {
     const std::uint32_t at = ((argument(c, 1) & 0xFFFFu) << 1) + argument(c, 0) + base;
     cost(c, 5);
     if (is_signed) {
-        c.r[v0].sd[0] = static_cast<std::int16_t>(ld16(at));
+        c.r[v0].sd[0] = i16(ld16(at));
         return return_nothing(c);
     }
     return return_unsigned(c, ld16(at));
@@ -69,9 +69,9 @@ bool set_vec3_16(Cpu &c) {
 // FUN_0019D5D0: globales gp-29100 = 0 y u16 gp-29104 = 0xFFFF (v1 queda en -1). Confianza: alta.
 bool reset_globals_29100(Cpu &c) {
     set32(c.r[v1], 0u - 1u);
-    st32(c.r[gp].w[0] - 29100u, 0u);
+    st32(c.r[gp].w[0] - gp_::puntero_arreglo_seleccion_personaje, 0u);
     cost(c, 4);
-    st16(c.r[gp].w[0] - 29104u, 0xFFFFu);
+    st16(c.r[gp].w[0] - gp_::indice_seleccion_compartido, 0xFFFFu);
     return return_nothing(c);
 }
 
@@ -102,7 +102,7 @@ bool move_point_with_delta_0026CA70(Cpu &c) {
     return return_nothing(c);
 }
 
-// FUN_001968F0: como FUN_0026CA70 pero solo en x e y: diferencias en +56 y +60, posicion en +32 y +36, palabra +48 = 0,
+// FUN_001968F0: como menu_point_3d_move_with_delta_0026CA70 pero solo en x e y: diferencias en +56 y +60, posicion en +32 y +36, palabra +48 = 0,
 // float +52 = f14 y activa el bit 2 del byte +0 (v1 queda con el byte nuevo). Confianza: alta.
 bool move_point_2d_with_delta_001968F0(Cpu &c) {
     const std::uint32_t object = argument(c, 0);
@@ -117,7 +117,7 @@ bool move_point_2d_with_delta_001968F0(Cpu &c) {
     st32(object + 52u, c.f[14]);
     c.r[v1].d[0] = ld8(object) | 2u;
     cost(c, 14);
-    st8(object, static_cast<std::uint8_t>(c.r[v1].w[0]));
+    st8(object, u8(c.r[v1].w[0]));
     return return_nothing(c);
 }
 
@@ -131,7 +131,7 @@ bool grayscale_color_0015EC50(Cpu &c) {
     const std::uint32_t out = argument(c, 0);
     const std::uint32_t color = argument(c, 1);
     const std::uint32_t green = ld32(color + 4u);
-    c.r[v1].sd[0] = static_cast<std::int32_t>(kGreen);
+    c.r[v1].sd[0] = i32(kGreen);
     const std::uint32_t red = ld32(color);
     const std::uint32_t blue = ld32(color + 8u);
     c.facc = fp::ee::mul(c.fcr31, kGreen, green);
@@ -214,7 +214,7 @@ bool step_menu_cursor_64(Cpu &c) {
         li(c, v1, 0x3C888889u);  // 1/60
         cost(c, 4);
     } else {
-        li(c, v1, 0x3D4CCCCDu);  // 0.05
+        li(c, v1, f32(0.05f));  // 0.05
         cost(c, 3);
     }
     st32(menu + 316u, c.r[v1].w[0]);

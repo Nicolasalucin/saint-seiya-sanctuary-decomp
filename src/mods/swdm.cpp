@@ -12,7 +12,9 @@ namespace {
 
 using Bytes = std::vector<std::uint8_t>;
 
+// filtros de prediccion del ADPCM del SPU, en 1/64
 constexpr std::array<std::array<int, 2>, 5> kCoef{{{0, 0}, {60, 0}, {115, -52}, {98, -55}, {122, -60}}};
+// en bytes: donde empiezan los registros del swdm, cuanto mide uno y un bloque ADPCM; kFrames: muestras por bloque
 constexpr std::size_t kRecords = 0x60, kRecord = 32, kBlock = 16, kFrames = 28;
 constexpr std::size_t kTuning = 10;  // en el registro: s16, 256 por semitono respecto de 48000 Hz
 constexpr std::size_t kTicks = 192;  // tics de seds por segundo (docs/SE_BATTLEVOICE_OVERRIDE.md)
@@ -26,7 +28,7 @@ void put(Bytes &b, std::size_t at, std::size_t v, std::size_t n) {
 // 0xEF06 (-4346) son 18000 Hz; 0, los 48000 Hz del chip.
 std::uint32_t rate_of(const Bytes &swdm, std::size_t sample) {
     const auto tuning = static_cast<std::int16_t>(u16(swdm, kRecords + sample * kRecord + kTuning));
-    return static_cast<std::uint32_t>(std::lround(48000.0 * std::exp2(tuning / 3072.0)));
+    return static_cast<std::uint32_t>(std::lround(48000.0 * std::exp2(tuning / 3072.0)));  // 3072 = 12 semitonos de 256
 }
 
 struct Bank {
@@ -55,8 +57,10 @@ std::optional<Bank> parse(const Bytes &file) {
     const Bytes &e = *found;
     const std::size_t n = u32(e, 0x38), size = u32(e, 0x48);
     b.data_at = u32(e, 0x4C);
+    // MOD-HOOK: maximo de muestras por banco que se acepta (4096)
     if (n > 4096 || b.data_at < kRecords + n * kRecord || b.data_at > e.size() || size > e.size() - b.data_at) return {};
     b.samples.resize(n);
+    // de atras para adelante: cada registro solo guarda donde empieza, el fin es el comienzo del siguiente
     for (std::size_t i = n, end = size; i-- > 0;) {
         const std::size_t at = kRecords + i * kRecord;
         // Un registro vacio tiene en cero el offset y los ajustes: no ocupa datos.
@@ -128,6 +132,7 @@ int arguments(std::uint8_t op) {
 
 // La nota corta la muestra cuando se le acaba la duracion: las que tocan `sample` pasan a durar al menos `frames`.
 void stretch(Bytes &seds, std::size_t sample, std::size_t frames, std::size_t rate) {
+    // MOD-HOOK: el + 8 es la cola, en tics, que se deja sonar despues del final de la muestra
     const std::size_t need = (frames * kTicks + rate - 1) / rate + 8;
     for (std::size_t s = 0, sounds = u16(seds, 0x32); s < sounds; ++s) {
         const std::size_t sound = u16(seds, 0x40 + 2 * s);
@@ -210,6 +215,7 @@ Bytes spu_encode(const std::vector<std::int16_t> &samples) {
 
 std::vector<std::int16_t> resample(const std::vector<std::int16_t> &in, std::uint32_t from, std::uint32_t to) {
     if (from == to || !from || !to || in.empty()) return in;
+    // MOD-HOOK: calidad del cambio de frecuencia: mas lobulos, corte mas fino y mas lento; 0.96 es la fraccion de la banda que pasa
     constexpr double kLobes = 24;  // seno cardinal con ventana de Hann
     const double step = static_cast<double>(from) / to, cut = 0.96 * std::min(1.0, 1 / step), reach = kLobes / cut;
     const auto size = static_cast<std::ptrdiff_t>(in.size());
@@ -259,6 +265,7 @@ Bytes bank_replace(const Bytes &file, std::vector<BankChange> &changes, std::siz
             order.push_back({&c, std::move(data), growth});
         }
     }
+    // MOD-HOOK: orden de entrada de las muestras cuando no entran todas en `limit`
     std::ranges::stable_sort(order, {}, &Ready::growth);
     std::ptrdiff_t room = static_cast<std::ptrdiff_t>(limit) - static_cast<std::ptrdiff_t>(file.size());
     bool any = changes.empty();
@@ -266,6 +273,7 @@ Bytes bank_replace(const Bytes &file, std::vector<BankChange> &changes, std::siz
         const std::size_t rate = rate_of(bank->entries[bank->waves], r.change->index);
         if (r.growth > 0 && r.growth > room) {
             const std::ptrdiff_t over = r.growth - std::max<std::ptrdiff_t>(room, 0);
+            // 1750 = 28 muestras cada 16 bytes, por 1000 ms
             r.change->why = "no entra en el banco: sobran " + std::to_string(over) + " bytes (" + std::to_string(over * 1750 / static_cast<std::ptrdiff_t>(rate) + 1) + " ms)";
             continue;
         }

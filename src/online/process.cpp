@@ -41,6 +41,7 @@ void quote(std::wstring &line, const std::wstring &argument) {
 }
 }
 
+// El hijo corre sin ventana y con prioridad baja, para no frenar al juego mientras prepara el estado.
 bool Process::start(const std::vector<std::string> &arguments) {
     stop();
     const std::wstring program = this_program().wstring();
@@ -71,7 +72,7 @@ void Process::stop() {
     if (!running()) return;
     const HANDLE process = reinterpret_cast<HANDLE>(handle_);
     TerminateProcess(process, 1);
-    WaitForSingleObject(process, 2000);
+    WaitForSingleObject(process, 2000);  // ms
     CloseHandle(process);
     handle_ = 0;
 }

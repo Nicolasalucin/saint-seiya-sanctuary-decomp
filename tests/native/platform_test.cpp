@@ -60,21 +60,22 @@ int platform_main(int, char **) {
         CHECK(bad == app::Settings{} && problems.size() == 3);
         CHECK(platform::key_button("cruz") == 4 && platform::key_button("volar") == -1 && platform::known_key("Left Shift") && !platform::known_key(""));
     }
-    // Mod de graficos: apagado de fabrica, cada interruptor por su lado, y lo que se le pide al runtime.
+    // Graficos mejorados: apagado de fabrica, cada interruptor por su lado, y lo que se le pide al runtime.
     {
         CHECK(app::armor_switches(app::Settings{}).empty());
         for (int bits = 1; bits < 8; ++bits) {
             app::Settings s;
-            s.armor_sheen = bits & 1, s.armor_damage = bits & 2, s.blood = bits & 4, s.armor_sheen_percent = 35;
+            s.armor_sheen = bits & 1, s.armor_damage = bits & 2, s.blood = bits & 4, s.armor_sheen_percent = 35, s.armor_damage_percent = 60;
             problems.clear();
             CHECK(app::parse_settings(app::settings_text(s), problems) == s && problems.empty());
             std::map<std::string, std::string> set;
             for (const auto &[name, value] : app::armor_switches(s)) set[name] = value;
             CHECK(set["PS2_GPU_HW"] == "1" && set.count("PS2_ARMOR_SHEEN") == (bits & 1 ? 1u : 0u) && set.count("PS2_ARMOR_DAMAGE") == (bits & 2 ? 1u : 0u) && set.count("PS2_BBA_BLOOD") == (bits & 4 ? 1u : 0u));
+            CHECK(set["PS2_ARMOR_FINE"] == "1" && set.count("PS2_ARMOR_DAMAGE_AMOUNT") == set.count("PS2_ARMOR_DAMAGE") && (!(bits & 2) || set["PS2_ARMOR_DAMAGE_AMOUNT"] == "60"));
             CHECK(set.count("PS2_ARMOR_SHEEN_AMOUNT") == set.count("PS2_ARMOR_SHEEN") && (!(bits & 1) || set["PS2_ARMOR_SHEEN_AMOUNT"] == "35"));
         }
         problems.clear();
-        CHECK(app::parse_settings("brillo_intensidad = 101\nbrillo_armaduras = 1\nsangre =\n", problems) == app::Settings{} && problems.size() == 3);
+        CHECK(app::parse_settings("brillo_intensidad = 101\ndanio_intensidad = x\nbrillo_armaduras = 1\nsangre =\n", problems) == app::Settings{} && problems.size() == 4);
         CHECK(app::parse_percent("0") == 0u && app::parse_percent("100") == 100u && !app::parse_percent("-1") && !app::parse_percent("5%"));
     }
     // La imagen: nítida por omisión (también en un ini de antes de la opción), y los bits de ps2/video.hpp.

@@ -10,9 +10,17 @@ namespace net {
 namespace {
 
 constexpr std::uint32_t kMagic = 0x4E4F5353;  // "SSON"
+// MOD-HOOK: subir kProtocol al cambiar cualquier paquete o los bytes de Input.
 constexpr std::uint8_t kProtocol = 1;
-constexpr double kGreetEvery = 0.2, kSendEvery = 0.01, kFrame = 0.02;
-constexpr std::uint32_t kMostInputs = 64;
+constexpr double kGreetEvery = 0.2, kSendEvery = 0.01, kFrame = 0.02;  // segundos
+constexpr std::uint32_t kMostInputs = 64;                              // cuadros de mandos por paquete
+constexpr int kMostPackets = 256;                                      // lecturas por poll()
+constexpr int kByes = 3;                                               // copias de la despedida, por si alguna se pierde
+constexpr int kMostRtt = 5;                                            // segundos; una medida mayor se descarta
+constexpr int kMostHashes = 64;                                        // sumas de control guardadas por lado
+constexpr int kShrinkAfter = 250;                                      // cuadros (5 s) sobrando retraso antes de bajar uno
+constexpr int kForgetLateAfter = 1500;                                 // cuadros (30 s) sin esperar antes de bajar el margen
+constexpr std::uint32_t kMostLate = 4u;                                // margen extra maximo, en cuadros
 
 enum Kind : std::uint8_t { hello = 1, welcome, play, bye };
 
@@ -75,7 +83,7 @@ void Session::send_end(const Address &to, std::uint32_t id, End why) {
 
 void Session::leave() {
     if (phase_ == Phase::playing)
-        for (int i = 0; i < 3; ++i) send_end(peer_, id_, End::left);  // sin respuesta: si se pierden los tres, el otro corta por tiempo
+        for (int i = 0; i < kByes; ++i) send_end(peer_, id_, End::left);  // sin respuesta: si se pierden los tres, el otro corta por tiempo
     finish(End::none);
 }
 
@@ -107,7 +115,7 @@ void Session::send_inputs(double now) {
 void Session::poll(double now) {
     Address from;
     std::vector<std::uint8_t> data;
-    for (int i = 0; i < 256 && phase_ != Phase::ended && link_.receive(from, data); ++i) receive(from, data, now);
+    for (int i = 0; i < kMostPackets && phase_ != Phase::ended &&link_.receive(from, data); ++i) receive(from, data, now);
     switch (phase_) {
     case Phase::waiting:
     case Phase::ended: break;
@@ -186,7 +194,7 @@ void Session::receive(const Address &from, const std::vector<std::uint8_t> &data
     their_time_ = time, their_time_at_ = now;
     if (echo) {
         const double rtt = static_cast<double>(static_cast<std::uint32_t>(static_cast<std::uint64_t>(now * 1e6)) - echo) * 1e-6;
-        if (rtt >= 0 && rtt < 5) rtt_ = rtt_ ? rtt_ * 0.9 + rtt * 0.1 : rtt;
+        if (rtt >= 0 && rtt < kMostRtt) rtt_ =rtt_ ? rtt_ * 0.9 + rtt * 0.1 : rtt;
     }
     acked_ = std::max(acked_, ack);
     for (std::uint32_t i = 0; i < count; ++i) {
@@ -199,7 +207,7 @@ void Session::receive(const Address &from, const std::vector<std::uint8_t> &data
     }
     if (hash_frame) {
         their_hashes_[hash_frame] = hash;
-        if (their_hashes_.size() > 64) their_hashes_.erase(their_hashes_.begin());
+        if (their_hashes_.size() > kMostHashes)their_hashes_.erase(their_hashes_.begin());
         compare(hash_frame);
     }
 }
@@ -211,7 +219,7 @@ void Session::press(std::uint32_t frame, const Input &input) {
         const std::uint32_t trip = static_cast<std::uint32_t>(std::ceil(rtt_ / 2 / kFrame)) + 1 + late_;
         const std::uint32_t wanted = std::clamp(trip > guesses_ ? trip - guesses_ : 1u, 1u, kLargestDelay);
         if (wanted > delay_) delay_ = wanted, smooth_ = 0;
-        else if (wanted < delay_ && ++smooth_ > 250) --delay_, smooth_ = 0;  // bajar, de a uno cada cinco segundos
+        else if (wanted < delay_ && ++smooth_ > kShrinkAfter) --delay_,smooth_ = 0;  // bajar, de a uno cada cinco segundos
         else if (wanted == delay_) smooth_ = 0;
     }
     // Si el retraso subió, se repite lo de ahora; si bajó, este cuadro ya estaba decidido y no se agrega nada.
@@ -220,8 +228,9 @@ void Session::press(std::uint32_t frame, const Input &input) {
 
 void Session::waited(double seconds) {
     // Un cuadro entero esperando es que el retraso no alcanzó: se agranda el margen y se lo devuelve despacio.
-    if (seconds > kFrame) late_ = std::min(late_ + 1, 4u), calm_ = 0;
-    else if (++calm_ > 1500 && late_) --late_, calm_ = 0;  // treinta segundos sin esperar
+    // MOD-HOOK: como reacciona el retraso automatico a las esperas (kMostLate, kForgetLateAfter, kShrinkAfter).
+    if (seconds > kFrame) late_ = std::min(late_ + 1, kMostLate), calm_ = 0;
+    else if (++calm_ > kForgetLateAfter && late_)--late_, calm_ = 0;  // treinta segundos sin esperar
 }
 
 bool Session::ready(std::uint32_t frame, std::uint32_t guesses) const { return frame < local_end_ && frame < remote_end_ + guesses; }
@@ -238,7 +247,7 @@ std::optional<std::uint32_t> Session::mistake() { return std::exchange(mistake_,
 void Session::digest(std::uint32_t frame, std::uint64_t hash) {
     if (!frame) return;  // el 0 es "no hay"
     own_hashes_[frame] = hash;
-    if (own_hashes_.size() > 64) own_hashes_.erase(own_hashes_.begin());
+    if (own_hashes_.size() > kMostHashes)own_hashes_.erase(own_hashes_.begin());
     compare(frame);
 }
 
@@ -246,7 +255,7 @@ void Session::compare(std::uint32_t frame) {
     const auto own = own_hashes_.find(frame), their = their_hashes_.find(frame);
     if (own == own_hashes_.end() || their == their_hashes_.end() || own->second == their->second || phase_ != Phase::playing) return;
     desync_frame_ = frame;
-    for (int i = 0; i < 3; ++i) send_end(peer_, id_, End::desync);
+    for (int i = 0; i < kByes; ++i) send_end(peer_, id_, End::desync);
     finish(End::desync);
 }
 

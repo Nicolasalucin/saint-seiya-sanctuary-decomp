@@ -18,14 +18,16 @@ namespace app {
 namespace {
 
 namespace fs = std::filesystem;
+// MOD-HOOK: tamano maximo en bytes de un .wgsl de mod (4 MiB).
 constexpr std::size_t kMostShader = 4u << 20;
+constexpr int kCardWaitMs = 5000;  // espera maxima por el adaptador y por el dispositivo (una vuelta = 1 ms de sueno)
 
 void refuse(const fs::path &file, const std::string &why) { std::fprintf(stderr, "[mods] %s no se usa: %s\n", assets::utf8(file).c_str(), why.c_str()); }
 
 std::string text_of(WGPUStringView v) {
     if (!v.data) return "";
     const std::string s = v.length == WGPU_STRLEN ? std::string(v.data) : std::string(v.data, v.length);
-    return s.substr(0, 600);
+    return s.substr(0, 600);  // el mensaje de la placa se corta para el registro
 }
 WGPUStringView view(const std::string &s) { return {s.data(), s.size()}; }
 
@@ -55,7 +57,7 @@ struct Card {
         };
         a.userdata1 = &adapter, a.userdata2 = &done;
         wgpuInstanceRequestAdapter(instance, &options, a);
-        for (int i = 0; i < 5000 && !done; ++i) wgpuInstanceProcessEvents(instance), std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        for (int i = 0; i < kCardWaitMs && !done; ++i) wgpuInstanceProcessEvents(instance), std::this_thread::sleep_for(std::chrono::milliseconds(1));
         if (!adapter) return false;
         done = false;
         WGPURequestDeviceCallbackInfo d = WGPU_REQUEST_DEVICE_CALLBACK_INFO_INIT;
@@ -71,7 +73,7 @@ struct Card {
         };
         descriptor.uncapturedErrorCallbackInfo.userdata1 = &error;
         wgpuAdapterRequestDevice(adapter, &descriptor, d);
-        for (int i = 0; i < 5000 && !done; ++i) wgpuInstanceProcessEvents(instance), std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        for (int i = 0; i < kCardWaitMs && !done; ++i) wgpuInstanceProcessEvents(instance), std::this_thread::sleep_for(std::chrono::milliseconds(1));
         return device != nullptr;
     }
     std::string error;  // el primero que dio la placa
@@ -89,7 +91,9 @@ struct Card {
             if (module) wgpuShaderModuleRelease(module);
             return error.empty() ? "no compila" : error;
         }
-        WGPUBindGroupLayoutEntry le[2] = {WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT, WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT};
+        // MOD-HOOK: lo que un blit.wgsl de mod puede usar: binding 0 = storage de solo lectura, 1 = uniform (ambos en fragment),
+        // entradas "vs" y "fs", salida BGRA8. Cambiarlo exige cambiar tambien el paso de la ventana del motor.
+        WGPUBindGroupLayoutEntry le[2] ={WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT, WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT};
         le[0].binding = 0, le[0].visibility = WGPUShaderStage_Fragment, le[0].buffer.type = WGPUBufferBindingType_ReadOnlyStorage;
         le[1].binding = 1, le[1].visibility = WGPUShaderStage_Fragment, le[1].buffer.type = WGPUBufferBindingType_Uniform;
         WGPUBindGroupLayoutDescriptor ld = WGPU_BIND_GROUP_LAYOUT_DESCRIPTOR_INIT;
@@ -139,6 +143,7 @@ fs::path usable_gs_shader(const SetupOptions &options, const std::vector<fs::pat
                 refuse(file, code ? "esta vacio" : why);
                 continue;
             }
+            // La marca de "probado" depende del contenido del archivo, el backend y la version de mods: si cambia uno, se repite la prueba.
             char name[80];
             std::snprintf(name, sizeof name, "%016llx-%s-%s.ok", static_cast<unsigned long long>(mods::file_sum(file)), platform::backend_name(options.backend), mods::kModsVersion);
             std::error_code error;
@@ -148,6 +153,7 @@ fs::path usable_gs_shader(const SetupOptions &options, const std::vector<fs::pat
                 const bool whole = with_progress(options, "probando el sombreador del mod", [&](const Progress &progress) {
                     online::Process trial;
                     set(assets::utf8(file));
+                    // MOD-HOOK: la prueba de gs.wgsl: cuantos cuadros corre (--frames) y cuanto se espera (1200 vueltas de 50 ms = 60 s).
                     const bool started = trial.start({"--headless", "--mods", "", "--backend", platform::backend_name(options.backend), "--assets", assets::utf8(options.assets), "--saves", assets::utf8(cache / "prueba"),
                                                       "--frames", "300"});
                     set("");

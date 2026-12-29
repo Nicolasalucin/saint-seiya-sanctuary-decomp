@@ -30,7 +30,7 @@ struct Label {
 
 class Art {
 public:
-    static constexpr int kWidth = 224, kHeight = 64;
+    static constexpr int kWidth = 224, kHeight = 64;  // pixeles de la placa, fijos por la imagen del juego
 
     // parts: CHARSELPARTS_UK.TPL; font: FONT.BIN, los dos como vienen en el disco. Lanza std::runtime_error si no son los esperados.
     Art(const std::vector<std::uint8_t> &parts, const std::vector<std::uint8_t> &font);

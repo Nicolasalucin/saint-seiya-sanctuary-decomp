@@ -31,6 +31,6 @@ std::vector<std::uint8_t> bank_replace(const std::vector<std::uint8_t> &bank, st
 std::vector<std::int16_t> resample(const std::vector<std::int16_t> &in, std::uint32_t from, std::uint32_t to);
 
 std::vector<std::uint8_t> spu_encode(const std::vector<std::int16_t> &samples);  // como las guarda el disco, con los bloques de inicio y de fin
-std::vector<std::int16_t> spu_decode(const std::uint8_t *data, std::size_t size);
+std::vector<std::int16_t> spu_decode(const std::uint8_t *data, std::size_t size);  // size en bytes; bloques de 16 con 28 muestras
 
 }  // namespace mods

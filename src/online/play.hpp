@@ -29,6 +29,7 @@
 
 namespace online {
 
+// MOD-HOOK: puerto UDP de las salas; Quick Match solo encuentra salas en este mismo puerto.
 inline constexpr std::uint16_t kDefaultPort = 47201;
 
 // Corre en el proceso aparte: llega a la seleccion de personaje y deja el estado en `folder`.
@@ -53,6 +54,7 @@ struct Options {
     std::optional<std::uint32_t> delay;  // cuadros de 20 ms; vacio: segun el ping. La regla con que abre la sala
     std::uint8_t team = 1, revives = 0;  // y las de Team Battle: 1 o 3 luchadores por jugador, 0 a 3 resurrecciones
     std::string address;                 // lo ultimo que se escribio en JOIN: un codigo o una direccion
+    // MOD-HOOK: servidores STUN, "nombre:puerto"; se prueban en este orden.
     std::vector<std::string> stun = {"stun.l.google.com:19302", "stun.cloudflare.com:3478"};  // para saber la direccion publica; vacio: solo red local
     // Para pruebas:
     std::vector<ps2::Press> presses;  // por cuadro de la pelea; si hay, el mando no cuenta

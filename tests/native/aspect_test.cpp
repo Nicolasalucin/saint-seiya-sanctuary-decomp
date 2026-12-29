@@ -46,6 +46,16 @@ void call(Cpu &, std::uint32_t, std::uint32_t) {
     CHECK(ld16(kPacket + 80) == 0 && g_ram[kPacket + 82] == 0 && g_ram[kPacket + 83] == 0x80);  // negro, con la transparencia del original
 }
 
+// Los nombres cortos de src/overrides/overrides.cpp que usa aspect.inc
+using u8 = std::uint8_t;
+using u16 = std::uint16_t;
+using u32 = std::uint32_t;
+using u64 = std::uint64_t;
+using i16 = std::int16_t;
+using i32 = std::int32_t;
+std::uint32_t reg(const Cpu &c, Reg r) { return c.r[r].w[0]; }
+#include "../../src/overrides/game/datos.inc"
+#include "../../src/overrides/game/fn_names.inc"
 #include "../../src/overrides/aspect.inc"
 
 Cpu g_cpu;

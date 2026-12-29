@@ -155,8 +155,8 @@ void presets(const fs::path &work) {
     mods::Preset p;
     Names notes;
     mods::read_preset("{\"comentario\": \"x\", \"sangre\": true, \"brillo_intensidad\": 40, \"escala\": \"9x\", \"danio_armaduras\": 1, \"fps\": 3}", "a", p, notes);
-    mods::read_preset("{\"sangre\": false, \"escala\": \"2x\", \"brillo_intensidad\": 101, \"disco_en_ram_mb\": 256}", "b", p, notes);
-    CHECK(p.blood == true && p.sheen_percent == 40u && p.scale == "2x" && !p.damage && !p.sheen && p.disc_ram_mb == 256 && notes.size() == 4);
+    mods::read_preset("{\"sangre\": false, \"escala\": \"2x\", \"brillo_intensidad\": 101, \"danio_intensidad\": 55, \"disco_en_ram_mb\": 256}", "b", p, notes);
+    CHECK(p.blood == true && p.sheen_percent == 40u && p.damage_percent == 55u && p.scale == "2x" && !p.damage && !p.sheen && p.disc_ram_mb == 256 && notes.size() == 4);
     notes.clear();
     mods::read_preset("{\"sangre\": ", "c", p, notes);
     CHECK(notes.size() == 1 && notes[0].starts_with("c: no se usa"));

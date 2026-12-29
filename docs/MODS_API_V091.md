@@ -1,7 +1,7 @@
-# Programas en los mods (`plugins/`): diseño para la v1.0
+# Programas en los mods (`plugins/`): diseño, sin fecha
 
-La v0.9.1 **no carga ningún programa**: si un mod trae `plugins/`, se avisa en el registro y se ignora. Este documento fija el contrato propuesto para que la
-v1.0 lo implemente sin cambiar `mod.json`. Nada de lo que sigue existe todavía.
+La v1.0 **no carga ningún programa**: si un mod trae `plugins/`, se avisa en el registro y se ignora. Este documento fija el contrato propuesto para que una
+versión futura lo implemente sin cambiar `mod.json`. Nada de lo que sigue existe todavía.
 
 ## Por qué no ahora
 

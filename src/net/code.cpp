@@ -3,7 +3,9 @@
 namespace net {
 namespace {
 
-constexpr std::string_view kDigits = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+// Base 32 sin I, L, O ni U (value() acepta I, L y O como 1, 1 y 0). Codigo: 10 digitos de direccion y 1 de control.
+// MOD-HOOK: el alfabeto y el formato del codigo de sala; los dos lados tienen que usar el mismo.
+constexpr std::string_view kDigits ="0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 
 int value(char c) {
     if (c >= 'a' && c <= 'z') c = static_cast<char>(c - 'a' + 'A');

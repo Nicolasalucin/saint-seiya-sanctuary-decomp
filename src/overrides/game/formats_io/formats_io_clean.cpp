@@ -13,11 +13,11 @@ bool file_name_by_id_00154760(Cpu &c) {
     return return_word(c, ld32(names + c.r[v1].w[0]));
 }
 
-// file_request_construct (00154D40): fija la vtable 0x4BA6D0 en +16 y limpia la peticion de archivo; devuelve a0.
+// file_request_construct (file_request_construct_00154D40): fija la vtable 0x4BA6D0 en +16 y limpia la peticion de archivo; devuelve a0.
 // Confianza: alta.
 bool file_request_construct(Cpu &c) {
     const std::uint32_t request = argument(c, 0);
-    st32(request + 16u, 0x004BA6D0u);
+    st32(request + 16u, dato::tv_peticion_archivo_4ba6d0);
     st8(request + peticion_archivo::activa, 0u);
     st8(request + peticion_archivo::terminada, 0u);
     st32(request + peticion_archivo::id_archivo, 0u);
@@ -128,14 +128,14 @@ bool file_request_size_00154790(Cpu &c) {
     }
     set32(c.r[v1], id << 1);
     cost(c, 8);
-    return return_word(c, ld16(0x00457460u + c.r[v1].w[0]) << 11);
+    return return_word(c, ld16(dato::tabla_tamanos_archivos + c.r[v1].w[0]) << 11);
 }
 
-// FUN_0025CB30 y FUN_0025CB70 (iguales): con i = u16 de la tabla 0x46ED50 en el indice (a1 & 0xFFFF), devuelve palabra
+// get_text_entry_by_remapped_index_0025CB30 y get_entry_pointer_by_remapped_index_0025CB70 (iguales): con i = u16 de la tabla 0x46ED50 en el indice (a1 & 0xFFFF), devuelve palabra
 // a0+32 + la palabra i de la tabla a0+28 (v1 queda con esa palabra). Confianza: alta.
 bool remapped_offset_28_32(Cpu &c) {
     const std::uint32_t object = argument(c, 0);
-    const std::uint32_t index = ld16(0x0046ED50u + ((argument(c, 1) & 0xFFFFu) << 1));
+    const std::uint32_t index = ld16(dato::tabla_remapeo_indices_texto + ((argument(c, 1) & 0xFFFFu) << 1));
     const std::uint32_t table = ld32(object + 28u);
     const std::uint32_t base = ld32(object + 32u);
     set32(c.r[v1], ld32(table + (index << 2)));
@@ -146,7 +146,7 @@ bool remapped_offset_28_32(Cpu &c) {
 // FUN_001587B0: palabra de una de dos tablas por (a0 & 0xFFFF): 0x45C000 si el u16 global gp-28964 es 0 y 0x45C060 si
 // no (v1 queda con el indice por 4). Confianza: alta.
 bool word_table_by_global_28964(Cpu &c) {
-    const bool first = ld16(c.r[gp].w[0] - 28964u) == 0u;
+    const bool first = ld16(c.r[gp].w[0] - gp_::idioma_voces) == 0u;
     cost(c, 3);
     set32(c.r[v1], (argument(c, 0) & 0xFFFFu) << 2);
     cost(c, first ? 9 : 8);
@@ -178,7 +178,7 @@ bool reset_reader_header(Cpu &c) {
         c.f[0] = ld32(source + 24u);
         st32(reader + 8u, c.f[0]);
         set32(c.r[v1], ld32(ld32(reader) + 8u));
-        st16(reader + 14u, static_cast<std::uint16_t>(c.r[v1].w[0]));
+        st16(reader + 14u, u16(c.r[v1].w[0]));
         cost(c, 5);
     }
     cost(c, 4);
@@ -201,7 +201,7 @@ bool select_record_768_00155C90(Cpu &c) {
         c.r[at].d[0] = c.r[a2].sd[0] < c.r[v1].sd[0] ? 1u : 0u;
         cost(c, 5);
         if (c.r[at].d[0] != 0u) {
-            st16(object + 916u, static_cast<std::uint16_t>(c.r[a1].w[0]));
+            st16(object + 916u, u16(c.r[a1].w[0]));
             cost(c, 1);
         }
         c.r[a2].d[0] = ld16(object + 916u);
@@ -292,7 +292,7 @@ bool mark_records_57(Cpu &c) {
             set32(c.r[a3], c.r[a3].w[0] + 1u);
             set32(c.r[v1], ld32(object + 12u) + c.r[a2].w[0]);
             st8(c.r[v1].w[0] + 57u, 1u);
-            c.r[v1].d[0] = c.r[a3].sd[0] < static_cast<std::int64_t>(ld16(object + 16u)) ? 1u : 0u;
+            c.r[v1].d[0] = c.r[a3].sd[0] < i64(ld16(object + 16u)) ? 1u : 0u;
             cost(c, 8);
             const bool more = c.r[v1].d[0] != 0u;
             set32(c.r[a2], c.r[a2].w[0] + 64u);
@@ -442,7 +442,7 @@ bool advance_key_track_0034B0B0(Cpu &c) {
     li(c, a2, keys + c.r[a1].w[0]);
     st32(track + 4u, c.f[0]);
     c.r[v1].d[0] = ld16(c.r[a2].w[0]);
-    st16(track + 16u, static_cast<std::uint16_t>(c.r[v1].w[0]));
+    st16(track + 16u, u16(c.r[v1].w[0]));
     cost(c, 9);
     for (;;) {
         c.r[a1].d[0] = ld16(track + 14u);
@@ -458,7 +458,7 @@ bool advance_key_track_0034B0B0(Cpu &c) {
         li(c, v1, c.r[v1].w[0] + 1u);
         li(c, a2, c.r[a2].w[0] + 8u);
         cost(c, 4);
-        st16(track + 12u, static_cast<std::uint16_t>(c.r[v1].w[0]));
+        st16(track + 12u, u16(c.r[v1].w[0]));
         if (cut_point(c, 0x0034B100u)) return true;
     }
     c.r[v1].d[0] = c.r[v1].sd[0] < c.r[a1].sd[0] ? 1u : 0u;
@@ -493,7 +493,7 @@ bool find_sorted_u16_entry_768_0034B6C0(Cpu &c) {
         c.r[a2].d[0] = ld16(c.r[a1].w[0]);
         cost(c, 1);
         for (;;) {
-            li(c, v0, static_cast<std::uint32_t>(static_cast<std::int32_t>(c.r[v1].w[0] + (c.r[t2].w[0] & 0xFFFFu)) >> 1));
+            li(c, v0, u32(i32(c.r[v1].w[0] + (c.r[t2].w[0] & 0xFFFFu)) >> 1));
             c.r[v1].d[0] = c.r[v0].d[0] & 0xFFFFu;
             c.r[v0].d[0] = ld16(c.r[t0].w[0] + (c.r[v1].w[0] << 1));
             c.r[at].d[0] = c.r[v0].sd[0] < c.r[a2].sd[0] ? 1u : 0u;
@@ -532,7 +532,7 @@ bool find_sorted_u16_entry_768_0034B6C0(Cpu &c) {
         c.r[at].d[0] = c.r[v1].sd[0] < c.r[a3].sd[0] ? 1u : 0u;
         cost(c, 3);
         if (c.r[at].d[0] != 0u) {
-            st16(table, static_cast<std::uint16_t>(c.r[t2].w[0]));
+            st16(table, u16(c.r[t2].w[0]));
             cost(c, 1);
         }
         c.r[a1].d[0] = ld16(table);

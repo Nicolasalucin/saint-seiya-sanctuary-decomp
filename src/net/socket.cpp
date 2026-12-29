@@ -111,6 +111,7 @@ std::uint32_t local_ip() {
     return ok ? portable(own).ip : 0;
 }
 
+// "nombre:puerto" o "ip:puerto"; el puerto es obligatorio. Con un nombre consulta el DNS y bloquea: llamarlo fuera del hilo del juego.
 std::optional<Address> resolve(const std::string &host_and_port) {
     const std::size_t colon = host_and_port.rfind(':');
     if (colon == std::string::npos || colon == 0) return std::nullopt;

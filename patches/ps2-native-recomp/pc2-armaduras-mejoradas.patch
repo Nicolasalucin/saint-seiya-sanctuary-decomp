@@ -1,0 +1,359 @@
+diff --git a/runtime/src/gs/armor_damage_types.hpp b/runtime/src/gs/armor_damage_types.hpp
+--- a/runtime/src/gs/armor_damage_types.hpp
++++ b/runtime/src/gs/armor_damage_types.hpp
+@@ -250,10 +250,34 @@
+     void lit(std::uint32_t vertices, std::uint8_t alpha) { gone = vertices != 0 && alpha == 0; }
+ };
+ 
++// PS2_ARMOR_FINE: the damage of a fighter on its way from what it was to what it is. A new blow waits for the way of the one before to end, so nothing jumps;
++// and what mends at once (another fight, another character) is shown at once.
++struct Ease {
++    static constexpr std::uint32_t kLong = 24, kStep = 3;  // MOD-HOOK: V-blanks of the way, and how often what is seen moves
++    std::uint32_t levels = 0, past = 0, stage = 0, before = 0, since = 0, done = kLong, wear = 0;
++    // One call for each strip drawn; true when the shader has something new to read.
++    bool go(std::uint32_t now, std::uint32_t to, std::uint32_t wants, float loss) noexcept {
++        const std::uint32_t worn = loss <= 0.0f ? 0 : loss >= 100.0f ? 255 : static_cast<std::uint32_t>(loss * 0.16f) * 255u / 16u;
++        bool news = worn != wear;
++        wear = worn;
++        if (done < kLong) {
++            const std::uint32_t went = now - since, at = went >= kLong ? kLong : went / kStep * kStep;
++            news |= at != done, done = at;
++        }
++        if (done < kLong || (to == stage && wants == levels)) return news;
++        bool less = to < stage;
++        for (std::uint32_t k = 0; k < 32; k += 4) less |= (wants >> k & 15u) < (levels >> k & 15u);
++        past = less ? wants : levels, before = less ? to : stage, levels = wants, stage = to, since = now, done = less ? kLong : 0;
++        return true;
++    }
++    std::uint32_t word() const noexcept { return done * 255u / kLong | before << 8 | wear << 16; }
++};
++
+ // What the shader reads of a fighter (hwdraw.cpp copies it next to the setups of the draw): kHead words and then kMarkWords for each mark.
+ // VU1's thread writes a new slot only when something changes, some times a second at most; a vertex says its slot, so the drawing thread, frames behind,
+ // still finds the one it was made with.
+-// Head: 0 the step (8 bits) and the character id, 1 the levels, 2 the metal colour (a byte each), 3 the number of marks; 4 and 5 are zero.
++// Head: 0 the step (8 bits) and the character id, 1 the levels, 2 the metal colour (a byte each), 3 the number of marks; 4 and 5 are zero, or with
++// PS2_ARMOR_FINE the levels it comes from and Ease::word().
+ // Mark: 0 to 2 its place on the bone, 3 group, type, radius and look (a byte each), 4 its normal, 5 which way is down (packed, a byte per axis).
+ // MOD-HOOK: kOthers is how many marks that are not needles a fighter keeps; kWords must follow (static_assert) and so must hwdraw.wgsl.
+ inline constexpr std::uint32_t kOthers = 8, kMarks = kNeedles + kOthers, kHead = 6, kMarkWords = 6, kWords = 144, kSlots = 256;
+diff --git a/runtime/src/gs/gpu/hwdraw.cpp b/runtime/src/gs/gpu/hwdraw.cpp
+--- a/runtime/src/gs/gpu/hwdraw.cpp
++++ b/runtime/src/gs/gpu/hwdraw.cpp
+@@ -2109,7 +2109,7 @@
+     ds.format = WGPUTextureFormat_Depth32Float;
+     ds.depthWriteEnabled = (depth_only ? true : alpha_only ? false : (l.zwrite && !l.two_pass)) ? WGPUOptionalBool_True : WGPUOptionalBool_False;
+     ds.depthCompare = l.ztest == 0 ? WGPUCompareFunction_Always : l.ztest == 1 ? WGPUCompareFunction_GreaterEqual : WGPUCompareFunction_Greater;
+-    WGPUConstantEntry k[14];
++    WGPUConstantEntry k[15];
+     for (auto &e : k) e = WGPU_CONSTANT_ENTRY_INIT;
+     k[0].key = sv("DEPTH_ONLY");
+     k[0].value = depth_only ? 1.0 : 0.0;
+@@ -2143,7 +2143,10 @@
+     k[11].value = static_cast<double>(gs::armor_sheen_level());
+     k[12].key = sv("SHEEN_AMOUNT");
+     k[12].value = gs::armor_sheen_amount();
+-    const std::size_t kn = gs::armor_sheen() ? 13 : 10;  // the last three are only in the text with the sheen, and the next one with PS2_NATIVE_RENDER
++    k[13].key = sv("DAMAGE_AMOUNT");
++    k[13].value = gs::armor_damage_amount();
++    // The last ones are only in the text with the sheen (and the fourth, with PS2_ARMOR_FINE), and the next one with PS2_NATIVE_RENDER
++    const std::size_t kn = gs::armor_sheen() ? gs::armor_fine() ? 14 : 13 : 10;
+     k[kn].key = sv("OVER");
+     k[kn].value = l.over && !depth_only && !alpha_only ? 1.0 : 0.0;
+     WGPUFragmentState fs = WGPU_FRAGMENT_STATE_INIT;
+@@ -2349,6 +2352,9 @@
+     std::string hw_source = kHwShader;  // the dual-source entry point needs the device feature: without it that block is cut out
+     if (g_dual) hw_source = "enable dual_source_blending;\n" + hw_source;
+     else if (const auto b = hw_source.find("//DUAL_BEGIN"), e = hw_source.find("//DUAL_END"); b != std::string::npos && e != std::string::npos) hw_source.erase(b, e - b);
++    // PS2_ARMOR_FINE has its own lines in place of some others; without it, the text is the one of always
++    const std::string from = gs::armor_fine() ? "//PLAIN_BEGIN" : "//FINE_BEGIN", to = gs::armor_fine() ? "//PLAIN_END" : "//FINE_END";
++    for (std::size_t b; (b = hw_source.find(from)) != std::string::npos;) hw_source.erase(b, hw_source.find(to, b) + to.size() - b);
+     // Without the sheen its lines are cut out too: even unused, one more output in the vertex shader moved the depths the card gives between pipelines.
+     if (!gs::armor_sheen())
+         for (std::size_t b; (b = hw_source.find("//SHEEN_BEGIN")) != std::string::npos;) hw_source.erase(b, hw_source.find("//SHEEN_END", b) + 11 - b);
+diff --git a/runtime/src/gs/gpu/hwdraw.wgsl b/runtime/src/gs/gpu/hwdraw.wgsl
+--- a/runtime/src/gs/gpu/hwdraw.wgsl
++++ b/runtime/src/gs/gpu/hwdraw.wgsl
+@@ -59,6 +59,9 @@
+ override SHEEN: u32 = 0u;  // PS2_ARMOR_SHEEN: 1 the shine, 2 the normal as a colour, 3 where it acts
+ override SHEEN_LEVEL: u32 = 2u;  // PS2_ARMOR_SHEEN_LEVEL: 0 low, 1 mid, 2 high
+ override SHEEN_AMOUNT: f32 = 1.0;  // PS2_ARMOR_SHEEN_AMOUNT: how much of the shine is laid over the game's own reflection
++//FINE_BEGIN
++override DAMAGE_AMOUNT: f32 = 1.0;  // PS2_ARMOR_DAMAGE_AMOUNT: how much the damage of the armour is seen
++//FINE_END
+ //SHEEN_END
+ //OVER_BEGIN
+ override OVER: bool = false;  // PS2_NATIVE_RENDER, a shape whose alpha goes over 0x80: the whole blend of the chip is computed here, over the picture's copy bound as src_tex, and the card only writes
+@@ -461,6 +464,11 @@
+     let edge = line(abs(off - 1.4 * w), 1.2 * thin, px);
+     return vec2<f32>(line(abs(off), thin, px), edge);
+ }
++//FINE_BEGIN
++fn eased(past: u32, now: u32, shift: u32, t: f32) -> f32 {  // one of the levels, on its way from one to the other
++    return mix(f32((past >> shift) & 15u), f32((now >> shift) & 15u), t);
++}
++//FINE_END
+ fn wound(in: VOut) {
+     let part = in.dcode & 3u;
+     if (part != 0u) {  // PS2_BBA_BLOOD and the plates that come off
+@@ -503,11 +511,26 @@
+     let tint = setups[at + 2u];
+     let metal = vec3<f32>(f32(tint & 255u), f32((tint >> 8u) & 255u), f32((tint >> 16u) & 255u)) / 255.0;
+     let lip = min(metal * 0.75 + 0.30, vec3<f32>(1.0)) * light;
++//PLAIN_BEGIN
+     let heavy = min(f32((levels >> 4u) & 15u) + 0.5 * f32(levels & 15u), 15.0) / 15.0;
+     let bolt = min(f32((levels >> 12u) & 15u) / 9.0, 1.0);
+     let burn = min(f32((levels >> 16u) & 15u) / 9.0, 1.0);
+     let ice = min(f32((levels >> 20u) & 15u) / 9.0, 1.0);
+     let mental = min(f32((levels >> 28u) & 15u) / 9.0, 1.0);
++//PLAIN_END
++//FINE_BEGIN
++    // PS2_ARMOR_FINE: the levels and the step go from what they were to what they are in some V-blanks (ease() in vu_wounds.inc), and the wear with the life lost
++    let past = setups[at + 4u];
++    let ease = setups[at + 5u];
++    let grown = f32(ease & 255u) / 255.0;
++    let step_ = mix(f32((ease >> 8u) & 3u), stage, grown);
++    let worn = f32((ease >> 16u) & 255u) / 255.0;
++    let heavy = min(eased(past, levels, 4u, grown) + 0.5 * eased(past, levels, 0u, grown), 15.0) / 15.0;
++    let bolt = min(eased(past, levels, 12u, grown) / 9.0, 1.0);
++    let burn = min(eased(past, levels, 16u, grown) / 9.0, 1.0);
++    let ice = min(eased(past, levels, 20u, grown) / 9.0, 1.0);
++    let mental = min(eased(past, levels, 28u, grown) / 9.0, 1.0);
++//FINE_END
+     if ((in.dcode & 128u) != 0u) {  // the triangle spans two bones: there is no place to draw at, only the wear
+         dull = 0.35 * max(burn, max(ice, 0.6 * bolt));
+         coat(vec3<f32>(0.05, 0.045, 0.045), 0.22 * max(burn, bolt));
+@@ -561,6 +584,7 @@
+         coat(lip, 0.42 * near * line(abs(ridge - 2.4 * w - 0.02), 0.6 * w + 0.008, px));
+         coat(vec3<f32>(0.055, 0.042, 0.040), 0.80 * near * line(ridge, w, px));
+     }
++//PLAIN_BEGIN
+     // The cracks of the life it has lost
+     if (stage > 0.0 && facing > 0.0) {
+         let q = p + 0.35 * rough;
+@@ -590,6 +614,50 @@
+             coat(groove, 0.80 * too * line(from_, v, px));
+         }
+     }
++//PLAIN_END
++//FINE_BEGIN
++    // The wear of the life it has lost, before any crack: a dull film in patches
++    if (worn > 0.0 && facing > 0.0) {
++        let where_ = noise(p * 0.55 + 33.1) + 0.25 * rough.x;
++        let rubbed = facing * min(1.6 * worn, 1.0) * smoothstep(0.68 - 0.40 * worn, 0.98 - 0.40 * worn, where_);
++        coat(metal * 0.30 * light, 0.30 * rubbed);
++        dull = max(dull, 0.50 * rubbed);
++    }
++    // The cracks of the life it has lost: they open little by little, each one along its cell, and no border of theirs is a hard cut
++    if (step_ > 0.0 && facing > 0.0) {
++        let q = p + 0.35 * rough;
++        let first = min(step_, 1.0);
++        let open = clamp(step_ - 1.0, 0.0, 1.0);  // from the second step they join up and go on without a break
++        let ruin = max(step_ - 2.0, 0.0);  // the last one: it is falling apart
++        let share = 0.33 + 0.13 * step_ + 0.07 * open + 0.25 * heavy;
++        let long = cells(q * 0.17 + 6.3);
++        let w = (0.026 + 0.014 * step_ + 0.012 * (1.0 - open) + 0.008 * ruin + 0.022 * heavy) * smoothstep(0.17 - 0.03 * open, 0.51 - 0.01 * open, noise(p * 0.6 + 21.7)) * thin_limb *
++                first * smoothstep(share + 0.02, share - 0.05, long.y);
++        let e = long.x / 0.17;
++        let on = near * smoothstep(0.0, 0.006, w);
++        let edge = min(metal * 1.08 + vec3<f32>(0.20, 0.17, 0.09), vec3<f32>(1.0)) * light;
++        let slope = mix(0.55, 0.22 + 0.68 * edge_light(across, down), open);  // from the second step on, a bevel: bright where it looks at the light
++        coat(vec3<f32>(0.0), 0.30 * on * open * exp(-e / max(3.5 * w, 1e-4)));  // the plate sinks towards it
++        coat(mix(lip, edge, open), slope * on * line(abs(e - 1.8 * w), w * (1.0 - 0.25 * open), px) * smoothstep(0.02, 0.05, w));
++        coat(groove, 0.90 * on * line(e, w, px));
++        dull = max(dull, 0.6 * on * line(e, 3.0 * w, px));
++        if (open > 0.0) {
++            let small = cells(q * 0.42 + 63.4);
++            // Where a plate came off: the same metal, raw and darker, and its broken border catching the light
++            let loose = open * (0.08 + 0.07 * ruin + 0.05 * heavy);
++            let gone = facing * smoothstep(loose + 0.004, loose - 0.010, small.z);
++            let from_ = small.x / 0.42;
++            coat(metal * 0.36 * light * (0.85 + 0.6 * rough.y), 0.62 * gone * smoothstep(0.03, 0.12, from_));
++            coat(lip, 0.70 * gone * near * line(abs(from_ - 0.07), 0.035, px));
++            dull = max(dull, 0.8 * gone * smoothstep(0.05, 0.15, from_));
++            let some = (0.70 + 0.15 * ruin) * share;
++            let v = 0.75 * w * open * smoothstep(some + 0.02, some - 0.05, small.y);
++            let too = near * smoothstep(0.0, 0.006, v);
++            coat(edge, (0.15 + 0.60 * edge_light(across, down)) * too * line(abs(from_ - 1.8 * v), 0.75 * v, px) * smoothstep(0.02, 0.05, v));
++            coat(groove, 0.80 * too * line(from_, v, px));
++        }
++    }
++//FINE_END
+     // The marks of each blow on this bone
+     let group = (in.dcode >> 2u) & 31u;
+     if (group == 0u) {
+@@ -717,6 +785,30 @@
+     }
+ }
+ //DAMAGE_END
++//SHEEN_BEGIN
++//FINE_BEGIN
++// PS2_ARMOR_FINE: a highlight narrower than what a pixel sees of the curve would sparkle as the body moves. The lobe widens by how much the normal turns
++// inside the pixel, and gives up height for it, so that the light it returns is the same.
++fn lobe(cosine: f32, sharp: f32, turn: f32) -> f32 {
++    let wide = 2.0 / (2.0 / (sharp + 2.0) + 2.0 * turn) - 2.0;
++    return pow(cosine, max(wide, 1.0)) * (max(wide, 1.0) + 2.0) / (sharp + 2.0);
++}
++// From 0 to 1 whatever comes in: straight up to the knee, and from there it bends without ever reaching the top. The three channels go together, so gold stays gold.
++fn shoulder(c: vec3<f32>) -> vec3<f32> {
++    let top = max(c.x, max(c.y, c.z));
++    if (top <= KNEE) {
++        return max(c, vec3<f32>(0.0));
++    }
++    let to = KNEE + (0.98 - KNEE) * (1.0 - exp((KNEE - top) / (0.98 - KNEE)));
++    return mix(c * to / top, vec3<f32>(to), 0.45 * smoothstep(1.0, 2.6, top));
++}
++const KNEE: f32 = 0.72;
++// Half a level up or down, by the place on the screen: a slope of the light goes from a level to the next without steps.
++fn grain(at: vec2<f32>) -> f32 {
++    return fract(52.9829189 * fract(dot(floor(at), vec2<f32>(0.06711056, 0.00583715)))) - 0.5;
++}
++//FINE_END
++//SHEEN_END
+ fn material(in: VOut, colour: vec3<i32>) -> vec3<i32> {
+ //SHEEN_BEGIN
+     if (dot(in.normal, in.normal) < 0.01) {
+@@ -733,6 +825,12 @@
+     let light = clamp(max(in.col.x, max(in.col.y, in.col.z)) / 128.0, 0.0, 1.0);  // the light of the scene on this vertex
+ //DAMAGE_BEGIN
+     wound(in);
++//FINE_BEGIN
++    if (!bare) {
++        wound_k *= DAMAGE_AMOUNT;
++        dull *= DAMAGE_AMOUNT;
++    }
++//FINE_END
+     if (bare || SHEEN == 4u) {  // 4: only the damage was asked for, the reflection is the game's own
+         return colour;
+     }
+@@ -747,19 +845,38 @@
+         let mirror = reflect(vec3<f32>(0.0, 0.0, 1.0), n);  // y down: -1 is the sky, 1 the floor
+         let sky = smoothstep(0.10, 0.45, -mirror.y) * (1.0 - smoothstep(0.55, 0.95, -mirror.y));
+         let floor_dark = smoothstep(-0.05, 0.35, mirror.y);
++//PLAIN_BEGIN
+         let core = pow(facing, 90.0);
+         let halo = pow(facing, 18.0);
++//PLAIN_END
++//FINE_BEGIN
++        let nx = dpdx(in.normal);
++        let ny = dpdy(in.normal);
++        let turn = min(0.25 * (dot(nx, nx) + dot(ny, ny)), 0.12);
++        let core = lobe(facing, 90.0, turn);
++        let halo = lobe(facing, 18.0, turn);
++//FINE_END
+         let edge = pow(1.0 - min(abs(n.z), 1.0), 3.5);
+         let glow = select(1.10 * core + 0.30 * halo + 0.24 * sky + 0.50 * edge, 1.80 * core + 0.60 * halo + 0.42 * sky + 0.90 * edge, high);
+         let depth = select(0.52, 0.38, high) + select(0.48, 0.62, high) * facing * facing;
+         let body = c * depth * (1.0 - select(0.30, 0.45, high) * floor_dark);
+         cover = clamp(light * glow, 0.0, 1.0);
++//PLAIN_BEGIN
+         let shone = body + light * (metal + vec3<f32>(0.35 * core)) * glow;
+         if (SHEEN_AMOUNT < 1.0) {  // apart, so that at 100 the sums are the same as ever: a mix() by 1 already moved a pixel by a level
+             cover *= SHEEN_AMOUNT;
+             return vec3<i32>(mix(c, clamp(shone, vec3<f32>(0.0), vec3<f32>(1.0)), SHEEN_AMOUNT) * 255.0 + 0.5);
+         }
+         return vec3<i32>(clamp(shone, vec3<f32>(0.0), vec3<f32>(1.0)) * 255.0 + 0.5);
++//PLAIN_END
++//FINE_BEGIN
++        // The colour of what lights it: a cosmo or a sunset tints the shine, and what goes over the whole light of the stage adds to it
++        let lamp = in.col.xyz / max(max(in.col.x, max(in.col.y, in.col.z)), 1.0);
++        let flare = clamp(max(in.col.x, max(in.col.y, in.col.z)) / 128.0 - 1.0, 0.0, 1.0);
++        let shone = shoulder(body + light * (1.0 + 0.35 * flare) * mix(vec3<f32>(1.0), lamp, 0.6) * (metal + vec3<f32>(0.35 * core)) * glow);
++        cover *= SHEEN_AMOUNT;
++        return vec3<i32>(clamp(mix(c, shone, SHEEN_AMOUNT) * 255.0 + 0.5 + grain(in.pos.xy), vec3<f32>(0.0), vec3<f32>(255.0)));
++//FINE_END
+     }
+     // The light comes from above, the left and the viewer's side; half way between it and the viewer.
+     let along = max(dot(n, vec3<f32>(-0.195, -0.362, -0.911)), 0.0);
+diff --git a/runtime/src/gs/sheen.hpp b/runtime/src/gs/sheen.hpp
+--- a/runtime/src/gs/sheen.hpp
++++ b/runtime/src/gs/sheen.hpp
+@@ -51,4 +51,17 @@
+     static const double value = sheen_amount(std::getenv("PS2_ARMOR_SHEEN_AMOUNT"));
+     return value;
+ }
++
++// PS2_ARMOR_FINE=1 (off by default; it needs one of the flags above): the improved look of both. The shine: no sparkle where the metal curves inside a pixel,
++// highlights that never burn to white, no steps between levels, and the colour of the light of the scene. The damage: it grows little by little, with
++// dull patches before the first crack. Without it the shader is, line by line, the one of version 0.9.
++inline bool armor_fine() {
++    static const bool value = armor_sheen() && armor_flag("PS2_ARMOR_FINE");
++    return value;
++}
++// PS2_ARMOR_DAMAGE_AMOUNT=0..100 (100 when unset or not a number), only with PS2_ARMOR_FINE: how much the damage is seen.
++inline double armor_damage_amount() {
++    static const double value = sheen_amount(std::getenv("PS2_ARMOR_DAMAGE_AMOUNT"));
++    return value;
++}
+ }  // namespace ps2::gs
+diff --git a/runtime/src/vu_wounds.inc b/runtime/src/vu_wounds.inc
+--- a/runtime/src/vu_wounds.inc
++++ b/runtime/src/vu_wounds.inc
+@@ -65,6 +65,7 @@
+     int homing = 0;  // the strips in which its marks still look for others on their bone
+     bool settled = false;  // its life has moved since the fight began: until then it can be what the last one left
+     bool dirty = true;
++    dmg::Ease ease;  // PS2_ARMOR_FINE: from what it was to what it is
+     std::uint32_t shed = 0, bleeding = 0;  // pieces, and V-blanks of blood, still to come out
+     float spot[3]{};  // where from, measured from the root
+     Fighter() { for (Mark &m : marks) m.type = dmg::kNoMark; }
+@@ -291,6 +292,15 @@
+ }
+ 
+ // ------------------------------------------------------------------------------------------------------------ the fight
++[[gnu::noinline]] void ease(Fighter &f, std::uint32_t stage) {  // PS2_ARMOR_FINE: the way of the damage, one step more
++    if (gs::armor_fine() && f.ease.go(g_frames.load(std::memory_order_relaxed), stage, f.levels, f.loss)) f.dirty = true;
++}
++[[gnu::noinline]] void eased_head(const Fighter &f, std::uint32_t *w) {
++    if (gs::armor_fine()) w[0] = f.ease.stage | (f.id & 255u) << 8, w[1] = f.ease.levels, w[4] = f.ease.past, w[5] = f.ease.word();
++}
++[[gnu::noinline]] bool shows(const Fighter &f) {  // the first step is not the first thing seen: before it comes the wear
++    return f.levels || (gs::armor_fine() && f.loss > 4.0f);
++}
+ void publish(Fighter &f, std::uint32_t stage) {  // a new version of what the shader reads, when it has changed
+     if (!f.dirty) return;
+     f.dirty = false;
+@@ -299,6 +309,7 @@
+     std::memset(w, 0, sizeof dmg::g_slots[0]);
+     const float *metal = dmg::knight(f.id).metal;
+     w[0] = stage | (f.id & 255u) << 8, w[1] = f.levels;
++    eased_head(f, w);
+     for (int i = 0; i < 3; ++i) w[2] |= static_cast<std::uint32_t>(metal[i] * 255.0f) << (8 * i);
+     const auto pack = [](const float *v) {
+         std::uint32_t out = 0;
+@@ -774,8 +785,10 @@
+     }
+ 
+     const std::uint32_t stage = std::min<std::uint32_t>(3u, dmg::step_of(f.loss) + f.hits);
+-    if (gs::armor_damage() && (stage || f.levels)) {
++    const bool more = shows(f);
++    if (gs::armor_damage() && (stage || more)) {
+         if (f.homing > 0) settle(f, n, local, bone);
++        ease(f, stage);
+         publish(f, stage);
+         struct { std::uint16_t bone; std::uint8_t group; } found[32];
+         std::uint32_t bones = 0;
+diff --git a/tests/armor_damage.cpp b/tests/armor_damage.cpp
+--- a/tests/armor_damage.cpp
++++ b/tests/armor_damage.cpp
+@@ -142,6 +142,20 @@
+     for (int k = 0; k < 6; ++k) check(marks[k].group == 1, "all of them", static_cast<std::uint32_t>(k));
+     check(nearest() >= Room::kClear, "and no needle is left on another when its group joins an older one");
+     check(!join(marks, marks[0], [](unsigned, unsigned, unsigned) {}), "once joined there is nothing left to do");
++    // PS2_ARMOR_FINE: from whole to the first step in 24 V-blanks, a second blow half way waits for its turn, and a new fight is shown at once
++    Ease ease;
++    check(!ease.go(100, 0, 0, 0.0f) && (ease.word() & 255u) == 255u, "a whole armour has nothing to show");
++    check(ease.go(100, 1, 0x20u, 26.0f) && ease.stage == 1 && (ease.word() & 0xFFFFu) == 0u && ease.word() >> 16 == 63u, "the first step begins at nothing");
++    check(!ease.go(102, 1, 0x20u, 26.0f) && ease.go(103, 1, 0x20u, 26.0f), "it moves every 3 V-blanks");
++    check(ease.go(112, 3, 0x50u, 26.0f) && ease.stage == 1 && ease.levels == 0x20u, "another blow waits for the way of the first to end");
++    check(ease.go(124, 3, 0x50u, 26.0f) && ease.stage == 3 && ease.before == 1 && ease.past == 0x20u && (ease.word() & 255u) == 0u, "and then goes on from where that one was");
++    std::uint32_t highest = 0, news = 0;
++    for (std::uint32_t at = 124; at < 160; ++at) {
++        news += ease.go(at, 3, 0x50u, 26.0f);
++        check((ease.word() & 255u) >= highest, "it never goes back", at), highest = ease.word() & 255u;
++    }
++    check(highest == 255u && news == Ease::kLong / Ease::kStep, "it ends, with one version for each move");
++    check(ease.go(200, 0, 0, 0.0f) && ease.word() == 255u && ease.levels == 0 && ease.past == 0, "what mends at once is shown at once");
+     using ps2::gs::sheen_amount;
+     check(sheen_amount(nullptr) == 1.0 && sheen_amount("") == 1.0 && sheen_amount("x") == 1.0 && sheen_amount("50%") == 1.0, "without a number the shine is whole");
+     check(sheen_amount("0") == 0.0 && sheen_amount("35") == 0.35 && sheen_amount("100") == 1.0 && sheen_amount("-5") == 0.0 && sheen_amount("400") == 1.0, "the shine goes from 0 to 100");

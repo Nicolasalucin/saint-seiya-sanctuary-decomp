@@ -34,6 +34,15 @@ using namespace launcher;
 namespace {
 
 const char *const kTitle = "Saint Seiya: The Sanctuary";
+
+constexpr float kToggleHeightRatio = 0.85f;  // alto del interruptor respecto del alto de un control
+constexpr float kToggleWidthRatio = 1.9f;    // ancho del interruptor respecto de su alto
+constexpr float kPanelMaxWidth = 560.0f;     // píxeles: recuadro de la ISO y barra de avance
+constexpr int kPanelMargin = 80;             // píxeles: lo que ese ancho deja libre en ventanas angostas
+constexpr int kChildPollMs = 50;             // cada cuánto se lee la salida del proceso hijo
+constexpr int kKeysPerColumn = 8;            // botones por tabla en Controles (dos tablas)
+
+// MOD-HOOK: colores del texto (acento dorado, apagado, error, correcto); el dorado de los botones está repetido como ImVec4 más abajo.
 const ImVec4 kGold(0.93f, 0.74f, 0.30f, 1), kDim(0.62f, 0.64f, 0.70f, 1), kBad(0.95f, 0.45f, 0.40f, 1), kGood(0.40f, 0.85f, 0.50f, 1);
 ImFont *g_big = nullptr, *g_mid = nullptr;
 
@@ -44,6 +53,7 @@ fs::path program_folder() {
     return p;
 }
 
+// Devuelve vacío si el archivo no existe.
 std::string read_text(const fs::path &p) {
     std::ifstream in(p, std::ios::binary);
     return std::string(std::istreambuf_iterator<char>(in), {});
@@ -118,7 +128,7 @@ bool segmented(const char *id, int &value, const std::vector<std::string> &label
 
 // Interruptor redondo.
 bool toggle(const char *id, bool &value) {
-    const float h = ImGui::GetFrameHeight() * 0.85f, w = h * 1.9f;
+    const float h = ImGui::GetFrameHeight() * kToggleHeightRatio, w = h * kToggleWidthRatio;
     const ImVec2 at = ImGui::GetCursorScreenPos();
     const float dy = (ImGui::GetFrameHeight() - h) * 0.5f;
     bool changed = false;
@@ -136,7 +146,7 @@ bool toggle(const char *id, bool &value) {
 bool toggle_row(const char *label, const char *hint, bool &value, float right) {
     ImGui::PushID(label);
     row_label(label);
-    ImGui::SameLine(right - ImGui::GetFrameHeight() * 0.85f * 1.9f);
+    ImGui::SameLine(right - ImGui::GetFrameHeight() * kToggleHeightRatio * kToggleWidthRatio);
     const bool changed = toggle("##t", value);
     if (hint) ImGui::TextColored(kDim, "%s", hint);
     ImGui::PopID();
@@ -157,6 +167,7 @@ void setup_style() {
     ImFontConfig config;
     config.OversampleH = 2;
     const ImWchar *latin = io.Fonts->GetGlyphRangesDefault();  // incluye las letras con tilde y la ñ
+    // MOD-HOOK: fuentes y tamaños (px) de la ventana; si falta la regular se usa la incorporada de ImGui.
 #ifdef _WIN32
     const char *regular = "C:\\Windows\\Fonts\\segoeui.ttf", *bold = "C:\\Windows\\Fonts\\seguisb.ttf";
 #else
@@ -313,7 +324,7 @@ struct App {
             return;
         }
         playing = true;
-        SDL_HideWindow(window);
+        SDL_HideWindow(window);  // el proceso sigue vivo para leer la salida del juego
     }
 
     // Mientras se juega: la salida del juego va a saves/saintseiya.log. Al cerrarse, vuelve la ventana.
@@ -341,7 +352,7 @@ void draw_setup(App &app) {
     ImGui::Dummy(ImVec2(0, 14));
 
     // El recuadro para soltar la ISO
-    const float bw = std::min(560.0f, size.x - 80), bh = 170;
+    const float bw = std::min(kPanelMaxWidth, size.x - kPanelMargin), bh = 170;
     ImGui::SetCursorPosX((size.x - bw) * 0.5f);
     const ImVec2 at = ImGui::GetCursorScreenPos();
     ImDrawList *d = ImGui::GetWindowDrawList();
@@ -389,7 +400,7 @@ void draw_installing(App &app) {
     ImGui::Dummy(ImVec2(0, 28));
     const std::string what = !app.verified && app.percent == 0 ? "Verificando el disco (SHA-256, SHA-1 y MD5)…" : "Instalando los archivos del juego…";
     centered_text(what.c_str());
-    const float bw = std::min(560.0f, size.x - 80);
+    const float bw = std::min(kPanelMaxWidth, size.x - kPanelMargin);
     ImGui::SetCursorPosX((size.x - bw) * 0.5f);
     char label[16];
     std::snprintf(label, sizeof label, "%d %%", app.percent);
@@ -427,7 +438,8 @@ void tab_video(App &app, float right) {
     row_label("Velocidad");
     ImGui::SameLine(cx);
     if (segmented("velocidad", speed, {"50 FPS Original", "60 FPS"}, cw)) o.sixty = speed == 1;
-    static const char *const kRenderers[] = {"auto", "vulkan", "dx12", "opengl", "gdi", "gl1"};
+    // MOD-HOOK: renderizadores ofrecidos; valores, etiquetas, el tope 6 del bucle y lo que acepta read_options van juntos.
+    static const char *const kRenderers[] ={"auto", "vulkan", "dx12", "opengl", "gdi", "gl1"};
     int renderer = 0;
     for (int i = 0; i < 6; ++i)
         if (o.renderer == kRenderers[i]) renderer = i;
@@ -442,25 +454,35 @@ void tab_video(App &app, float right) {
     ImGui::TextColored(kDim, "Renderizador Auto: Direct3D 12 o Vulkan y, si la placa no sirve, OpenGL 3.3 (dibujo por software, más lento). GDI: dibujo por software mostrado con Windows GDI, para placas sin OpenGL 3.3. OpenGL 1.1: experimental, para placas muy viejas.");
 }
 
-void tab_mod(App &app, float right) {
+void tab_look(App &app, float right) {
     Options &o = app.options;
     const float cw = 380, cx = right - cw;
     const bool by_card = o.renderer == "auto" || o.renderer == "vulkan" || o.renderer == "dx12";
+    const auto percent_row = [&](const char *label, const char *id, int &value, bool on) {
+        ImGui::BeginDisabled(!on);
+        row_label(label);
+        ImGui::SameLine(cx);
+        ImGui::SetNextItemWidth(cw);
+        ImGui::SliderInt(id, &value, 0, 100, "%d %%", ImGuiSliderFlags_AlwaysClamp);
+        ImGui::EndDisabled();
+    };
     ImGui::BeginDisabled(!by_card);
-    toggle_row("Brillo de las armaduras", by_card ? "Reflejo metálico, solo sobre las armaduras." : "Necesita Vulkan o Direct3D 12.", o.armor_sheen, right);
-    ImGui::BeginDisabled(!o.armor_sheen);
-    row_label("Intensidad del brillo");
+    int look = faithful(o) ? 0 : 1;
+    row_label("Aspecto");
     ImGui::SameLine(cx);
-    ImGui::SetNextItemWidth(cw);
-    ImGui::SliderInt("##brillo", &o.sheen_percent, 0, 100, "%d %%", ImGuiSliderFlags_AlwaysClamp);
+    if (segmented("aspecto_armaduras", look, {"PS2 fiel", "Mejorado"}, cw)) choose_look(o, look == 1);
+    ImGui::PushTextWrapPos(right);
+    ImGui::TextColored(kGold, "Al cambiar el aspecto, también para volver a «PS2 fiel», cerrá el juego y volvé a abrirlo.");
+    // La memoria se midió en F-0268; el motor dibuja las armaduras en la placa solo a 1x (F-0262).
+    ImGui::TextColored(kDim, "%s", by_card ? "Mejorado usa 160 a 242 MB más de memoria de video en peleas de dorados (ojo con placas integradas) y queda en 1x." : "Mejorado necesita Vulkan o Direct3D 12.");
+    ImGui::PopTextWrapPos();
+    ImGui::Separator();
+    toggle_row("Brillo de las armaduras", nullptr, o.armor_sheen, right);
+    percent_row("Intensidad del brillo", "##brillo", o.sheen_percent, o.armor_sheen);
+    toggle_row("Daño de las armaduras", "Desgaste, grietas, marcas de los golpes y pedazos que se sueltan.", o.armor_damage, right);
+    percent_row("Intensidad del daño", "##danio", o.damage_percent, o.armor_damage);
+    toggle_row("Sangre en los ataques que hacen sangrar", nullptr, o.blood, right);
     ImGui::EndDisabled();
-    toggle_row("Daño de las armaduras", "Grietas, marcas de los golpes y pedazos que se sueltan.", o.armor_damage, right);
-    toggle_row("Sangre", "En los ataques que hacen sangrar.", o.blood, right);
-    ImGui::EndDisabled();
-    ImGui::Dummy(ImVec2(0, 4));
-    ImGui::TextColored(kDim, "Cada opción va por separado y vale al volver a abrir el juego.");
-    // El motor dibuja las armaduras en la placa solo a 1x (F-0262).
-    ImGui::TextColored(kDim, "Con cualquiera encendida, la resolución interna queda en 1x.");
 }
 
 // Los mods con mod.json: uno por fila, el de más prioridad arriba.
@@ -476,7 +498,7 @@ void mod_rows(App &app, float right) {
     int move = 0;
     std::size_t moved = 0;
     bool changed = false;
-    const float h = ImGui::GetFrameHeight(), tw = h * 0.85f * 1.9f, gap = ImGui::GetStyle().ItemSpacing.x;
+    const float h = ImGui::GetFrameHeight(), tw = h * kToggleHeightRatio * kToggleWidthRatio, gap = ImGui::GetStyle().ItemSpacing.x;
     for (std::size_t i = 0; i < list.size(); ++i) {
         mods::Mod &m = list[i];
         const ModState state = mod_state(app.mods, i, app.options.renderer);
@@ -564,6 +586,7 @@ void tab_controls(App &app, float right) {
     ImGui::Separator();
 
     // Las teclas, en dos tablas de ocho
+    // MOD-HOOK: las tablas indexan kButtons de 0 a 2 * kKeysPerColumn - 1; si cambia la cantidad de botones hay que ajustar esto.
     const float half = (right - ImGui::GetStyle().ItemSpacing.x) * 0.5f;
     for (int part = 0; part < 2; ++part) {
         if (part) ImGui::SameLine();
@@ -571,7 +594,7 @@ void tab_controls(App &app, float right) {
         if (ImGui::BeginTable("teclas", 2, ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerH, ImVec2(half, 0))) {
             ImGui::TableSetupColumn("Botón", ImGuiTableColumnFlags_WidthStretch);
             ImGui::TableSetupColumn("Tecla", ImGuiTableColumnFlags_WidthFixed, 150);
-            for (int i = part * 8; i < part * 8 + 8; ++i) {
+            for (int i = part * kKeysPerColumn; i < part * kKeysPerColumn + kKeysPerColumn; ++i) {
                 const KeyButton &b = kButtons[i];
                 ImGui::TableNextRow();
                 ImGui::TableNextColumn();
@@ -612,6 +635,7 @@ void draw_main(App &app) {
     const float play_h = 64, inner = size.x - st.WindowPadding.x * 2;
     const float body_h = size.y - ImGui::GetCursorPosY() - play_h - st.WindowPadding.y - st.ItemSpacing.y * 2;
     if (ImGui::BeginChild("cuerpo", ImVec2(inner, body_h), ImGuiChildFlags_None, ImGuiWindowFlags_NoBackground)) {
+        // MOD-HOOK: pestañas de la pantalla principal y su orden; cada una dibuja con una función tab_*.
         if (ImGui::BeginTabBar("pestanas")) {
             const float right = inner - 8 - st.ScrollbarSize;  // lugar para la barra: sin esto tapa los botones
             if (ImGui::BeginTabItem("  Video  ")) {
@@ -619,9 +643,9 @@ void draw_main(App &app) {
                 tab_video(app, right);
                 ImGui::EndTabItem();
             }
-            if (ImGui::BeginTabItem("  Mod de gráficos  ")) {
+            if (ImGui::BeginTabItem("  Gráficos mejorados  ")) {
                 ImGui::Dummy(ImVec2(0, 4));
-                tab_mod(app, right);
+                tab_look(app, right);
                 ImGui::EndTabItem();
             }
             if (ImGui::BeginTabItem("  Audio y Mods  ")) {
@@ -669,7 +693,7 @@ int install_without_window(const fs::path &home, const std::string &iso) {
         const bool done = app.follow_install();
         if (app.percent != shown && app.percent % 10 == 0) std::printf("avance: %d %%\n", shown = app.percent), std::fflush(stdout);
         if (done) break;
-        SDL_Delay(50);
+        SDL_Delay(kChildPollMs);
     }
     if (app.screen != Screen::main) return std::printf("error: %s\n", app.problem.c_str()), 1;
     std::printf("instalado%s\n", app.verified ? " (sha256, sha1 y md5 verificados)" : "");
@@ -687,6 +711,7 @@ int main(int argc, char **argv) {
         std::fprintf(stderr, "SDL_Init: %s\n", SDL_GetError());
         return 1;
     }
+    // MOD-HOOK: tamaño inicial de la ventana (px); el mínimo se fija más abajo.
     SDL_Window *window = SDL_CreateWindow(kTitle, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, 900, 620, SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI);
     SDL_Renderer *renderer = window ? SDL_CreateRenderer(window, -1, SDL_RENDERER_PRESENTVSYNC | SDL_RENDERER_ACCELERATED) : nullptr;
     if (!renderer && window) renderer = SDL_CreateRenderer(window, -1, SDL_RENDERER_SOFTWARE);
@@ -727,7 +752,7 @@ int main(int argc, char **argv) {
         }
         if (app.playing) {
             app.follow_game();
-            SDL_Delay(50);
+            SDL_Delay(kChildPollMs);
             continue;
         }
         if (app.screen == Screen::installing) app.follow_install();

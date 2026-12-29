@@ -13,7 +13,7 @@ namespace mods {
 // Las opciones que puede fijar un preset. Vacias: vale lo que eligio el jugador. No se guardan nunca en saintseiya.ini.
 struct Preset {
     std::optional<bool> sheen, damage, blood, light_particles, audio_hd, low_power;
-    std::optional<std::uint32_t> sheen_percent;  // 0 a 100
+    std::optional<std::uint32_t> sheen_percent, damage_percent;  // 0 a 100
     std::optional<std::string> scale;            // "1x", "1.5x", "2x", "3x" o "4x"
     std::optional<int> disc_ram_mb;              // 0 a 1024
 };
@@ -30,6 +30,7 @@ struct BbaScript {
     int character = 0, attack = 0;  // id del personaje (0 a 59) y cual de sus tres (0 a 2)
     std::vector<BbaBeat> beats;
 };
+// MOD-HOOK: momentos por ataque en bba_timings.json; el mensaje de error de read_bba repite el 11.
 inline constexpr std::size_t kMostBeats = 11;
 bool read_bba(const std::string &text, std::vector<BbaScript> &out, std::string &why);  // todo o nada
 std::string bba_table(const std::vector<BbaScript> &scripts);                          // "10,1,230:16:22|256:34:43|...;..."

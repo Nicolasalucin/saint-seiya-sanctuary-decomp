@@ -69,7 +69,7 @@ int main() {
     Options gl;
     gl.renderer = "opengl";
     CHECK(contains(write_options("graficos = auto\n", gl, {}), "graficos = opengl\n") && !contains(write_options("", Options{}, {}), "graficos"));
-    // Mod de graficos: tres interruptores sueltos y la intensidad; sin cambios no se escribe nada, y no toca la lista de mods
+    // Graficos mejorados: tres interruptores sueltos y la intensidad; sin cambios no se escribe nada, y no toca la lista de mods
     CHECK(!none.armor_sheen && !none.armor_damage && !none.blood && none.sheen_percent == 100);
     Options look = read_options("brillo_armaduras = si\nbrillo_intensidad = 40\nmods = DoblajeLatino\n");
     CHECK(look.armor_sheen && !look.armor_damage && !look.blood && look.sheen_percent == 40 && look.mods);
@@ -77,6 +77,17 @@ int main() {
     const std::string shone = write_options("brillo_armaduras = si\nbrillo_intensidad = 40\nmods = DoblajeLatino\n", look, folders);
     CHECK(contains(shone, "sangre = si\n") && contains(shone, "brillo_intensidad = 55\n") && contains(shone, "mods = DoblajeLatino\n") && !contains(shone, "danio_armaduras"));
     CHECK(read_options(shone) == look && read_options("brillo_intensidad = 101\n").sheen_percent == 100);
+    // El selector: de fabrica «PS2 fiel»; «Mejorado» enciende brillo y danio, y al volver no queda nada encendido
+    Options chosen;
+    CHECK(faithful(chosen) && !faithful(look));
+    choose_look(chosen, true);
+    CHECK(!faithful(chosen) && chosen.armor_sheen && chosen.armor_damage && !chosen.blood && chosen.sheen_percent == 70 && chosen.damage_percent == 100);
+    chosen.sheen_percent = 45, chosen.damage_percent = 60, chosen.blood = true;
+    const Options mine = chosen;
+    choose_look(chosen, true);
+    CHECK(chosen == mine && read_options(write_options("", chosen, folders)) == chosen);
+    choose_look(chosen, false);
+    CHECK(faithful(chosen) && faithful(read_options(write_options(write_options("", mine, folders), chosen, folders))));
     // Con la lista de mods vacía en el archivo, los dos interruptores quedan apagados
     const Options off = read_options("mods =\n");
     CHECK(!off.textures && !off.mods);

@@ -28,6 +28,7 @@ bool cpu_is_enough() {
 }
 
 void cpu_name(char (&name)[49]) {
+    // La marca del procesador son 48 bytes: hojas CPUID 0x80000002..4, cuatro registros de 32 bits cada una.
     unsigned r[12] = {};
     for (unsigned i = 0; i < 3; ++i) __get_cpuid(0x80000002u + i, &r[i * 4], &r[i * 4 + 1], &r[i * 4 + 2], &r[i * 4 + 3]);
     std::memcpy(name, r, 48);
@@ -35,14 +36,16 @@ void cpu_name(char (&name)[49]) {
 }
 
 #ifdef _WIN32
-wchar_t g_other[32768];
+constexpr DWORD kMaxPathChars = 32768;  // limite de una ruta larga de Windows, en wchar_t
+wchar_t g_other[kMaxPathChars];
 
 // Abre el otro ejecutable con los mismos argumentos y las mismas salidas, espera y sale con su codigo. Vuelve solo si no pudo.
 void run_other() {
-    const DWORD size = GetModuleFileNameW(nullptr, g_other, 32768);
-    wchar_t *const name = size && size < 32768 ? std::wcsrchr(g_other, L'\\') : nullptr;
+    const DWORD size = GetModuleFileNameW(nullptr, g_other, kMaxPathChars);
+    wchar_t *const name = size && size < kMaxPathChars ? std::wcsrchr(g_other, L'\\') : nullptr;
+    // MOD-HOOK: nombre del ejecutable de reserva, junto a este; debe coincidir con el que genera la compilacion.
     constexpr wchar_t kOther[] = L"saintseiya_sse41.exe";
-    if (!name || name + 1 + std::size(kOther) > g_other + 32768) return;
+    if (!name || name + 1 + std::size(kOther) > g_other + kMaxPathChars) return;
     std::wcscpy(name + 1, kOther);
     if (GetFileAttributesW(g_other) == INVALID_FILE_ATTRIBUTES) return;
     STARTUPINFOW how{};

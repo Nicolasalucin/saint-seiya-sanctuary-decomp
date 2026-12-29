@@ -137,3 +137,5 @@ pc2-danos-aguja-union.patch
 pc2-danos-aguja-union-prueba.patch
 pc2-brillo-intensidad.patch
 pc2-sin-avx2.patch
+pc2-v2-ganchos.patch
+pc2-armaduras-mejoradas.patch

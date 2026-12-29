@@ -1,10 +1,10 @@
 // La opcion ONLINE de «Batalla de los 1000 Dias». Lo incluye overrides.cpp; entry() corre al entrar a cada funcion enganchada.
-// El menu de duelos es el objeto que atiende 0018AA50, tipo 0: cuatro placas de 224x64, una cada 64 lineas. Aca:
-//   - 0018BEE0 (dibujo) se reemplaza: cinco placas mas chicas (55/64), una cada 55. La quinta es una placa de verdad, hecha por el constructor del
-//     juego (0018C680), que copia los movimientos de la cuarta. El submenu usa las mismas cinco con otras imagenes.
-//   - 0018BCE0 (cursor, una vez por cuadro de entrada) se reemplaza: cinco renglones. Con ONLINE marcado o el submenu abierto devuelve 0,
+// El menu de duelos es el objeto que atiende mode_select_screen_update_state_machine_0018AA50, tipo 0: cuatro placas de 224x64, una cada 64 lineas. Aca:
+//   - menu_update_textures_and_slide_step_0018BEE0 (dibujo) se reemplaza: cinco placas mas chicas (55/64), una cada 55. La quinta es una placa de verdad, hecha por el constructor del
+//     juego (menu_sprites_and_textures_construct_0018C680), que copia los movimientos de la cuarta. El submenu usa las mismas cinco con otras imagenes.
+//   - move_cursor_0018BCE0 (cursor, una vez por cuadro de entrada) se reemplaza: cinco renglones. Con ONLINE marcado o el submenu abierto devuelve 0,
 //     que para el juego es «ningun renglon elegido», asi que no lee confirmar ni cancelar.
-//   - 0018C0C0 (destruye las placas): antes, la quinta y sus imagenes.
+//   - release_slots_0018C0C0 (destruye las placas): antes, la quinta y sus imagenes.
 // Las imagenes las arma la PC del jugador con las de su juego (src/online/art.hpp). Sin panel (ps2online::g_panel) nada de esto corre.
 // Evidencia: F-0164.
 namespace online_menu {
@@ -18,13 +18,18 @@ constexpr std::uint32_t kAllocate = 0x00100590u, kFree = 0x00100400u, kBuildRow 
 constexpr std::uint32_t kSetImage = 0x0014CC60u, kSparkMode = 0x003B2110u, kSparkDraw = 0x003B1CC0u, kSound = 0x001CC8C0u;
 constexpr std::uint32_t kTextureIndex = 0x004660E0u;  // [renglon * 3 + estado]
 constexpr std::uint32_t kNative = 4, kRows = View::kRows, kOnline = 4;
-constexpr std::uint32_t kGame = 0x004EE014u, kStep = 0x00511710u;     // objeto raiz del juego (F-0148) y cuanto avanza este cuadro
+constexpr std::uint32_t kGame = dato::puntero_juego, kStep = dato::paso_tiempo_combate;     // objeto raiz del juego (F-0148) y cuanto avanza este cuadro
 constexpr float kDim = 0.3f, kFade = 0.04f;                            // renglon sin marcar, y cuanto se apaga por cuadro (0018AA50: 0,01 cuatro veces)
+// MOD-HOOK: altura de la primera placa y separacion entre renglones; kPitch tambien fija cuanto se achican.
 constexpr float kFirst = 120.0f, kPitch = 55.0f, kShrink = kPitch / 64.0f;
 constexpr std::uint32_t kMagic = 0x4C4E4F53u;                          // marca del bloque propio en la memoria del juego
+// MOD-HOOK: kImageSize es el maximo en bytes de cada imagen TIM de placa; una mas grande no se copia.
 constexpr std::uint32_t kRowAt = 32, kImagesAt = 128, kImageSize = 0x4000;  // y lo que hay en el
 constexpr std::uint32_t kLeaving = 1001;  // menu+0 (16 bits): en 1000 el juego saca sus placas de la escena; en 1001 espera a las chispas y destruye
 constexpr std::uint32_t kMove = 0x1E, kAccept = 0x1F, kBack = 5;       // sonidos (0x3DFE14..)
+// Bits de los botones del mando, como los leen s0 (recien pulsados) y s2 (con repeticion) en la funcion del cursor.
+constexpr std::uint32_t kPadUp = 0x10u, kPadRight = 0x20u, kPadDown = 0x40u, kPadLeft = 0x80u;
+constexpr std::uint32_t kPadCancel = 0x2000u, kPadConfirm = 0x4000u;
 
 struct State {
     std::uint32_t block = 0, given = 0, menu = 0;  // el bloque alineado, lo que devolvio el juego, y el menu al que pertenece
@@ -74,7 +79,7 @@ std::uint32_t block(Cpu &c, std::uint32_t menu) {
     apart(c, kBuildRow, {s.block + kRowAt, ld32(menu + 60u), 0u, 1u});
     const std::uint32_t row = s.block + kRowAt;
     st8(row + 76u, 1);
-    // Como 0018AA50 despues de construir cada placa: sus tres partes entran en la escena. Sin esto se calculan pero no se dibujan.
+    // Como mode_select_screen_update_state_machine_0018AA50 despues de construir cada placa: sus tres partes entran en la escena. Sin esto se calculan pero no se dibujan.
     for (const std::uint32_t member : {8u, 56u}) {
         const std::uint32_t part = ld32(row + member);
         apart(c, ld32(ld32(part + 8u) + 40u), {part});
@@ -88,7 +93,7 @@ std::uint32_t block(Cpu &c, std::uint32_t menu) {
 
 bool mine(std::uint32_t menu) { return state().block && state().menu == menu && ld32(state().block) == kMagic; }
 
-// Como 0018AA50 en su etapa 1000. Sin esto la escena sigue recorriendo las partes cuando su memoria ya es de otro.
+// Como mode_select_screen_update_state_machine_0018AA50 en su etapa 1000. Sin esto la escena sigue recorriendo las partes cuando su memoria ya es de otro.
 void detach(Cpu &c, std::uint32_t menu) {
     if (!mine(menu) || std::exchange(state().detached, true)) return;
     const std::uint32_t row = state().block + kRowAt;
@@ -103,7 +108,7 @@ void destroy(Cpu &c, std::uint32_t menu) {
     if (!mine(menu)) return;
     detach(c, menu);
     const std::uint32_t row = s.block + kRowAt;
-    // Como 0018C0C0 con las suyas: el destructor virtual de cada parte (entrada 2 de su tabla), con 1 para que libere la memoria.
+    // Como release_slots_0018C0C0 con las suyas: el destructor virtual de cada parte (entrada 2 de su tabla), con 1 para que libere la memoria.
     for (const auto &[member, table] : {std::pair{4u, 60u}, std::pair{8u, 8u}, std::pair{52u, 60u}, std::pair{56u, 8u}, std::pair{64u, 16u}})
         if (const std::uint32_t part = ld32(row + member)) apart(c, ld32(ld32(part + table) + 8u), {part, 1u});
     st32(s.block, 0u);
@@ -111,7 +116,7 @@ void destroy(Cpu &c, std::uint32_t menu) {
     s = {.broken = s.broken};
 }
 
-// La imagen original de un renglon, como la busca 0018BEE0.
+// La imagen original de un renglon, como la busca menu_update_textures_and_slide_step_0018BEE0.
 std::uint32_t own_image(std::uint32_t row) {
     const std::uint32_t archive = ld32(ld32(row) + 8u), index = ld32(kTextureIndex + (ld32(row + 72u) * 3u + ld32(row + 68u)) * 4u);
     return ld32(archive + 24u) + ld32(ld32(archive + 20u) + index * 4u);
@@ -201,12 +206,13 @@ bool cursor(Cpu &c, std::uint32_t menu, Panel &panel) {
     const auto enabled = [&](std::uint32_t i) { return i == kOnline || ld8(row_at(menu, i) + 76u) != 0; };
     if (const View before = panel.view(); before.open) {
         const auto tell = [&](Key key, std::uint32_t id) { panel.key(key), sound(c, menu, id); };
-        if (repeated & 0x10u) tell(Key::up, kMove);
-        else if (repeated & 0x40u) tell(Key::down, kMove);
-        else if (repeated & 0x80u) tell(Key::left, kMove);
-        else if (repeated & 0x20u) tell(Key::right, kMove);
-        else if (pressed & 0x4000u) tell(Key::confirm, kAccept);
-        else if (pressed & 0x2000u) tell(Key::cancel, kBack);
+        // MOD-HOOK: que boton manda cada tecla al submenu online y con que sonido.
+        if (repeated & kPadUp) tell(Key::up, kMove);
+        else if (repeated & kPadDown) tell(Key::down, kMove);
+        else if (repeated & kPadLeft) tell(Key::left, kMove);
+        else if (repeated & kPadRight) tell(Key::right, kMove);
+        else if (pressed & kPadConfirm) tell(Key::confirm, kAccept);
+        else if (pressed & kPadCancel) tell(Key::cancel, kBack);
         return false;
     }
     std::uint32_t at = ld32(menu + 156u);
@@ -216,8 +222,8 @@ bool cursor(Cpu &c, std::uint32_t menu, Panel &panel) {
     st32(menu + 156u, at);
     if (at != was) sound(c, menu, kMove);
     if (at != kOnline) return true;
-    if (pressed & 0x4000u) sound(c, menu, kAccept), panel.open();
-    else if (pressed & 0x2000u) {  // volver: lo hace el juego, que solo conoce cuatro renglones
+    if (pressed & kPadConfirm) sound(c, menu, kAccept), panel.open();
+    else if (pressed & kPadCancel) {  // volver: lo hace el juego, que solo conoce cuatro renglones
         st32(menu + 156u, kNative - 1u);
         return true;
     }
@@ -241,7 +247,7 @@ bool entry(Cpu &c, std::uint32_t pc, Panel &panel) {
         }
         if (!draw(c, menu, panel)) return false;
     } else li(c, v0, cursor(c, menu, panel) ? 1u : 0u);
-    c.budget -= 200;
+    c.budget -= 200;  // costo fijo en ciclos que se le cobra al juego por la funcion reemplazada
     return leave(c);
 }
 

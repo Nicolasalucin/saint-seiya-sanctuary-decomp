@@ -23,6 +23,7 @@ struct ActiveMods {
 bool prepare_mods(const SetupOptions &options, const std::filesystem::path &folder, const std::vector<std::string> &names, const std::filesystem::path &cache, bool purge,
                   ActiveMods &out);
 
+// MOD-HOOK: la preparacion de sonidos, bancos de gritos e imagenes de los mods esta en mods_host.cpp.
 // Le pasa a la GPU las imágenes .png de los mods. Antes de ps2::init_graphics().
 void use_pictures(const mods::Plan &plan);
 

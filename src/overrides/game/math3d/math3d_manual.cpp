@@ -11,7 +11,7 @@ void copy_rows_via_v1(Cpu &c, Mat4 from, Mat4 to) {
 }
 
 // FUN_001FD0E0: *out = *src con la fila 3 cambiada por (0, 0, 0, 1) (a0 = out, a1 = src, Mat4): arma la copia en la pila,
-// deja out en identidad (FUN_00322CE0) y copia encima. La fila 3 es la traslacion (la usa mat4_invert_rigid en +48..+56).
+// deja out en identidad (mat4_set_identity_00322CE0) y copia encima. La fila 3 es la traslacion (la usa mat4_invert_rigid en +48..+56).
 // Evidencia: traduccion de 0x1FD0E0. Confianza: media.
 bool mat4_copy_without_translation(Cpu &c, std::uint32_t depth) {
     enter(c, 128, 32);
@@ -21,9 +21,9 @@ bool mat4_copy_without_translation(Cpu &c, std::uint32_t depth) {
     move(c, s0, a1);
     c.budget -= 8;
     li(c, a0, reg(c, sp) + 64u);
-    CALL(0x00322CE0u, 0x001FD100u);
+    CALL(fn::mat4_set_identity_00322CE0, 0x001FD100u);
     const Mat4 src{reg(c, s0)}, temp{reg(c, sp) + 64u};
-    li(c, v0, 0x3F800000u);
+    li(c, v0, f32(1.0f));
     st32(reg(c, sp) + 48u, 0u);
     st32(reg(c, sp) + 52u, 0u);
     li(c, t0, temp.at);
@@ -34,14 +34,14 @@ bool mat4_copy_without_translation(Cpu &c, std::uint32_t depth) {
     ld128(src.row(2).at & ~15u, c.r[a1]);
     st32(reg(c, sp) + 60u, reg(c, v0));
     st32(reg(c, sp) + 56u, 0u);
-    ld128((reg(c, sp) + 48u) & ~15u, c.r[v0]);
+    ld128(align16(reg(c, sp) + 48u), c.r[v0]);
     st128(temp.row(3).at & ~15u, c.r[v1]);
     st128(temp.row(0).at & ~15u, c.r[a3]);
     st128(temp.row(1).at & ~15u, c.r[a2]);
     st128(temp.row(2).at & ~15u, c.r[a1]);
     c.budget -= 18;
-    st128((reg(c, sp) + 112u) & ~15u, c.r[v0]);  // fila 3 = (0, 0, 0, 1)
-    CALL(0x00322CE0u, 0x001FD148u);
+    st128(align16(reg(c, sp) + 112u), c.r[v0]);  // fila 3 = (0, 0, 0, 1)
+    CALL(fn::mat4_set_identity_00322CE0, 0x001FD148u);
     li(c, a0, temp.at);
     copy_rows_via_v1(c, temp, Mat4{reg(c, s1)});
     restore_ra(c, 32);
@@ -51,7 +51,7 @@ bool mat4_copy_without_translation(Cpu &c, std::uint32_t depth) {
     return leave(c, 128);
 }
 
-// FUN_00137D00 y FUN_0019EE40: m = R x m  (a0 = Mat4 m, a1 = puntero a un float: el angulo). Arma una identidad en la pila,
+// mat4_pre_rotate_a_00137D00 y FUN_0019EE40: m = R x m  (a0 = Mat4 m, a1 = puntero a un float: el angulo). Arma una identidad en la pila,
 // pasa el angulo en f12 a la funcion que construye la rotacion (rotation_matrix_about_y_00322BF0 en la primera,
 // rotation_matrix_about_x_00322C50 en la segunda; F-0153), multiplica (mat4_multiply_00322740: pila = R x m) y copia el
 // resultado a m. Evidencia: traduccion y lectura de las dos rotaciones. Confianza: alta.
@@ -63,7 +63,7 @@ bool mat4_pre_rotate(Cpu &c, std::uint32_t depth, std::uint32_t rotation_builder
     move(c, s0, a0);
     c.budget -= 8;
     li(c, a0, reg(c, sp) + 48u);
-    CALL(0x00322CE0u, backs[0]);
+    CALL(fn::mat4_set_identity_00322CE0, backs[0]);
     c.f[12] = ld32(reg(c, s1));
     c.budget -= 3;
     li(c, a0, reg(c, sp) + 48u);
@@ -72,10 +72,10 @@ bool mat4_pre_rotate(Cpu &c, std::uint32_t depth, std::uint32_t rotation_builder
     li(c, a0, reg(c, sp) + 112u);
     c.budget -= 4;
     move(c, a2, s0);
-    CALL(0x00322740u, backs[2]);
+    CALL(fn::mat4_multiply_00322740, backs[2]);
     c.budget -= 2;
     li(c, a0, reg(c, sp) + 176u);
-    CALL(0x00322CE0u, backs[3]);
+    CALL(fn::mat4_set_identity_00322CE0, backs[3]);
     const Mat4 product{reg(c, sp) + 112u}, scratch{reg(c, sp) + 176u}, m{reg(c, s0)};
     li(c, v1, product.at);
     li(c, a3, scratch.at);
@@ -112,7 +112,7 @@ bool mat4_pre_rotate_b(Cpu &c, std::uint32_t depth) {
     return mat4_pre_rotate(c, depth, 0x00322C50u, backs);
 }
 
-// FUN_001FD7B0: *out = Mat4 que esta 64 bytes despues de lo que devuelve FUN_0014F060(obj + 192, u16 en obj + 1056)
+// FUN_001FD7B0: *out = Mat4 que esta 64 bytes despues de lo que devuelve get_272_byte_element_at_868_0014F060(obj + 192, u16 en obj + 1056)
 // (a0 = out, a1 = obj); deja out en identidad antes de copiar. Evidencia: traduccion. Confianza: baja.
 bool mat4_from_table_entry_impl(Cpu &c, std::uint32_t depth, std::uint32_t index_offset, std::uint32_t back1, std::uint32_t back2) {
     enter(c, 48, 32);
@@ -122,11 +122,11 @@ bool mat4_from_table_entry_impl(Cpu &c, std::uint32_t depth, std::uint32_t index
     c.r[a1].d[0] = ld16(reg(c, a1) + index_offset);
     c.budget -= 8;
     save(c, s0, 0);
-    CALL(0x0014F060u, back1);
+    CALL(fn::get_272_byte_element_at_868_0014F060, back1);
     move(c, s0, v0);
     c.budget -= 3;
     move(c, a0, s1);
-    CALL(0x00322CE0u, back2);
+    CALL(fn::mat4_set_identity_00322CE0, back2);
     const Mat4 entry{reg(c, s0) + 64u}, out{reg(c, s1)};
     copy_rows_via_v1(c, entry, out);
     restore_ra(c, 32);
@@ -141,7 +141,7 @@ bool mat4_from_table_entry(Cpu &c, std::uint32_t depth) { return mat4_from_table
 // FUN_00292800: igual con el indice u16 en +1772.
 bool mat4_from_table_entry_b(Cpu &c, std::uint32_t depth) { return mat4_from_table_entry_impl(c, depth, 1772, 0x00292820u, 0x0029282Cu); }
 
-// FUN_00155710: m = M x m, con M armada por FUN_003229D0(sp+176, a1) (a0 = Mat4 m, a1 = parametros). Deja una identidad en
+// FUN_00155710: m = M x m, con M armada por mat4_build_from_angles_a_003229D0(sp+176, a1) (a0 = Mat4 m, a1 = parametros). Deja una identidad en
 // la pila antes (dos veces, como el original), multiplica con mat4_multiply_00322740 y copia el resultado a m. Confianza: baja.
 bool mat4_pre_multiply_by_built(Cpu &c, std::uint32_t depth) {
     enter(c, 240, 32);
@@ -151,22 +151,22 @@ bool mat4_pre_multiply_by_built(Cpu &c, std::uint32_t depth) {
     move(c, s0, a0);
     c.budget -= 8;
     li(c, a0, reg(c, sp) + 176u);
-    CALL(0x00322CE0u, 0x00155730u);
+    CALL(fn::mat4_set_identity_00322CE0, 0x00155730u);
     c.budget -= 2;
     li(c, a0, reg(c, sp) + 176u);
-    CALL(0x00322CE0u, 0x00155738u);
+    CALL(fn::mat4_set_identity_00322CE0, 0x00155738u);
     move(c, a1, s1);
     c.budget -= 3;
     li(c, a0, reg(c, sp) + 176u);
-    CALL(0x003229D0u, 0x00155744u);
+    CALL(fn::mat4_build_from_angles_a_003229D0, 0x00155744u);
     li(c, a0, reg(c, sp) + 48u);
     li(c, a1, reg(c, sp) + 176u);
     c.budget -= 4;
     move(c, a2, s0);
-    CALL(0x00322740u, 0x00155754u);
+    CALL(fn::mat4_multiply_00322740, 0x00155754u);
     c.budget -= 2;
     li(c, a0, reg(c, sp) + 112u);
-    CALL(0x00322CE0u, 0x0015575Cu);
+    CALL(fn::mat4_set_identity_00322CE0, 0x0015575Cu);
     const Mat4 product{reg(c, sp) + 48u}, scratch{reg(c, sp) + 112u}, m{reg(c, s0)};
     li(c, v1, product.at);
     li(c, a3, scratch.at);
@@ -187,7 +187,7 @@ bool mat4_pre_multiply_by_built(Cpu &c, std::uint32_t depth) {
     return leave(c, 240);
 }
 
-// FUN_00137CA0: *dst = *src (Mat4) y devuelve dst  (a0 = dst, a1 = src). Primero deja dst en identidad (FUN_00322CE0) y despues
+// FUN_00137CA0: *dst = *src (Mat4) y devuelve dst  (a0 = dst, a1 = src). Primero deja dst en identidad (mat4_set_identity_00322CE0) y despues
 // lo pisa con las cuatro filas de src, pasando por a2, a1, a0 y v1.
 // Evidencia: traduccion de 0x137CA0. Confianza: media.
 bool mat4_copy_impl(Cpu &c, std::uint32_t depth, std::uint32_t back) {
@@ -197,7 +197,7 @@ bool mat4_copy_impl(Cpu &c, std::uint32_t depth, std::uint32_t back) {
     move(c, s1, a0);
     c.budget -= 7;
     move(c, s0, a1);
-    CALL(0x00322CE0u, back);
+    CALL(fn::mat4_set_identity_00322CE0, back);
     const Mat4 src{reg(c, s0)}, dst{reg(c, s1)};
     ld128(src.row(0).at & ~15u, c.r[a2]);
     move(c, v0, s1);
@@ -221,15 +221,15 @@ bool mat4_copy_00137CA0(Cpu &c, std::uint32_t depth) { return mat4_copy_impl(c, 
 bool mat4_copy_b_00159950(Cpu &c, std::uint32_t depth) { return mat4_copy_impl(c, depth, 0x0015996Cu); }
 
 // FUN_00137DB0: *m = identidad (a0 = Mat4). La primera vez arma en la pila 16 floats (1 en la diagonal) y llama a
-// FUN_00322D30 con ellos para llenar la matriz global de 0x408FF0, y pone en 1 el byte de gp - 29164; despues copia esa
-// matriz global a *m (tras dejar *m en identidad con FUN_00322CE0). Evidencia: traduccion de 0x137DB0. Confianza: baja
+// set_matrix_from_sixteen_floats_00322D30 con ellos para llenar la matriz global de 0x408FF0, y pone en 1 el byte de gp - 29164; despues copia esa
+// matriz global a *m (tras dejar *m en identidad con mat4_set_identity_00322CE0). Evidencia: traduccion de 0x137DB0. Confianza: baja
 // (que 0x408FF0 sea la identidad se deduce de los argumentos, no se miro su contenido).
 bool mat4_set_identity_cached(Cpu &c, std::uint32_t depth) {
     constexpr std::uint32_t kGlobal = 0x00410000u - 30736u;
     li(c, sp, reg(c, sp) - 96u);
     st64(reg(c, sp) + 80u, c.r[ra].d[0]);
     save(c, s0, 64);
-    c.r[v0].sd[0] = static_cast<std::int8_t>(ld8(reg(c, gp) - 29164u));
+    c.r[v0].sd[0] = i8(ld8(reg(c, gp) - gp_::bandera_matriz_estatica_iniciada));
     c.budget -= 6;
     move(c, s0, a0);
     bool copy_now = c.r[v0].d[0] != 0ull;
@@ -237,14 +237,14 @@ bool mat4_set_identity_cached(Cpu &c, std::uint32_t depth) {
         if (!copy_now) {
             st32(reg(c, sp), 0u);
             c.f[13] = 0u;
-            li(c, v0, 0x3F800000u);
+            li(c, v0, f32(1.0f));
             st32(reg(c, sp) + 8u, 0u);
             st32(reg(c, sp) + 16u, reg(c, v0));
             c.f[12] = c.r[v0].w[0];
             st32(reg(c, sp) + 24u, 0u);
             li(c, a0, 0x00410000u);
             st32(reg(c, sp) + 32u, 0u);
-            li(c, a0, reg(c, a0) - 30736u);
+            li(c, a0, reg(c, a0) - 30736u);  // dato matriz_identidad_cacheada
             st32(reg(c, sp) + 40u, 0u);
             c.f[14] = c.f[13];
             st32(reg(c, sp) + 48u, 0u);
@@ -255,10 +255,10 @@ bool mat4_set_identity_cached(Cpu &c, std::uint32_t depth) {
             c.f[18] = c.f[13];
             c.budget -= 20;
             c.f[19] = c.f[13];
-            CALL(0x00322D30u, 0x00137E4Cu);
+            CALL(fn::set_matrix_from_sixteen_floats_00322D30, 0x00137E4Cu);
             li(c, v0, 1u);
             c.budget -= 3;
-            st8(reg(c, gp) - 29164u, static_cast<std::uint8_t>(reg(c, v0)));
+            st8(reg(c, gp) - gp_::bandera_matriz_estatica_iniciada, u8(reg(c, v0)));
             if (c.budget < 0 && preempt(c)) {
                 c.pc = 0x00137DC8u | kUnwind;
                 return true;
@@ -266,7 +266,7 @@ bool mat4_set_identity_cached(Cpu &c, std::uint32_t depth) {
         }
         c.budget -= 2;
         move(c, a0, s0);
-        CALL(0x00322CE0u, 0x00137DD0u);
+        CALL(fn::mat4_set_identity_00322CE0, 0x00137DD0u);
         li(c, a0, kGlobal);
         const Mat4 global{kGlobal}, m{reg(c, s0)};
         for (unsigned i = 0; i < 3; ++i) {
@@ -285,16 +285,16 @@ bool mat4_set_identity_cached(Cpu &c, std::uint32_t depth) {
 }
 
 // FUN_001453D0: copia *(a2 + 48) a sp + 16 y *(a1 + 48) a sp + 32 (los st32 previos de ceros y 1.0 los pisan los st128) y
-// llama a FUN_00145AE0(a0, sp + 32, sp + 16). Confianza: baja.
+// llama a set_heading_00145AE0(a0, sp + 32, sp + 16). Confianza: baja.
 bool call_with_two_stack_vec4s(Cpu &c, std::uint32_t depth) {
     li(c, sp, reg(c, sp) - 48u);
     const std::uint32_t t = reg(c, sp);
-    ld128((reg(c, a2) + 48u) & ~15u, c.r[v1]);
+    ld128(align16(reg(c, a2) + 48u), c.r[v1]);
     st64(t, c.r[ra].d[0]);
-    li(c, v0, 0x3F800000u);
+    li(c, v0, f32(1.0f));
     st32(t + 28u, reg(c, v0));
     st32(t + 44u, reg(c, v0));
-    ld128((reg(c, a1) + 48u) & ~15u, c.r[v0]);
+    ld128(align16(reg(c, a1) + 48u), c.r[v0]);
     st32(t + 16u, 0u);
     st32(t + 20u, 0u);
     li(c, a2, t + 16u);
@@ -303,95 +303,95 @@ bool call_with_two_stack_vec4s(Cpu &c, std::uint32_t depth) {
     st32(t + 36u, 0u);
     st32(t + 40u, 0u);
     li(c, a1, t + 32u);
-    st128((t + 16u) & ~15u, c.r[v1]);
+    st128(align16(t + 16u), c.r[v1]);
     c.budget -= 18;
-    st128((t + 32u) & ~15u, c.r[v0]);
-    CALL(0x00145AE0u, 0x00145418u);
+    st128(align16(t + 32u), c.r[v0]);
+    CALL(fn::set_heading_00145AE0, 0x00145418u);
     restore_ra(c, 0);
     c.budget -= 3;
     return leave(c, 48);
 }
 
 // FUN_00145430: traduccion mecanica (etiquetas, saltos, delay slots y presupuesto de ciclos como en la traduccion). Llama a: 145AE0. Evidencia: traduccion. Confianza: baja.
-bool vec_func_00145430(Cpu &c, std::uint32_t depth) {
-    [[maybe_unused]] auto sx = [](std::uint32_t v) { return static_cast<std::int64_t>(static_cast<std::int32_t>(v)); };
+bool math_set_heading_with_unit_w_00145430(Cpu &c, std::uint32_t depth) {
+    [[maybe_unused]] auto sx = [](std::uint32_t v) { return i64(i32(v)); };
     std::uint32_t sp0 = 0;
     li(c, sp, reg(c, sp) - 32u); sp0 = reg(c, sp);
-    c.r[v0].sd[0] = sx(0x3F800000u);
-    st64((sp0), c.r[ra].d[0]);
-    st32((sp0 + 28u), reg(c, v0));
-    ld128((reg(c, a1) + 48u) & ~15u, c.r[v0]);
-    st32((sp0 + 16u), 0u);
-    st32((sp0 + 20u), 0u);
-    st32((sp0 + 24u), 0u);
-    st128((sp0 + 16u) & ~15u, c.r[v0]);
+    c.r[v0].sd[0] = sx(f32(1.0f));
+    st64(sp0, c.r[ra].d[0]);
+    st32(sp0 + 28u, reg(c, v0));
+    ld128(align16(reg(c, a1) + 48u), c.r[v0]);
+    st32(sp0 + 16u, 0u);
+    st32(sp0 + 20u, 0u);
+    st32(sp0 + 24u, 0u);
+    st128(align16(sp0 + 16u), c.r[v0]);
     c.budget -= 11;
-    li(c, a1, sp0 + 16u); CALL(0x00145AE0u, 0x0014545Cu);
-    c.r[ra].d[0] = ld64((sp0));
+    li(c, a1, sp0 + 16u); CALL(fn::set_heading_00145AE0, 0x0014545Cu);
+    c.r[ra].d[0] = ld64(sp0);
     c.budget -= 3;
-    { const std::uint32_t to = reg(c, ra); li(c, sp, reg(c, sp) + 32u);  c.pc = to; return true; }
+    RETURN_FRAME(32);
 }
 
 // FUN_00145470: traduccion mecanica (etiquetas, saltos, delay slots y presupuesto de ciclos como en la traduccion). Llama a: 137CA0, 145500, 145530, 3239D0. Evidencia: traduccion. Confianza: baja.
-bool vec_func_00145470(Cpu &c, std::uint32_t depth) {
-    [[maybe_unused]] auto sx = [](std::uint32_t v) { return static_cast<std::int64_t>(static_cast<std::int32_t>(v)); };
+bool math_rotate_vec3_by_built_matrix_00145470(Cpu &c, std::uint32_t depth) {
+    [[maybe_unused]] auto sx = [](std::uint32_t v) { return i64(i32(v)); };
     std::uint32_t sp0 = 0;
     li(c, sp, reg(c, sp) - 192u); sp0 = reg(c, sp);
-    c.r[v0].sd[0] = sx(0x3F800000u);
-    st64((sp0 + 16u), c.r[ra].d[0]);
-    st128((sp0) & ~15u, c.r[s0]);
-    c.r[s0].d[0] = c.r[a0].d[0] + 0ull;
-    st32((sp0 + 184u), reg(c, v0));
+    c.r[v0].sd[0] = sx(f32(1.0f));
+    st64(sp0 + 16u, c.r[ra].d[0]);
+    st128(align16(sp0), c.r[s0]);
+    c.r[s0].d[0] = c.r[a0].d[0];
+    st32(sp0 + 184u, reg(c, v0));
     li(c, a0, sp0 + 32u);
-    st32((sp0 + 188u), reg(c, v0));
-    st32((sp0 + 176u), 0u);
+    st32(sp0 + 188u, reg(c, v0));
+    st32(sp0 + 176u, 0u);
     c.budget -= 11;
-    st32((sp0 + 180u), 0u); CALL(0x00137CA0u, 0x0014549Cu);
+    st32(sp0 + 180u, 0u); CALL(fn::mat4_copy_00137CA0, 0x0014549Cu);
     c.budget -= 2;
-    li(c, a0, sp0 + 32u); CALL(0x00145530u, 0x001454A4u);
+    li(c, a0, sp0 + 32u); CALL(fn::get_address_at_offset_48_00145530, 0x001454A4u);
     c.budget -= 2;
-    c.r[a0].d[0] = c.r[v0].d[0] + 0ull; CALL(0x00145500u, 0x001454ACu);
+    c.r[a0].d[0] = c.r[v0].d[0]; CALL(fn::vec4_set_origin_00145500, 0x001454ACu);
     li(c, a0, sp0 + 112u);
     c.budget -= 3;
-    li(c, a1, sp0 + 32u); CALL(0x00137CA0u, 0x001454B8u);
+    li(c, a1, sp0 + 32u); CALL(fn::mat4_copy_00137CA0, 0x001454B8u);
     li(c, a0, sp0 + 96u);
     li(c, a1, sp0 + 176u);
     c.budget -= 4;
-    li(c, a2, sp0 + 112u); CALL(0x003239D0u, 0x001454C8u);
-    ld128((sp0 + 96u) & ~15u, c.r[a0]);
-    c.r[v1].sd[0] = sx(0x3F800000u);
-    st128((sp0 + 176u) & ~15u, c.r[a0]);
-    st32((reg(c, s0)), 0u);
-    st32((reg(c, s0) + 4u), 0u);
-    st32((reg(c, s0) + 8u), 0u);
-    st32((reg(c, s0) + 12u), reg(c, v1));
-    ld128((sp0 + 176u) & ~15u, c.r[v1]);
-    st128((reg(c, s0)) & ~15u, c.r[v1]);
-    c.r[ra].d[0] = ld64((sp0 + 16u));
-    ld128((sp0) & ~15u, c.r[s0]);
+    li(c, a2, sp0 + 112u); CALL(fn::vec4_transform_mat4_003239D0, 0x001454C8u);
+    ld128(align16(sp0 + 96u), c.r[a0]);
+    c.r[v1].sd[0] = sx(f32(1.0f));
+    st128(align16(sp0 + 176u), c.r[a0]);
+    st32(reg(c, s0), 0u);
+    st32(reg(c, s0) + 4u, 0u);
+    st32(reg(c, s0) + 8u, 0u);
+    st32(reg(c, s0) + 12u, reg(c, v1));
+    ld128(align16(sp0 + 176u), c.r[v1]);
+    st128(align16(reg(c, s0)), c.r[v1]);
+    c.r[ra].d[0] = ld64(sp0 + 16u);
+    ld128(align16(sp0), c.r[s0]);
     c.budget -= 13;
-    { const std::uint32_t to = reg(c, ra); li(c, sp, reg(c, sp) + 192u);  c.pc = to; return true; }
+    RETURN_FRAME(192);
 }
 
 // FUN_00145500: *out = (0, 0, 0, 1) y devuelve out  (a0 = out). Pasa por una Vec4 en la pila.
 // Evidencia: traduccion de 0x145500. Confianza: media.
 bool vec4_set_origin(Cpu &c, std::uint32_t) {
     li(c, sp, reg(c, sp) - 16u);
-    li(c, v0, 0x3F800000u);
+    li(c, v0, f32(1.0f));
     st32(reg(c, sp) + 12u, reg(c, v0));
     st32(reg(c, sp), 0u);
     move(c, v0, a0);
     st32(reg(c, sp) + 4u, 0u);
     st32(reg(c, sp) + 8u, 0u);
-    ld128(reg(c, sp) & ~15u, c.r[v1]);
-    st128(reg(c, a0) & ~15u, c.r[v1]);
+    ld128(align16(reg(c, sp)), c.r[v1]);
+    st128(align16(reg(c, a0)), c.r[v1]);
     c.budget -= 11;
     return leave(c, 16);
 }
 
-// FUN_00145540: arma con FUN_00145890 dos Mat4 de la pila (a partir de a1 y a2), las combina con FUN_00144E40 (f12 se conserva
-// por f20) y FUN_001450F0 (mat4_from_quaternion, segun el nombre de ese override), pone *(a2 + 48) en la fila 3 y copia la
-// Mat4 de la pila a a0 despues de FUN_00322CE0. Evidencia: traduccion. Confianza: baja.
+// FUN_00145540: arma con math_matrix_to_quaternion_like_vec4_00145890 dos Mat4 de la pila (a partir de a1 y a2), las combina con quaternion_slerp_00144E40 (f12 se conserva
+// por f20) y mat4_from_quaternion_001450F0 (mat4_from_quaternion, segun el nombre de ese override), pone *(a2 + 48) en la fila 3 y copia la
+// Mat4 de la pila a a0 despues de mat4_set_identity_00322CE0. Evidencia: traduccion. Confianza: baja.
 bool mat4_build_from_two_params(Cpu &c, std::uint32_t depth) {
     enter(c, 272, 64);
     save(c, s2, 48);
@@ -405,36 +405,36 @@ bool mat4_build_from_two_params(Cpu &c, std::uint32_t depth) {
     c.f[20] = c.f[12];
     c.budget -= 12;
     li(c, a0, t + 208u);
-    CALL(0x00322CE0u, 0x00145570u);
+    CALL(fn::mat4_set_identity_00322CE0, 0x00145570u);
     move(c, a1, s2);
     c.budget -= 3;
     li(c, a0, t + 192u);
-    CALL(0x00145890u, 0x0014557Cu);
+    CALL(fn::math_matrix_to_quaternion_like_vec4_00145890, 0x0014557Cu);
     li(c, a0, t + 176u);
     c.budget -= 3;
     move(c, a1, s1);
-    CALL(0x00145890u, 0x00145588u);
+    CALL(fn::math_matrix_to_quaternion_like_vec4_00145890, 0x00145588u);
     c.f[12] = c.f[20];
     li(c, a0, t + 160u);
     li(c, a1, t + 192u);
     c.budget -= 5;
     li(c, a2, t + 176u);
-    CALL(0x00144E40u, 0x0014559Cu);
+    CALL(fn::quaternion_slerp_00144E40, 0x0014559Cu);
     li(c, a0, t + 96u);
     c.budget -= 3;
     li(c, a1, t + 160u);
-    CALL(0x001450F0u, 0x001455A8u);
-    ld128((reg(c, s1) + 48u) & ~15u, c.r[v0]);
+    CALL(fn::mat4_from_quaternion_001450F0, 0x001455A8u);
+    ld128(align16(reg(c, s1) + 48u), c.r[v0]);
     move(c, a0, s0);
-    ld128((t + 96u) & ~15u, c.r[a2]);
-    ld128((t + 112u) & ~15u, c.r[a1]);
-    ld128((t + 128u) & ~15u, c.r[v1]);
-    st128((t + 256u) & ~15u, c.r[v0]);
-    st128((t + 208u) & ~15u, c.r[a2]);
-    st128((t + 224u) & ~15u, c.r[a1]);
+    ld128(align16(t + 96u), c.r[a2]);
+    ld128(align16(t + 112u), c.r[a1]);
+    ld128(align16(t + 128u), c.r[v1]);
+    st128(align16(t + 256u), c.r[v0]);
+    st128(align16(t + 208u), c.r[a2]);
+    st128(align16(t + 224u), c.r[a1]);
     c.budget -= 10;
-    st128((t + 240u) & ~15u, c.r[v1]);
-    CALL(0x00322CE0u, 0x001455D0u);
+    st128(align16(t + 240u), c.r[v1]);
+    CALL(fn::mat4_set_identity_00322CE0, 0x001455D0u);
     li(c, a0, t + 208u);
     for (unsigned i = 0; i < 4; ++i) {
         ld128((reg(c, a0) + 16u * i) & ~15u, c.r[v1]);
@@ -450,248 +450,248 @@ bool mat4_build_from_two_params(Cpu &c, std::uint32_t depth) {
 }
 
 // FUN_00145610: traduccion mecanica (etiquetas, saltos, delay slots y presupuesto de ciclos como en la traduccion). Llama a: 322CE0, 322D30, 323CF0, 323F00. Evidencia: traduccion. Confianza: baja.
-bool vec_func_00145610(Cpu &c, std::uint32_t depth) {
-    [[maybe_unused]] auto sx = [](std::uint32_t v) { return static_cast<std::int64_t>(static_cast<std::int32_t>(v)); };
+bool math_matrix_build_look_direction_basis_00145610(Cpu &c, std::uint32_t depth) {
+    [[maybe_unused]] auto sx = [](std::uint32_t v) { return i64(i32(v)); };
     std::uint32_t sp0 = 0;
     li(c, sp, reg(c, sp) - 352u); sp0 = reg(c, sp);
-    st64((sp0 + 128u), c.r[ra].d[0]);
-    st128((sp0 + 112u) & ~15u, c.r[s3]);
-    st128((sp0 + 96u) & ~15u, c.r[s2]);
-    c.r[s3].d[0] = c.r[a2].d[0] + 0ull;
-    st128((sp0 + 80u) & ~15u, c.r[s1]);
-    c.r[s2].d[0] = c.r[a3].d[0] + 0ull;
-    st128((sp0 + 64u) & ~15u, c.r[s0]);
-    c.r[s1].d[0] = c.r[a0].d[0] + 0ull;
+    st64(sp0 + 128u, c.r[ra].d[0]);
+    st128(align16(sp0 + 112u), c.r[s3]);
+    st128(align16(sp0 + 96u), c.r[s2]);
+    c.r[s3].d[0] = c.r[a2].d[0];
+    st128(align16(sp0 + 80u), c.r[s1]);
+    c.r[s2].d[0] = c.r[a3].d[0];
+    st128(align16(sp0 + 64u), c.r[s0]);
+    c.r[s1].d[0] = c.r[a0].d[0];
     c.budget -= 11;
-    c.r[s0].d[0] = c.r[a1].d[0] + 0ull; CALL(0x00322CE0u, 0x0014563Cu);
-    c.f[5] = ld32((reg(c, s3) + 8u));
-    c.r[v0].sd[0] = sx(0x3F800000u);
-    c.f[4] = ld32((reg(c, s0) + 8u));
-    st32((sp0 + 348u), reg(c, v0));
-    c.f[3] = ld32((reg(c, s3) + 4u));
+    c.r[s0].d[0] = c.r[a1].d[0]; CALL(fn::mat4_set_identity_00322CE0, 0x0014563Cu);
+    c.f[5] = ld32(reg(c, s3) + 8u);
+    c.r[v0].sd[0] = sx(f32(1.0f));
+    c.f[4] = ld32(reg(c, s0) + 8u);
+    st32(sp0 + 348u, reg(c, v0));
+    c.f[3] = ld32(reg(c, s3) + 4u);
     li(c, a0, sp0 + 336u);
-    c.f[2] = ld32((reg(c, s0) + 4u));
-    c.f[1] = ld32((reg(c, s3)));
-    c.f[0] = ld32((reg(c, s0)));
+    c.f[2] = ld32(reg(c, s0) + 4u);
+    c.f[1] = ld32(reg(c, s3));
+    c.f[0] = ld32(reg(c, s0));
     c.f[4] = fp::ee::sub(c.fcr31, c.f[5], c.f[4]);
     c.f[2] = fp::ee::sub(c.fcr31, c.f[3], c.f[2]);
     c.f[0] = fp::ee::sub(c.fcr31, c.f[1], c.f[0]);
-    st32((sp0 + 344u), c.f[4]);
-    st32((sp0 + 340u), c.f[2]);
+    st32(sp0 + 344u, c.f[4]);
+    st32(sp0 + 340u, c.f[2]);
     c.budget -= 16;
-    st32((sp0 + 336u), c.f[0]); CALL(0x00323F00u, 0x0014567Cu);
-    c.f[0] = ld32((sp0 + 336u));
+    st32(sp0 + 336u, c.f[0]); CALL(fn::vec3_normalize_00323F00, 0x0014567Cu);
+    c.f[0] = ld32(sp0 + 336u);
     c.f[13] = 0u;
     fpu_compare(c, fp::key(c.f[13]) == fp::key(c.f[0]));
     c.budget -= 6;
     if (!(!(c.fcr31 & kFpuCondition))) {
-        c.f[0] = ld32((sp0 + 344u));
+        c.f[0] = ld32(sp0 + 344u);
         fpu_compare(c, fp::key(c.f[13]) == fp::key(c.f[0]));
         c.budget -= 4;
         if (!(!(c.fcr31 & kFpuCondition))) {
-            c.f[0] = ld32((sp0 + 340u));
+            c.f[0] = ld32(sp0 + 340u);
             fpu_compare(c, fp::key(c.f[0]) <= fp::key(c.f[13]));
             c.budget -= 4;
             if (!(c.fcr31 & kFpuCondition)) {
-                c.r[v1].sd[0] = sx(0x3F800000u);
-                c.r[v0].sd[0] = sx(0xBF800000u);
-                st32((sp0), c.f[13]);
+                c.r[v1].sd[0] = sx(f32(1.0f));
+                c.r[v0].sd[0] = sx(f32(-1.0f));
+                st32(sp0, c.f[13]);
                 li(c, a0, sp0 + 240u);
-                st32((sp0 + 8u), reg(c, v1));
+                st32(sp0 + 8u, reg(c, v1));
                 c.f[12] = reg(c, v1);
-                st32((sp0 + 16u), c.f[13]);
-                st32((sp0 + 24u), c.f[13]);
-                st32((sp0 + 32u), c.f[13]);
-                st32((sp0 + 40u), c.f[13]);
-                st32((sp0 + 48u), c.f[13]);
+                st32(sp0 + 16u, c.f[13]);
+                st32(sp0 + 24u, c.f[13]);
+                st32(sp0 + 32u, c.f[13]);
+                st32(sp0 + 40u, c.f[13]);
+                st32(sp0 + 48u, c.f[13]);
                 c.f[18] = reg(c, v0);
-                st32((sp0 + 56u), reg(c, v1));
+                st32(sp0 + 56u, reg(c, v1));
                 c.f[14] = c.f[13];
                 c.f[15] = c.f[13];
                 c.f[16] = c.f[13];
                 c.f[17] = c.f[13];
                 c.budget -= 20;
-                c.f[19] = c.f[13]; CALL(0x00322D30u, 0x001457D4u);
-                ld128((sp0 + 240u) & ~15u, c.r[v0]);
-                st128((reg(c, s1)) & ~15u, c.r[v0]);
-                ld128((sp0 + 256u) & ~15u, c.r[v0]);
-                st128((reg(c, s1) + 16u) & ~15u, c.r[v0]);
-                ld128((sp0 + 272u) & ~15u, c.r[v0]);
-                st128((reg(c, s1) + 32u) & ~15u, c.r[v0]);
-                ld128((sp0 + 288u) & ~15u, c.r[v0]);
+                c.f[19] = c.f[13]; CALL(fn::set_matrix_from_sixteen_floats_00322D30, 0x001457D4u);
+                ld128(align16(sp0 + 240u), c.r[v0]);
+                st128(align16(reg(c, s1)), c.r[v0]);
+                ld128(align16(sp0 + 256u), c.r[v0]);
+                st128(align16(reg(c, s1) + matriz_de_nodo::eje_y), c.r[v0]);
+                ld128(align16(sp0 + 272u), c.r[v0]);
+                st128(align16(reg(c, s1) + matriz_de_nodo::eje_z), c.r[v0]);
+                ld128(align16(sp0 + 288u), c.r[v0]);
                 c.budget -= 9;
-                st128((reg(c, s1) + 48u) & ~15u, c.r[v0]);
-                if (c.budget < 0 && preempt(c)) { c.pc = 0x001456C8u | kUnwind; return true; }
+                st128(align16(reg(c, s1) + matriz_de_nodo::traslacion), c.r[v0]);
+                YIELD_AT(0x001456C8u);
             } else {
                 fpu_compare(c, fp::key(c.f[0]) < fp::key(c.f[13]));
                 c.budget -= 3;
                 if ((c.fcr31 & kFpuCondition) != 0) {
-                    st32((sp0), c.f[13]);
-                    c.r[v0].sd[0] = sx(0xBF800000u);
-                    st32((sp0 + 8u), reg(c, v0));
+                    st32(sp0, c.f[13]);
+                    c.r[v0].sd[0] = sx(f32(-1.0f));
+                    st32(sp0 + 8u, reg(c, v0));
                     li(c, a0, sp0 + 176u);
-                    st32((sp0 + 16u), c.f[13]);
-                    c.r[v0].sd[0] = sx(0x3F800000u);
-                    st32((sp0 + 24u), c.f[13]);
-                    st32((sp0 + 32u), c.f[13]);
-                    st32((sp0 + 40u), c.f[13]);
+                    st32(sp0 + 16u, c.f[13]);
+                    c.r[v0].sd[0] = sx(f32(1.0f));
+                    st32(sp0 + 24u, c.f[13]);
+                    st32(sp0 + 32u, c.f[13]);
+                    st32(sp0 + 40u, c.f[13]);
                     c.f[12] = reg(c, v0);
-                    st32((sp0 + 48u), c.f[13]);
+                    st32(sp0 + 48u, c.f[13]);
                     c.f[14] = c.f[13];
-                    st32((sp0 + 56u), reg(c, v0));
+                    st32(sp0 + 56u, reg(c, v0));
                     c.f[15] = c.f[13];
                     c.f[16] = c.f[13];
                     c.f[17] = c.f[13];
                     c.f[19] = c.f[13];
                     c.budget -= 20;
-                    c.f[18] = c.f[12]; CALL(0x00322D30u, 0x00145848u);
-                    ld128((sp0 + 176u) & ~15u, c.r[v0]);
-                    st128((reg(c, s1)) & ~15u, c.r[v0]);
-                    ld128((sp0 + 192u) & ~15u, c.r[v0]);
-                    st128((reg(c, s1) + 16u) & ~15u, c.r[v0]);
-                    ld128((sp0 + 208u) & ~15u, c.r[v0]);
-                    st128((reg(c, s1) + 32u) & ~15u, c.r[v0]);
-                    ld128((sp0 + 224u) & ~15u, c.r[v0]);
+                    c.f[18] = c.f[12]; CALL(fn::set_matrix_from_sixteen_floats_00322D30, 0x00145848u);
+                    ld128(align16(sp0 + 176u), c.r[v0]);
+                    st128(align16(reg(c, s1)), c.r[v0]);
+                    ld128(align16(sp0 + 192u), c.r[v0]);
+                    st128(align16(reg(c, s1) + matriz_de_nodo::eje_y), c.r[v0]);
+                    ld128(align16(sp0 + 208u), c.r[v0]);
+                    st128(align16(reg(c, s1) + matriz_de_nodo::eje_z), c.r[v0]);
+                    ld128(align16(sp0 + 224u), c.r[v0]);
                     c.budget -= 9;
-                    st128((reg(c, s1) + 48u) & ~15u, c.r[v0]);
-                    if (c.budget < 0 && preempt(c)) { c.pc = 0x001456C8u | kUnwind; return true; }
+                    st128(align16(reg(c, s1) + matriz_de_nodo::traslacion), c.r[v0]);
+                    YIELD_AT(0x001456C8u);
                 } else {
                     c.budget -= 2;
-                    c.r[a0].d[0] = c.r[s1].d[0] + 0ull; CALL(0x00322CE0u, 0x001456C8u);
+                    c.r[a0].d[0] = c.r[s1].d[0]; CALL(fn::mat4_set_identity_00322CE0, 0x001456C8u);
                 }
             }
-            ld128((reg(c, s0)) & ~15u, c.r[v1]);
-            c.r[v0].d[0] = c.r[s1].d[0] + 0ull;
+            ld128(align16(reg(c, s0)), c.r[v1]);
+            c.r[v0].d[0] = c.r[s1].d[0];
             c.budget -= 4;
-            st128((reg(c, s1) + 48u) & ~15u, c.r[v1]);
-            c.r[ra].d[0] = ld64((sp0 + 128u));
-            ld128((sp0 + 112u) & ~15u, c.r[s3]);
-            ld128((sp0 + 96u) & ~15u, c.r[s2]);
-            ld128((sp0 + 80u) & ~15u, c.r[s1]);
-            ld128((sp0 + 64u) & ~15u, c.r[s0]);
+            st128(align16(reg(c, s1) + matriz_de_nodo::traslacion), c.r[v1]);
+            c.r[ra].d[0] = ld64(sp0 + 128u);
+            ld128(align16(sp0 + 112u), c.r[s3]);
+            ld128(align16(sp0 + 96u), c.r[s2]);
+            ld128(align16(sp0 + 80u), c.r[s1]);
+            ld128(align16(sp0 + 64u), c.r[s0]);
             c.budget -= 7;
-            { const std::uint32_t to = reg(c, ra); li(c, sp, reg(c, sp) + 352u);  c.pc = to; return true; }
+            RETURN_FRAME(352);
         }
     }
-    c.r[a2].d[0] = c.r[s2].d[0] + 0ull;
+    c.r[a2].d[0] = c.r[s2].d[0];
     li(c, a0, sp0 + 160u);
     c.budget -= 4;
-    li(c, a1, sp0 + 336u); CALL(0x00323CF0u, 0x001456E8u);
-    c.r[v0].sd[0] = sx(0x3F800000u);
-    st32((sp0 + 320u), 0u);
-    st32((sp0 + 332u), reg(c, v0));
+    li(c, a1, sp0 + 336u); CALL(fn::vec3_cross_00323CF0, 0x001456E8u);
+    c.r[v0].sd[0] = sx(f32(1.0f));
+    st32(sp0 + 320u, 0u);
+    st32(sp0 + 332u, reg(c, v0));
     li(c, a0, sp0 + 320u);
-    ld128((sp0 + 160u) & ~15u, c.r[v0]);
-    st32((sp0 + 324u), 0u);
-    st32((sp0 + 328u), 0u);
+    ld128(align16(sp0 + 160u), c.r[v0]);
+    st32(sp0 + 324u, 0u);
+    st32(sp0 + 328u, 0u);
     c.budget -= 9;
-    st128((sp0 + 320u) & ~15u, c.r[v0]); CALL(0x00323F00u, 0x0014570Cu);
+    st128(align16(sp0 + 320u), c.r[v0]); CALL(fn::vec3_normalize_00323F00, 0x0014570Cu);
     li(c, a0, sp0 + 144u);
     li(c, a1, sp0 + 336u);
     c.budget -= 4;
-    li(c, a2, sp0 + 320u); CALL(0x00323CF0u, 0x0014571Cu);
-    c.r[v0].sd[0] = sx(0x3F800000u);
-    st32((sp0 + 304u), 0u);
-    st32((sp0 + 316u), reg(c, v0));
-    c.f[0] = ld32((sp0 + 320u));
-    ld128((sp0 + 144u) & ~15u, c.r[v0]);
-    st32((sp0 + 308u), 0u);
-    st32((sp0 + 312u), 0u);
-    st32((reg(c, s1)), c.f[0]);
-    st128((sp0 + 304u) & ~15u, c.r[v0]);
-    c.f[3] = ld32((sp0 + 324u));
-    c.f[2] = ld32((sp0 + 304u));
-    c.f[1] = ld32((sp0 + 308u));
-    c.f[0] = ld32((sp0 + 312u));
-    st32((reg(c, s1) + 4u), c.f[3]);
-    c.f[3] = ld32((sp0 + 328u));
-    st32((reg(c, s1) + 8u), c.f[3]);
-    st32((reg(c, s1) + 16u), c.f[2]);
-    st32((reg(c, s1) + 20u), c.f[1]);
-    st32((reg(c, s1) + 24u), c.f[0]);
-    c.f[0] = ld32((sp0 + 336u));
-    st32((reg(c, s1) + 32u), c.f[0]);
-    c.f[0] = ld32((sp0 + 340u));
-    st32((reg(c, s1) + 36u), c.f[0]);
-    c.f[0] = ld32((sp0 + 344u));
+    li(c, a2, sp0 + 320u); CALL(fn::vec3_cross_00323CF0, 0x0014571Cu);
+    c.r[v0].sd[0] = sx(f32(1.0f));
+    st32(sp0 + 304u, 0u);
+    st32(sp0 + 316u, reg(c, v0));
+    c.f[0] = ld32(sp0 + 320u);
+    ld128(align16(sp0 + 144u), c.r[v0]);
+    st32(sp0 + 308u, 0u);
+    st32(sp0 + 312u, 0u);
+    st32(reg(c, s1), c.f[0]);
+    st128(align16(sp0 + 304u), c.r[v0]);
+    c.f[3] = ld32(sp0 + 324u);
+    c.f[2] = ld32(sp0 + 304u);
+    c.f[1] = ld32(sp0 + 308u);
+    c.f[0] = ld32(sp0 + 312u);
+    st32(reg(c, s1) + matriz_de_nodo::eje_x_y, c.f[3]);
+    c.f[3] = ld32(sp0 + 328u);
+    st32(reg(c, s1) + matriz_de_nodo::eje_x_z, c.f[3]);
+    st32(reg(c, s1) + matriz_de_nodo::eje_y, c.f[2]);
+    st32(reg(c, s1) + matriz_de_nodo::eje_y_y, c.f[1]);
+    st32(reg(c, s1) + matriz_de_nodo::eje_y_z, c.f[0]);
+    c.f[0] = ld32(sp0 + 336u);
+    st32(reg(c, s1) + matriz_de_nodo::eje_z, c.f[0]);
+    c.f[0] = ld32(sp0 + 340u);
+    st32(reg(c, s1) + matriz_de_nodo::eje_z_y, c.f[0]);
+    c.f[0] = ld32(sp0 + 344u);
     c.budget -= 26;
-    st32((reg(c, s1) + 40u), c.f[0]);
-    if (c.budget < 0 && preempt(c)) { c.pc = 0x001456C8u | kUnwind; return true; }
-    ld128((reg(c, s0)) & ~15u, c.r[v1]);
-    c.r[v0].d[0] = c.r[s1].d[0] + 0ull;
+    st32(reg(c, s1) + matriz_de_nodo::eje_z_z, c.f[0]);
+    YIELD_AT(0x001456C8u);
+    ld128(align16(reg(c, s0)), c.r[v1]);
+    c.r[v0].d[0] = c.r[s1].d[0];
     c.budget -= 4;
-    st128((reg(c, s1) + 48u) & ~15u, c.r[v1]);
-    c.r[ra].d[0] = ld64((sp0 + 128u));
-    ld128((sp0 + 112u) & ~15u, c.r[s3]);
-    ld128((sp0 + 96u) & ~15u, c.r[s2]);
-    ld128((sp0 + 80u) & ~15u, c.r[s1]);
-    ld128((sp0 + 64u) & ~15u, c.r[s0]);
+    st128(align16(reg(c, s1) + matriz_de_nodo::traslacion), c.r[v1]);
+    c.r[ra].d[0] = ld64(sp0 + 128u);
+    ld128(align16(sp0 + 112u), c.r[s3]);
+    ld128(align16(sp0 + 96u), c.r[s2]);
+    ld128(align16(sp0 + 80u), c.r[s1]);
+    ld128(align16(sp0 + 64u), c.r[s0]);
     c.budget -= 7;
-    { const std::uint32_t to = reg(c, ra); li(c, sp, reg(c, sp) + 352u);  c.pc = to; return true; }
+    RETURN_FRAME(352);
 }
 
 // FUN_00145890: traduccion mecanica (etiquetas, saltos, delay slots y presupuesto de ciclos como en la traduccion). Llama a: 323550, 323890. Evidencia: traduccion. Confianza: baja.
-bool vec_func_00145890(Cpu &c, std::uint32_t depth) {
-    [[maybe_unused]] auto sx = [](std::uint32_t v) { return static_cast<std::int64_t>(static_cast<std::int32_t>(v)); };
+bool math_matrix_to_quaternion_like_vec4_00145890(Cpu &c, std::uint32_t depth) {
+    [[maybe_unused]] auto sx = [](std::uint32_t v) { return i64(i32(v)); };
     std::uint32_t sp0 = 0;
     li(c, sp, reg(c, sp) - 96u); sp0 = reg(c, sp);
-    c.r[v0].sd[0] = sx(0x3F800000u);
-    c.f[2] = ld32((reg(c, a1) + 20u));
-    st64((sp0 + 16u), c.r[ra].d[0]);
-    c.f[1] = ld32((reg(c, a1)));
-    st128((sp0) & ~15u, c.r[s0]);
-    c.f[5] = ld32((reg(c, a1) + 40u));
-    c.r[s0].d[0] = c.r[a0].d[0] + 0ull;
+    c.r[v0].sd[0] = sx(f32(1.0f));
+    c.f[2] = ld32(reg(c, a1) + 20u);
+    st64(sp0 + 16u, c.r[ra].d[0]);
+    c.f[1] = ld32(reg(c, a1));
+    st128(align16(sp0), c.r[s0]);
+    c.f[5] = ld32(reg(c, a1) + 40u);
+    c.r[s0].d[0] = c.r[a0].d[0];
     c.f[4] = 0u;
-    st32((sp0 + 48u), 0u);
+    st32(sp0 + 48u, 0u);
     c.f[3] = reg(c, v0);
-    st32((sp0 + 52u), 0u);
-    st32((sp0 + 56u), 0u);
+    st32(sp0 + 52u, 0u);
+    st32(sp0 + 56u, 0u);
     c.f[0] = fp::ee::add(c.fcr31, c.f[1], c.f[2]);
     c.f[0] = fp::ee::add(c.fcr31, c.f[5], c.f[0]);
     fpu_compare(c, fp::key(c.f[0]) <= fp::key(c.f[4]));
     c.budget -= 18;
-    { const bool t = !(c.fcr31 & kFpuCondition); st32((sp0 + 60u), reg(c, v0));
+    { const bool t = !(c.fcr31 & kFpuCondition); st32(sp0 + 60u, reg(c, v0));
         if (t) {
             c.f[0] = fp::ee::add(c.fcr31, c.f[3], c.f[0]);
-            c.r[v0].sd[0] = sx(0x3F000000u);
+            c.r[v0].sd[0] = sx(f32(0.5f));
             c.f[2] = fp::ee::sqrt(c.fcr31, c.f[0]);
             c.f[1] = reg(c, v0);
-            c.f[5] = ld32((reg(c, a1) + 24u));
+            c.f[5] = ld32(reg(c, a1) + 24u);
             c.f[6] = fp::ee::div(c.fcr31, c.f[1], c.f[2]);
             c.f[0] = fp::ee::mul(c.fcr31, c.f[1], c.f[2]);
-            st32((sp0 + 60u), c.f[0]);
-            c.f[4] = ld32((reg(c, a1) + 36u));
-            c.f[1] = ld32((reg(c, a1) + 4u));
-            c.f[0] = ld32((reg(c, a1) + 16u));
-            c.f[3] = ld32((reg(c, a1) + 32u));
-            c.f[2] = ld32((reg(c, a1) + 8u));
+            st32(sp0 + 60u, c.f[0]);
+            c.f[4] = ld32(reg(c, a1) + 36u);
+            c.f[1] = ld32(reg(c, a1) + 4u);
+            c.f[0] = ld32(reg(c, a1) + 16u);
+            c.f[3] = ld32(reg(c, a1) + 32u);
+            c.f[2] = ld32(reg(c, a1) + 8u);
             c.f[4] = fp::ee::sub(c.fcr31, c.f[5], c.f[4]);
             c.f[0] = fp::ee::sub(c.fcr31, c.f[1], c.f[0]);
             c.f[1] = fp::ee::mul(c.fcr31, c.f[6], c.f[4]);
             c.f[0] = fp::ee::mul(c.fcr31, c.f[6], c.f[0]);
             c.f[2] = fp::ee::sub(c.fcr31, c.f[3], c.f[2]);
-            st32((sp0 + 48u), c.f[1]);
+            st32(sp0 + 48u, c.f[1]);
             c.f[1] = fp::ee::mul(c.fcr31, c.f[6], c.f[2]);
-            st32((sp0 + 52u), c.f[1]);
+            st32(sp0 + 52u, c.f[1]);
             c.budget -= 23;
-            st32((sp0 + 56u), c.f[0]);
-            if (c.budget < 0 && preempt(c)) { c.pc = 0x00145A30u | kUnwind; return true; }
+            st32(sp0 + 56u, c.f[0]);
+            YIELD_AT(0x00145A30u);
         } else {
             fpu_compare(c, fp::key(c.f[2]) <= fp::key(c.f[1]));
             c.r[a0].sd[0] = sx(0x003D0000u);
             c.r[v1].sd[0] = sx(0x003D0000u);
             c.r[v0].sd[0] = sx(0x003D0000u);
-            c.f[2] = ld32((reg(c, a0) + 31360u));
-            c.f[1] = ld32((reg(c, v1) + 31364u));
-            c.f[0] = ld32((reg(c, v0) + 31368u));
-            c.r[a0].d[0] = 0ull + 0ull;
-            st32((sp0 + 64u), c.f[2]);
-            st32((sp0 + 68u), c.f[1]);
+            c.f[2] = ld32(reg(c, a0) + 31360u);
+            c.f[1] = ld32(reg(c, v1) + 31364u);
+            c.f[0] = ld32(reg(c, v0) + 31368u);
+            c.r[a0].d[0] = 0ull;
+            st32(sp0 + 64u, c.f[2]);
+            st32(sp0 + 68u, c.f[1]);
             c.budget -= 12;
-            { const bool t = (c.fcr31 & kFpuCondition) != 0; st32((sp0 + 72u), c.f[0]);
+            { const bool t = (c.fcr31 & kFpuCondition) != 0; st32(sp0 + 72u, c.f[0]);
                 if (!t) {
-                    li(c, a0, 0u + 1u);
+                    li(c, a0, 1u);
                     c.budget -= 1;
                 }
             }
@@ -699,11 +699,11 @@ bool vec_func_00145890(Cpu &c, std::uint32_t depth) {
             li(c, v0, reg(c, a0) << 2);
             li(c, v1, reg(c, a1) + reg(c, v1));
             li(c, v0, reg(c, v1) + reg(c, v0));
-            c.f[0] = ld32((reg(c, v0)));
+            c.f[0] = ld32(reg(c, v0));
             fpu_compare(c, fp::key(c.f[5]) <= fp::key(c.f[0]));
             c.budget -= 8;
             if ((c.fcr31 & kFpuCondition) == 0) {
-                li(c, a0, 0u + 2u);
+                li(c, a0, 2u);
                 c.budget -= 1;
             }
             li(c, v0, reg(c, a0) << 4);
@@ -711,25 +711,25 @@ bool vec_func_00145890(Cpu &c, std::uint32_t depth) {
             li(c, a2, reg(c, a1) + reg(c, v0));
             li(c, t1, reg(c, t2) + sp0);
             li(c, v0, reg(c, a2) + reg(c, t2));
-            li(c, v1, ld32((reg(c, t1) + 64u)));
-            c.f[3] = ld32((reg(c, v0)));
+            li(c, v1, ld32(reg(c, t1) + 64u));
+            c.f[3] = ld32(reg(c, v0));
             c.f[0] = 0u;
             li(c, t0, reg(c, v1) << 2);
-            c.r[v0].sd[0] = sx(0x3F800000u);
+            c.r[v0].sd[0] = sx(f32(1.0f));
             c.f[2] = reg(c, v0);
-            c.r[v0].sd[0] = sx(0x3F000000u);
+            c.r[v0].sd[0] = sx(f32(0.5f));
             c.f[1] = reg(c, v0);
             li(c, v0, reg(c, v1) << 4);
             li(c, v1, reg(c, a1) + reg(c, v0));
             li(c, v0, reg(c, t0) + sp0);
-            li(c, a0, ld32((reg(c, v0) + 64u)));
+            li(c, a0, ld32(reg(c, v0) + 64u));
             li(c, v0, reg(c, v1) + reg(c, t0));
             li(c, a3, reg(c, a0) << 2);
-            c.f[5] = ld32((reg(c, v0)));
+            c.f[5] = ld32(reg(c, v0));
             li(c, v0, reg(c, a0) << 4);
             li(c, a1, reg(c, a1) + reg(c, v0));
             li(c, v0, reg(c, a1) + reg(c, a3));
-            c.f[4] = ld32((reg(c, v0)));
+            c.f[4] = ld32(reg(c, v0));
             c.f[4] = fp::ee::add(c.fcr31, c.f[5], c.f[4]);
             c.f[3] = fp::ee::sub(c.fcr31, c.f[3], c.f[4]);
             c.f[2] = fp::ee::add(c.fcr31, c.f[2], c.f[3]);
@@ -737,7 +737,7 @@ bool vec_func_00145890(Cpu &c, std::uint32_t depth) {
             fpu_compare(c, fp::key(c.f[0]) == fp::key(c.f[6]));
             c.f[0] = fp::ee::mul(c.fcr31, c.f[1], c.f[6]);
             c.budget -= 32;
-            { const bool t = (c.fcr31 & kFpuCondition) != 0; st32((reg(c, t1) + 80u), c.f[0]);
+            { const bool t = (c.fcr31 & kFpuCondition) != 0; st32(reg(c, t1) + 80u, c.f[0]);
                 if (!t) {
                     c.f[6] = fp::ee::div(c.fcr31, c.f[1], c.f[6]);
                     c.budget -= 3;
@@ -747,66 +747,66 @@ bool vec_func_00145890(Cpu &c, std::uint32_t depth) {
             li(c, a0, reg(c, a1) + reg(c, t2));
             li(c, v1, reg(c, v1) + reg(c, t2));
             li(c, a1, reg(c, a1) + reg(c, t0));
-            c.f[3] = ld32((reg(c, v1)));
-            c.f[5] = ld32((reg(c, v0)));
-            c.f[4] = ld32((reg(c, a1)));
-            c.f[1] = ld32((reg(c, a0)));
+            c.f[3] = ld32(reg(c, v1));
+            c.f[5] = ld32(reg(c, v0));
+            c.f[4] = ld32(reg(c, a1));
+            c.f[1] = ld32(reg(c, a0));
             li(c, v1, reg(c, a2) + reg(c, a3));
-            c.f[0] = ld32((reg(c, v1)));
+            c.f[0] = ld32(reg(c, v1));
             li(c, v0, reg(c, a2) + reg(c, t0));
-            c.f[2] = ld32((reg(c, v0)));
+            c.f[2] = ld32(reg(c, v0));
             li(c, a1, reg(c, t0) + sp0);
             c.f[4] = fp::ee::sub(c.fcr31, c.f[5], c.f[4]);
             c.f[0] = fp::ee::add(c.fcr31, c.f[1], c.f[0]);
             li(c, v0, reg(c, a3) + sp0);
             c.f[1] = fp::ee::mul(c.fcr31, c.f[6], c.f[4]);
             c.f[2] = fp::ee::add(c.fcr31, c.f[3], c.f[2]);
-            st32((sp0 + 60u), c.f[1]);
+            st32(sp0 + 60u, c.f[1]);
             c.f[1] = fp::ee::mul(c.fcr31, c.f[6], c.f[2]);
             c.f[0] = fp::ee::mul(c.fcr31, c.f[6], c.f[0]);
-            st32((reg(c, a1) + 80u), c.f[1]);
-            st32((reg(c, v0) + 80u), c.f[0]);
-            c.f[2] = ld32((sp0 + 80u));
-            c.f[1] = ld32((sp0 + 84u));
-            c.f[0] = ld32((sp0 + 88u));
-            st32((sp0 + 48u), c.f[2]);
-            st32((sp0 + 52u), c.f[1]);
-            st32((sp0 + 56u), c.f[0]);
+            st32(reg(c, a1) + 80u, c.f[1]);
+            st32(reg(c, v0) + 80u, c.f[0]);
+            c.f[2] = ld32(sp0 + 80u);
+            c.f[1] = ld32(sp0 + 84u);
+            c.f[0] = ld32(sp0 + 88u);
+            st32(sp0 + 48u, c.f[2]);
+            st32(sp0 + 52u, c.f[1]);
+            st32(sp0 + 56u, c.f[0]);
             c.budget -= 29;
         }
     }
     c.budget -= 2;
-    li(c, a0, sp0 + 48u); CALL(0x00323550u, 0x00145A38u);
+    li(c, a0, sp0 + 48u); CALL(fn::vec4_length_00323550, 0x00145A38u);
     c.f[12] = c.f[0];
     li(c, a0, sp0 + 32u);
     c.budget -= 4;
-    li(c, a1, sp0 + 48u); CALL(0x00323890u, 0x00145A48u);
-    ld128((sp0 + 32u) & ~15u, c.r[a0]);
-    c.r[v1].sd[0] = sx(0x3F800000u);
-    st128((sp0 + 48u) & ~15u, c.r[a0]);
-    st32((reg(c, s0)), 0u);
-    st32((reg(c, s0) + 4u), 0u);
-    st32((reg(c, s0) + 8u), 0u);
-    st32((reg(c, s0) + 12u), reg(c, v1));
-    ld128((sp0 + 48u) & ~15u, c.r[v1]);
+    li(c, a1, sp0 + 48u); CALL(fn::vec4_divide_00323890, 0x00145A48u);
+    ld128(align16(sp0 + 32u), c.r[a0]);
+    c.r[v1].sd[0] = sx(f32(1.0f));
+    st128(align16(sp0 + 48u), c.r[a0]);
+    st32(reg(c, s0), 0u);
+    st32(reg(c, s0) + 4u, 0u);
+    st32(reg(c, s0) + 8u, 0u);
+    st32(reg(c, s0) + 12u, reg(c, v1));
+    ld128(align16(sp0 + 48u), c.r[v1]);
     c.budget -= 10;
-    st128((reg(c, s0)) & ~15u, c.r[v1]);
-    c.r[ra].d[0] = ld64((sp0 + 16u));
-    ld128((sp0) & ~15u, c.r[s0]);
+    st128(align16(reg(c, s0)), c.r[v1]);
+    c.r[ra].d[0] = ld64(sp0 + 16u);
+    ld128(align16(sp0), c.r[s0]);
     c.budget -= 4;
-    { const std::uint32_t to = reg(c, ra); li(c, sp, reg(c, sp) + 96u);  c.pc = to; return true; }
+    RETURN_FRAME(96);
 }
 
 // ---- bloque 43 ---------------------------------------------------------------------------------------------------------
 
-// FUN_00145C40(a0, a1, f12): d = *a0 - *a1 por componente (x, y, z) en sp+160 con w = 1.0, y f20 = FUN_00323E30(sp+160). Si f12 < f20: llama
-// FUN_00322CE0(sp+304) dos veces, copia la Vec4 *a0 a sp+352 y sp+144, arma una Vec4 (0, -1.0, 0, 1.0) en sp+272 y llama FUN_00145610(sp+304,
-// sp+144, a1, sp+272); luego FUN_00137CA0(sp+80, sp+304), FUN_00145530(sp+80), FUN_00145500(r), FUN_00137CA0(sp+176, sp+80), FUN_003239D0(sp+256,
+// object_offset_vec3_by_distance_00145C40(a0, a1, f12): d = *a0 - *a1 por componente (x, y, z) en sp+160 con w = 1.0, y f20 = vec3_length_00323E30(sp+160). Si f12 < f20: llama
+// mat4_set_identity_00322CE0(sp+304) dos veces, copia la Vec4 *a0 a sp+352 y sp+144, arma una Vec4 (0, -1.0, 0, 1.0) en sp+272 y llama math_matrix_build_look_direction_basis_00145610(sp+304,
+// sp+144, a1, sp+272); luego mat4_copy_00137CA0(sp+80, sp+304), get_address_at_offset_48_00145530(sp+80), vec4_set_origin_00145500(r), mat4_copy_00137CA0(sp+176, sp+80), vec4_transform_mat4_003239D0(sp+256,
 // sp+240, sp+176) con sp+240 = (0, 0, f20 - f12, 1.0) y suma las componentes x, y, z de sp+256 a *a0 (floats con la FPU). Devuelve 1 si f12 < f20,
 // si no 0. Evidencia: traduccion. Confianza: baja.
 bool object_offset_vec3_by_distance(Cpu &c, std::uint32_t depth) {
     enter(c, 368, 64);
-    li(c, v0, 0x3F800000u);
+    li(c, v0, f32(1.0f));
     c.f[4] = ld32(reg(c, a1) + 8u);
     save(c, s2, 48);
     c.f[2] = ld32(reg(c, a1) + 4u);
@@ -832,7 +832,7 @@ bool object_offset_vec3_by_distance(Cpu &c, std::uint32_t depth) {
     st32(t + 164u, c.f[2]);
     c.budget -= 27;
     st32(t + 160u, c.f[0]);
-    CALL(0x00323E30u, 0x00145CACu);
+    CALL(fn::vec3_length_00323E30, 0x00145CACu);
     c.f[20] = c.f[0];
     fpu_compare(c, fp::key(c.f[21]) < fp::key(c.f[20]));
     c.budget -= 4;
@@ -840,13 +840,13 @@ bool object_offset_vec3_by_distance(Cpu &c, std::uint32_t depth) {
         li(c, a0, t + 304u);
         c.budget -= 3;
         li(c, s0, 1u);
-        CALL(0x00322CE0u, 0x00145CD0u);
+        CALL(fn::mat4_set_identity_00322CE0, 0x00145CD0u);
         c.budget -= 2;
         li(c, a0, t + 304u);
-        CALL(0x00322CE0u, 0x00145CD8u);
-        ld128(reg(c, s1) & ~15u, c.r[t0]);
-        li(c, v0, 0x3F800000u);
-        li(c, v1, 0xBF800000u);
+        CALL(fn::mat4_set_identity_00322CE0, 0x00145CD8u);
+        ld128(align16(reg(c, s1)), c.r[t0]);
+        li(c, v0, f32(1.0f));
+        li(c, v1, f32(-1.0f));
         move(c, a2, s2);
         li(c, a0, t + 304u);
         li(c, a1, t + 144u);
@@ -856,29 +856,29 @@ bool object_offset_vec3_by_distance(Cpu &c, std::uint32_t depth) {
         st32(t + 148u, 0u);
         st32(t + 152u, 0u);
         st32(t + 276u, reg(c, v1));
-        st128((t + 352u) & ~15u, c.r[t0]);
+        st128(align16(t + 352u), c.r[t0]);
         st32(t + 284u, reg(c, v0));
-        st128((t + 144u) & ~15u, c.r[t0]);
+        st128(align16(t + 144u), c.r[t0]);
         st32(t + 272u, 0u);
         c.budget -= 18;
         st32(t + 280u, 0u);
-        CALL(0x00145610u, 0x00145D20u);
+        CALL(fn::math_matrix_build_look_direction_basis_00145610, 0x00145D20u);
         li(c, a0, t + 80u);
         c.budget -= 3;
         li(c, a1, t + 304u);
-        CALL(0x00137CA0u, 0x00145D2Cu);
+        CALL(fn::mat4_copy_00137CA0, 0x00145D2Cu);
         c.budget -= 2;
         li(c, a0, t + 80u);
-        CALL(0x00145530u, 0x00145D34u);
+        CALL(fn::get_address_at_offset_48_00145530, 0x00145D34u);
         c.budget -= 2;
         move(c, a0, v0);
-        CALL(0x00145500u, 0x00145D3Cu);
+        CALL(fn::vec4_set_origin_00145500, 0x00145D3Cu);
         li(c, a0, t + 176u);
         c.budget -= 3;
         li(c, a1, t + 80u);
-        CALL(0x00137CA0u, 0x00145D48u);
+        CALL(fn::mat4_copy_00137CA0, 0x00145D48u);
         c.f[0] = fp::ee::sub(c.fcr31, c.f[20], c.f[21]);
-        li(c, v0, 0x3F800000u);
+        li(c, v0, f32(1.0f));
         st32(t + 252u, reg(c, v0));
         li(c, a0, t + 256u);
         li(c, a1, t + 240u);
@@ -887,15 +887,15 @@ bool object_offset_vec3_by_distance(Cpu &c, std::uint32_t depth) {
         st32(t + 248u, c.f[0]);
         c.budget -= 10;
         st32(t + 244u, 0u);
-        CALL(0x003239D0u, 0x00145D70u);
-        li(c, v0, 0x3F800000u);
+        CALL(fn::vec4_transform_mat4_003239D0, 0x00145D70u);
+        li(c, v0, f32(1.0f));
         st32(t + 288u, 0u);
         st32(t + 300u, reg(c, v0));
         c.f[3] = ld32(reg(c, s1));
-        ld128((t + 256u) & ~15u, c.r[v0]);
+        ld128(align16(t + 256u), c.r[v0]);
         st32(t + 292u, 0u);
         st32(t + 296u, 0u);
-        st128((t + 288u) & ~15u, c.r[v0]);
+        st128(align16(t + 288u), c.r[v0]);
         c.f[2] = ld32(t + 288u);
         c.f[1] = ld32(t + 292u);
         c.f[0] = ld32(t + 296u);
@@ -928,13 +928,13 @@ bool object_offset_vec3_by_distance(Cpu &c, std::uint32_t depth) {
 
 // ---- bloque 44 ---------------------------------------------------------------------------------------------------------
 
-// FUN_001460A0(a0, a1, f12, f13): como FUN_00145C40 con tres diferencias vistas en la traduccion: f21 = f12 + f13, la condicion es f20 < f21 (f20 = FUN_00323E30 de
-// *a0 - *a1) y sp+248 recibe el negativo de (f21 - f20) en vez de (f20 - f12). Si se cumple, repite la misma cadena de llamadas (FUN_00322CE0 x2, FUN_00145610,
-// FUN_00137CA0, FUN_00145530, FUN_00145500, FUN_00137CA0, FUN_003239D0) y suma el Vec3 resultante a *a0. Devuelve 1 si se cumple, si no 0.
+// object_offset_vec3_by_negative_distance_001460A0(a0, a1, f12, f13): como object_offset_vec3_by_distance_00145C40 con tres diferencias vistas en la traduccion: f21 = f12 + f13, la condicion es f20 < f21 (f20 = vec3_length_00323E30 de
+// *a0 - *a1) y sp+248 recibe el negativo de (f21 - f20) en vez de (f20 - f12). Si se cumple, repite la misma cadena de llamadas (mat4_set_identity_00322CE0 x2, math_matrix_build_look_direction_basis_00145610,
+// mat4_copy_00137CA0, get_address_at_offset_48_00145530, vec4_set_origin_00145500, mat4_copy_00137CA0, vec4_transform_mat4_003239D0) y suma el Vec3 resultante a *a0. Devuelve 1 si se cumple, si no 0.
 // Evidencia: traduccion. Confianza: baja.
 bool object_offset_vec3_by_negative_distance(Cpu &c, std::uint32_t depth) {
     enter(c, 368, 64);
-    li(c, v0, 0x3F800000u);
+    li(c, v0, f32(1.0f));
     c.f[4] = ld32(reg(c, a1) + 8u);
     save(c, s2, 48);
     c.f[2] = ld32(reg(c, a1) + 4u);
@@ -960,7 +960,7 @@ bool object_offset_vec3_by_negative_distance(Cpu &c, std::uint32_t depth) {
     st32(t + 164u, c.f[2]);
     c.budget -= 27;
     st32(t + 160u, c.f[0]);
-    CALL(0x00323E30u, 0x0014610Cu);
+    CALL(fn::vec3_length_00323E30, 0x0014610Cu);
     c.f[20] = c.f[0];
     fpu_compare(c, fp::key(c.f[20]) < fp::key(c.f[21]));
     c.budget -= 4;
@@ -968,13 +968,13 @@ bool object_offset_vec3_by_negative_distance(Cpu &c, std::uint32_t depth) {
         li(c, a0, t + 304u);
         c.budget -= 3;
         li(c, s0, 1u);
-        CALL(0x00322CE0u, 0x00146130u);
+        CALL(fn::mat4_set_identity_00322CE0, 0x00146130u);
         c.budget -= 2;
         li(c, a0, t + 304u);
-        CALL(0x00322CE0u, 0x00146138u);
-        ld128(reg(c, s1) & ~15u, c.r[t0]);
-        li(c, v0, 0x3F800000u);
-        li(c, v1, 0xBF800000u);
+        CALL(fn::mat4_set_identity_00322CE0, 0x00146138u);
+        ld128(align16(reg(c, s1)), c.r[t0]);
+        li(c, v0, f32(1.0f));
+        li(c, v1, f32(-1.0f));
         move(c, a2, s2);
         li(c, a0, t + 304u);
         li(c, a1, t + 144u);
@@ -984,30 +984,30 @@ bool object_offset_vec3_by_negative_distance(Cpu &c, std::uint32_t depth) {
         st32(t + 148u, 0u);
         st32(t + 152u, 0u);
         st32(t + 276u, reg(c, v1));
-        st128((t + 352u) & ~15u, c.r[t0]);
+        st128(align16(t + 352u), c.r[t0]);
         st32(t + 284u, reg(c, v0));
-        st128((t + 144u) & ~15u, c.r[t0]);
+        st128(align16(t + 144u), c.r[t0]);
         st32(t + 272u, 0u);
         c.budget -= 18;
         st32(t + 280u, 0u);
-        CALL(0x00145610u, 0x00146180u);
+        CALL(fn::math_matrix_build_look_direction_basis_00145610, 0x00146180u);
         li(c, a0, t + 80u);
         c.budget -= 3;
         li(c, a1, t + 304u);
-        CALL(0x00137CA0u, 0x0014618Cu);
+        CALL(fn::mat4_copy_00137CA0, 0x0014618Cu);
         c.budget -= 2;
         li(c, a0, t + 80u);
-        CALL(0x00145530u, 0x00146194u);
+        CALL(fn::get_address_at_offset_48_00145530, 0x00146194u);
         c.budget -= 2;
         move(c, a0, v0);
-        CALL(0x00145500u, 0x0014619Cu);
+        CALL(fn::vec4_set_origin_00145500, 0x0014619Cu);
         li(c, a0, t + 176u);
         c.budget -= 3;
         li(c, a1, t + 80u);
-        CALL(0x00137CA0u, 0x001461A8u);
+        CALL(fn::mat4_copy_00137CA0, 0x001461A8u);
         c.f[0] = fp::ee::sub(c.fcr31, c.f[21], c.f[20]);
         c.f[0] = c.f[0] ^ fp::kSign;
-        li(c, v0, 0x3F800000u);
+        li(c, v0, f32(1.0f));
         st32(t + 252u, reg(c, v0));
         li(c, a0, t + 256u);
         li(c, a1, t + 240u);
@@ -1016,15 +1016,15 @@ bool object_offset_vec3_by_negative_distance(Cpu &c, std::uint32_t depth) {
         st32(t + 244u, 0u);
         c.budget -= 11;
         st32(t + 248u, c.f[0]);
-        CALL(0x003239D0u, 0x001461D4u);
-        li(c, v0, 0x3F800000u);
+        CALL(fn::vec4_transform_mat4_003239D0, 0x001461D4u);
+        li(c, v0, f32(1.0f));
         st32(t + 288u, 0u);
         st32(t + 300u, reg(c, v0));
         c.f[3] = ld32(reg(c, s1));
-        ld128((t + 256u) & ~15u, c.r[v0]);
+        ld128(align16(t + 256u), c.r[v0]);
         st32(t + 292u, 0u);
         st32(t + 296u, 0u);
-        st128((t + 288u) & ~15u, c.r[v0]);
+        st128(align16(t + 288u), c.r[v0]);
         c.f[2] = ld32(t + 288u);
         c.f[1] = ld32(t + 292u);
         c.f[0] = ld32(t + 296u);
@@ -1056,146 +1056,146 @@ bool object_offset_vec3_by_negative_distance(Cpu &c, std::uint32_t depth) {
 }
 
 // FUN_00146840: traduccion mecanica (etiquetas, saltos, delay slots y presupuesto de ciclos como en la traduccion). Llama a: 11CF48, 323B10, 323C30, 323CF0, 323DD0. Evidencia: traduccion. Confianza: baja.
-bool vec_func_00146840(Cpu &c, std::uint32_t depth) {
-    [[maybe_unused]] auto sx = [](std::uint32_t v) { return static_cast<std::int64_t>(static_cast<std::int32_t>(v)); };
+bool math_test_sphere_against_triangle_00146840(Cpu &c, std::uint32_t depth) {
+    [[maybe_unused]] auto sx = [](std::uint32_t v) { return i64(i32(v)); };
     std::uint32_t sp0 = 0;
     li(c, sp, reg(c, sp) - 528u); sp0 = reg(c, sp);
-    st64((sp0 + 160u), c.r[ra].d[0]);
-    st128((sp0 + 144u) & ~15u, c.r[s8]);
-    st128((sp0 + 128u) & ~15u, c.r[s7]);
-    st128((sp0 + 112u) & ~15u, c.r[s6]);
-    st128((sp0 + 96u) & ~15u, c.r[s5]);
-    st128((sp0 + 80u) & ~15u, c.r[s4]);
-    st128((sp0 + 64u) & ~15u, c.r[s3]);
-    c.r[s4].d[0] = c.r[a0].d[0] + 0ull;
-    st128((sp0 + 48u) & ~15u, c.r[s2]);
-    c.r[s3].d[0] = c.r[a1].d[0] + 0ull;
-    st128((sp0 + 32u) & ~15u, c.r[s1]);
+    st64(sp0 + 160u, c.r[ra].d[0]);
+    st128(align16(sp0 + 144u), c.r[s8]);
+    st128(align16(sp0 + 128u), c.r[s7]);
+    st128(align16(sp0 + 112u), c.r[s6]);
+    st128(align16(sp0 + 96u), c.r[s5]);
+    st128(align16(sp0 + 80u), c.r[s4]);
+    st128(align16(sp0 + 64u), c.r[s3]);
+    c.r[s4].d[0] = c.r[a0].d[0];
+    st128(align16(sp0 + 48u), c.r[s2]);
+    c.r[s3].d[0] = c.r[a1].d[0];
+    st128(align16(sp0 + 32u), c.r[s1]);
     li(c, a0, reg(c, s4) + 48u);
-    st128((sp0 + 16u) & ~15u, c.r[s0]);
-    c.r[a1].d[0] = c.r[s4].d[0] + 0ull;
-    st32((sp0 + 4u), c.f[21]);
-    st32((sp0 + 188u), reg(c, a2));
+    st128(align16(sp0 + 16u), c.r[s0]);
+    c.r[a1].d[0] = c.r[s4].d[0];
+    st32(sp0 + 4u, c.f[21]);
+    st32(sp0 + 188u, reg(c, a2));
     c.f[21] = c.f[12];
     c.budget -= 20;
-    st32((sp0), c.f[20]); CALL(0x00323DD0u, 0x00146890u);
+    st32(sp0, c.f[20]); CALL(fn::vec3_dot_00323DD0, 0x00146890u);
     c.f[20] = c.f[0];
-    c.r[a0].d[0] = c.r[s3].d[0] + 0ull;
+    c.r[a0].d[0] = c.r[s3].d[0];
     c.budget -= 4;
-    li(c, a1, reg(c, s4) + 48u); CALL(0x00323DD0u, 0x001468A0u);
+    li(c, a1, reg(c, s4) + 48u); CALL(fn::vec3_dot_00323DD0, 0x001468A0u);
     c.f[1] = c.f[20] ^ fp::kSign;
     c.f[20] = fp::ee::add(c.fcr31, c.f[1], c.f[0]);
     c.budget -= 4;
-    c.f[12] = c.f[20]; CALL(0x0011CF48u, 0x001468B0u);
+    c.f[12] = c.f[20]; CALL(fn::libm_fabsf_0011CF48, 0x001468B0u);
     fpu_compare(c, fp::key(c.f[0]) < fp::key(c.f[21]));
     c.budget -= 3;
-    { const bool t = !(c.fcr31 & kFpuCondition); c.r[v0].d[0] = 0ull + static_cast<std::uint64_t>(1ll);
+    { const bool t = !(c.fcr31 & kFpuCondition); c.r[v0].d[0] = 1ull;
         if (!t) {
-            c.r[v0].d[0] = 0ull + 0ull;
+            c.r[v0].d[0] = 0ull;
             c.budget -= 1;
         }
     }
     c.budget -= 2;
     if (c.r[v0].d[0] != 0ull) {
         c.budget -= 2;
-        c.r[v0].d[0] = 0ull + 0ull;
+        c.r[v0].d[0] = 0ull;
     } else {
-        c.r[v0].sd[0] = sx(0x3F800000u);
-        st32((sp0 + 464u), 0u);
-        st32((sp0 + 468u), 0u);
-        c.r[s8].d[0] = 0ull + 0ull;
-        st32((sp0 + 472u), 0u);
-        c.r[s2].d[0] = 0ull + 0ull;
-        st32((sp0 + 476u), reg(c, v0));
-        st32((sp0 + 480u), 0u);
-        st32((sp0 + 484u), 0u);
-        st32((sp0 + 488u), 0u);
-        st32((sp0 + 492u), reg(c, v0));
-        st32((sp0 + 508u), reg(c, v0));
-        st32((sp0 + 496u), 0u);
-        st32((sp0 + 500u), 0u);
-        st32((sp0 + 504u), 0u);
+        c.r[v0].sd[0] = sx(f32(1.0f));
+        st32(sp0 + 464u, 0u);
+        st32(sp0 + 468u, 0u);
+        c.r[s8].d[0] = 0ull;
+        st32(sp0 + 472u, 0u);
+        c.r[s2].d[0] = 0ull;
+        st32(sp0 + 476u, reg(c, v0));
+        st32(sp0 + 480u, 0u);
+        st32(sp0 + 484u, 0u);
+        st32(sp0 + 488u, 0u);
+        st32(sp0 + 492u, reg(c, v0));
+        st32(sp0 + 508u, reg(c, v0));
+        st32(sp0 + 496u, 0u);
+        st32(sp0 + 500u, 0u);
+        st32(sp0 + 504u, 0u);
         c.budget -= 15;
         { bool again;
         do {
             c.r[s1].d[0] = c.r[s2].d[0] & 65535ull;
-            li(c, v0, 0u + 3u);
+            li(c, v0, 3u);
             li(c, s5, reg(c, s1) << 4);
             li(c, v1, reg(c, s1) + 1u);
             li(c, s0, reg(c, s4) + reg(c, s5));
             li(c, s6, reg(c, s0) + 8u);
             mmi::div(c, 0, reg(c, v1), reg(c, v0));
             c.r[a0].d[0] = c.hi.d[0];
-            c.r[v1].sd[0] = sx(0x3F800000u);
+            c.r[v1].sd[0] = sx(f32(1.0f));
             li(c, v0, sp0 + 428u);
             li(c, a2, reg(c, s4) + 48u);
-            st32((reg(c, v0)), reg(c, v1));
-            c.f[2] = ld32((reg(c, s0) + 4u));
+            st32(reg(c, v0), reg(c, v1));
+            c.f[2] = ld32(reg(c, s0) + 4u);
             li(c, v1, reg(c, a0) << 4);
             li(c, v0, reg(c, s5) + sp0);
             li(c, v1, reg(c, s4) + reg(c, v1));
             li(c, a1, reg(c, v0) + 464u);
-            c.f[3] = ld32((reg(c, v1) + 4u));
+            c.f[3] = ld32(reg(c, v1) + 4u);
             li(c, v0, sp0 + 420u);
-            c.f[4] = ld32((reg(c, s0) + 8u));
+            c.f[4] = ld32(reg(c, s0) + 8u);
             li(c, a0, sp0 + 192u);
-            c.f[5] = ld32((reg(c, v1) + 8u));
+            c.f[5] = ld32(reg(c, v1) + 8u);
             li(c, s7, reg(c, s0) + 4u);
-            c.f[1] = ld32((reg(c, v1)));
-            c.f[0] = ld32((reg(c, s0)));
+            c.f[1] = ld32(reg(c, v1));
+            c.f[0] = ld32(reg(c, s0));
             c.f[2] = fp::ee::sub(c.fcr31, c.f[3], c.f[2]);
             c.f[0] = fp::ee::sub(c.fcr31, c.f[1], c.f[0]);
-            st32((reg(c, v0)), c.f[2]);
+            st32(reg(c, v0), c.f[2]);
             c.f[4] = fp::ee::sub(c.fcr31, c.f[5], c.f[4]);
             li(c, v0, sp0 + 424u);
-            st32((sp0 + 416u), c.f[0]);
-            st32((reg(c, v0)), c.f[4]);
-            ld128((sp0 + 416u) & ~15u, c.r[v0]);
+            st32(sp0 + 416u, c.f[0]);
+            st32(reg(c, v0), c.f[4]);
+            ld128(align16(sp0 + 416u), c.r[v0]);
             c.budget -= 35;
-            st128((reg(c, a1)) & ~15u, c.r[v0]); CALL(0x00323CF0u, 0x00146998u);
-            c.f[2] = ld32((reg(c, s7)));
+            st128(align16(reg(c, a1)), c.r[v0]); CALL(fn::vec3_cross_00323CF0, 0x00146998u);
+            c.f[2] = ld32(reg(c, s7));
             li(c, v0, sp0 + 452u);
-            c.f[3] = ld32((reg(c, s3) + 4u));
-            st32((reg(c, v0)), 0u);
-            c.f[4] = ld32((reg(c, s6)));
+            c.f[3] = ld32(reg(c, s3) + 4u);
+            st32(reg(c, v0), 0u);
+            c.f[4] = ld32(reg(c, s6));
             li(c, v0, sp0 + 456u);
-            c.f[5] = ld32((reg(c, s3) + 8u));
-            st32((reg(c, v0)), 0u);
-            c.f[0] = ld32((reg(c, s0)));
-            c.r[a0].sd[0] = sx(0x3F800000u);
-            c.f[1] = ld32((reg(c, s3)));
+            c.f[5] = ld32(reg(c, s3) + 8u);
+            st32(reg(c, v0), 0u);
+            c.f[0] = ld32(reg(c, s0));
+            c.r[a0].sd[0] = sx(f32(1.0f));
+            c.f[1] = ld32(reg(c, s3));
             li(c, v0, sp0 + 460u);
-            st32((reg(c, v0)), reg(c, a0));
+            st32(reg(c, v0), reg(c, a0));
             li(c, a1, sp0 + 400u);
             li(c, v0, sp0 + 412u);
-            ld128((sp0 + 192u) & ~15u, c.r[v1]);
-            st32((reg(c, v0)), reg(c, a0));
+            ld128(align16(sp0 + 192u), c.r[v1]);
+            st32(reg(c, v0), reg(c, a0));
             c.f[2] = fp::ee::sub(c.fcr31, c.f[3], c.f[2]);
             li(c, v0, sp0 + 404u);
-            st32((sp0 + 448u), 0u);
+            st32(sp0 + 448u, 0u);
             li(c, a0, sp0 + 448u);
             c.f[0] = fp::ee::sub(c.fcr31, c.f[1], c.f[0]);
-            st128((sp0 + 448u) & ~15u, c.r[v1]);
-            st32((reg(c, v0)), c.f[2]);
+            st128(align16(sp0 + 448u), c.r[v1]);
+            st32(reg(c, v0), c.f[2]);
             c.f[4] = fp::ee::sub(c.fcr31, c.f[5], c.f[4]);
             li(c, v0, sp0 + 408u);
-            st32((sp0 + 400u), c.f[0]);
+            st32(sp0 + 400u, c.f[0]);
             c.budget -= 29;
-            st32((reg(c, v0)), c.f[4]); CALL(0x00323DD0u, 0x00146A0Cu);
+            st32(reg(c, v0), c.f[4]); CALL(fn::vec3_dot_00323DD0, 0x00146A0Cu);
             c.f[1] = 0u;
             fpu_compare(c, fp::key(c.f[0]) < fp::key(c.f[1]));
             c.budget -= 5;
             if ((c.fcr31 & kFpuCondition) == 0) {
-                c.r[s8].d[0] = 0ull + static_cast<std::uint64_t>(1ll);
+                c.r[s8].d[0] = 1ull;
                 c.budget -= 2;
             }
             li(c, v0, reg(c, s5) + sp0);
             li(c, v1, reg(c, v0) + 464u);
-            c.f[3] = ld32((reg(c, v1) + 4u));
+            c.f[3] = ld32(reg(c, v1) + 4u);
             c.r[v0].sd[0] = sx(0x38D10000u);
-            c.f[2] = ld32((reg(c, v1)));
+            c.f[2] = ld32(reg(c, v1));
             c.r[v0].d[0] = c.r[v0].d[0] | 46871ull;
-            c.f[1] = ld32((reg(c, v1) + 8u));
+            c.f[1] = ld32(reg(c, v1) + 8u);
             c.f[0] = reg(c, v0);
             c.facc = fp::ee::mul(c.fcr31, c.f[3], c.f[3]);
             c.facc = fp::ee::madd(c.fcr31, c.facc, c.f[2], c.f[2]);
@@ -1211,20 +1211,20 @@ bool vec_func_00146840(Cpu &c, std::uint32_t depth) {
             li(c, v1, reg(c, v1) + 512u);
             li(c, v0, reg(c, v0) + sp0);
             li(c, s0, reg(c, v0) + 464u);
-            c.r[v0].sd[0] = sx(0x3F800000u);
-            c.r[a1].d[0] = c.r[s0].d[0] + 0ull;
+            c.r[v0].sd[0] = sx(f32(1.0f));
+            c.r[a1].d[0] = c.r[s0].d[0];
             c.f[0] = reg(c, v0);
-            st32((reg(c, v1)), c.f[1]);
+            st32(reg(c, v1), c.f[1]);
             c.f[12] = fp::ee::div(c.fcr31, c.f[0], c.f[1]);
             c.budget -= 20;
-            CALL(0x00323B10u, 0x00146AB0u);
-            ld128((sp0 + 368u) & ~15u, c.r[v1]);
+            CALL(fn::vec4_scale_00323B10, 0x00146AB0u);
+            ld128(align16(sp0 + 368u), c.r[v1]);
             li(c, v0, reg(c, s2) + 1u);
             c.r[s2].d[0] = c.r[v0].d[0] & 65535ull;
             c.r[v0].d[0] = c.r[s2].sd[0] < 3ll ? 1ull : 0ull;
             c.budget -= 6;
-            again = c.r[v0].d[0] != 0ull; st128((reg(c, s0)) & ~15u, c.r[v1]);
-            if (again) { if (c.budget < 0 && preempt(c)) { c.pc = 0x0014690Cu | kUnwind; return true; } }
+            again = c.r[v0].d[0] != 0ull; st128(align16(reg(c, s0)), c.r[v1]);
+            if (again) { YIELD_AT(0x0014690Cu); }
         } while (again); }
         c.r[v0].d[0] = c.r[s8].d[0] & 255ull;
         c.budget -= 3;
@@ -1232,82 +1232,82 @@ bool vec_func_00146840(Cpu &c, std::uint32_t depth) {
             li(c, a1, reg(c, s4) + 48u);
             li(c, a0, sp0 + 320u);
             c.budget -= 4;
-            c.f[12] = c.f[20]; CALL(0x00323B10u, 0x00146CB8u);
-            ld128((sp0 + 320u) & ~15u, c.r[v1]);
-            c.r[v0].sd[0] = sx(0x3F800000u);
-            st32((sp0 + 336u), 0u);
-            c.f[5] = ld32((reg(c, s3) + 8u));
-            st32((sp0 + 340u), 0u);
-            c.f[3] = ld32((reg(c, s3) + 4u));
-            st32((sp0 + 344u), 0u);
-            c.f[1] = ld32((reg(c, s3)));
-            st32((sp0 + 348u), reg(c, v0));
-            st32((sp0 + 364u), reg(c, v0));
-            st128((sp0 + 336u) & ~15u, c.r[v1]);
-            li(c, v0, 0u + 1u);
-            c.f[4] = ld32((sp0 + 344u));
-            li(c, v1, ld32((sp0 + 188u)));
-            c.f[2] = ld32((sp0 + 340u));
-            c.f[0] = ld32((sp0 + 336u));
+            c.f[12] = c.f[20]; CALL(fn::vec4_scale_00323B10, 0x00146CB8u);
+            ld128(align16(sp0 + 320u), c.r[v1]);
+            c.r[v0].sd[0] = sx(f32(1.0f));
+            st32(sp0 + 336u, 0u);
+            c.f[5] = ld32(reg(c, s3) + 8u);
+            st32(sp0 + 340u, 0u);
+            c.f[3] = ld32(reg(c, s3) + 4u);
+            st32(sp0 + 344u, 0u);
+            c.f[1] = ld32(reg(c, s3));
+            st32(sp0 + 348u, reg(c, v0));
+            st32(sp0 + 364u, reg(c, v0));
+            st128(align16(sp0 + 336u), c.r[v1]);
+            li(c, v0, 1u);
+            c.f[4] = ld32(sp0 + 344u);
+            li(c, v1, ld32(sp0 + 188u));
+            c.f[2] = ld32(sp0 + 340u);
+            c.f[0] = ld32(sp0 + 336u);
             c.f[4] = fp::ee::sub(c.fcr31, c.f[5], c.f[4]);
             c.f[2] = fp::ee::sub(c.fcr31, c.f[3], c.f[2]);
             c.f[0] = fp::ee::sub(c.fcr31, c.f[1], c.f[0]);
-            st32((sp0 + 360u), c.f[4]);
-            st32((sp0 + 356u), c.f[2]);
-            st32((sp0 + 352u), c.f[0]);
-            ld128((sp0 + 352u) & ~15u, c.r[a0]);
-            st128((reg(c, v1)) & ~15u, c.r[a0]);
-            c.f[0] = ld32((reg(c, gp) - 32668u));
+            st32(sp0 + 360u, c.f[4]);
+            st32(sp0 + 356u, c.f[2]);
+            st32(sp0 + 352u, c.f[0]);
+            ld128(align16(sp0 + 352u), c.r[a0]);
+            st128(align16(reg(c, v1)), c.r[a0]);
+            c.f[0] = ld32(reg(c, gp) - 32668u);
             c.budget -= 27;
-            st32((reg(c, v1) + 12u), c.f[0]);
-            c.r[ra].d[0] = ld64((sp0 + 160u));
-            c.f[21] = ld32((sp0 + 4u));
-            ld128((sp0 + 144u) & ~15u, c.r[s8]);
-            c.f[20] = ld32((sp0));
-            ld128((sp0 + 128u) & ~15u, c.r[s7]);
-            ld128((sp0 + 112u) & ~15u, c.r[s6]);
-            ld128((sp0 + 96u) & ~15u, c.r[s5]);
-            ld128((sp0 + 80u) & ~15u, c.r[s4]);
-            ld128((sp0 + 64u) & ~15u, c.r[s3]);
-            ld128((sp0 + 48u) & ~15u, c.r[s2]);
-            ld128((sp0 + 32u) & ~15u, c.r[s1]);
-            ld128((sp0 + 16u) & ~15u, c.r[s0]);
+            st32(reg(c, v1) + 12u, c.f[0]);
+            c.r[ra].d[0] = ld64(sp0 + 160u);
+            c.f[21] = ld32(sp0 + 4u);
+            ld128(align16(sp0 + 144u), c.r[s8]);
+            c.f[20] = ld32(sp0);
+            ld128(align16(sp0 + 128u), c.r[s7]);
+            ld128(align16(sp0 + 112u), c.r[s6]);
+            ld128(align16(sp0 + 96u), c.r[s5]);
+            ld128(align16(sp0 + 80u), c.r[s4]);
+            ld128(align16(sp0 + 64u), c.r[s3]);
+            ld128(align16(sp0 + 48u), c.r[s2]);
+            ld128(align16(sp0 + 32u), c.r[s1]);
+            ld128(align16(sp0 + 16u), c.r[s0]);
             c.budget -= 14;
-            { const std::uint32_t to = reg(c, ra); li(c, sp, reg(c, sp) + 528u);  c.pc = to; return true; }
+            RETURN_FRAME(528);
         }
         c.f[21] = fp::ee::mul(c.fcr31, c.f[21], c.f[21]);
-        c.r[s2].d[0] = 0ull + 0ull;
+        c.r[s2].d[0] = 0ull;
         li(c, s7, sp0 + 292u);
         li(c, s8, sp0 + 296u);
         c.budget -= 4;
 L_00146AE4:;
-        c.r[v1].sd[0] = sx(0x3F800000u);
+        c.r[v1].sd[0] = sx(f32(1.0f));
         li(c, v0, sp0 + 316u);
         c.r[s0].d[0] = c.r[s2].d[0] & 65535ull;
-        st32((reg(c, v0)), reg(c, v1));
+        st32(reg(c, v0), reg(c, v1));
         li(c, v0, reg(c, s0) << 4);
         li(c, a0, sp0 + 304u);
         li(c, v1, reg(c, s4) + reg(c, v0));
-        c.f[3] = ld32((reg(c, s3) + 4u));
+        c.f[3] = ld32(reg(c, s3) + 4u);
         li(c, v0, reg(c, v0) + sp0);
-        c.f[2] = ld32((reg(c, v1) + 4u));
+        c.f[2] = ld32(reg(c, v1) + 4u);
         li(c, s1, reg(c, v0) + 464u);
-        c.f[5] = ld32((reg(c, s3) + 8u));
+        c.f[5] = ld32(reg(c, s3) + 8u);
         li(c, v0, sp0 + 308u);
-        c.f[4] = ld32((reg(c, v1) + 8u));
+        c.f[4] = ld32(reg(c, v1) + 8u);
         li(c, s5, reg(c, v1) + 8u);
-        c.f[0] = ld32((reg(c, v1)));
+        c.f[0] = ld32(reg(c, v1));
         li(c, s6, reg(c, v1) + 4u);
-        c.f[1] = ld32((reg(c, s3)));
-        c.r[a1].d[0] = c.r[s1].d[0] + 0ull;
+        c.f[1] = ld32(reg(c, s3));
+        c.r[a1].d[0] = c.r[s1].d[0];
         c.f[2] = fp::ee::sub(c.fcr31, c.f[3], c.f[2]);
         c.f[0] = fp::ee::sub(c.fcr31, c.f[1], c.f[0]);
-        st32((reg(c, v0)), c.f[2]);
+        st32(reg(c, v0), c.f[2]);
         c.f[4] = fp::ee::sub(c.fcr31, c.f[5], c.f[4]);
         li(c, v0, sp0 + 312u);
-        st32((sp0 + 304u), c.f[0]);
+        st32(sp0 + 304u, c.f[0]);
         c.budget -= 27;
-        st32((reg(c, v0)), c.f[4]); CALL(0x00323DD0u, 0x00146B50u);
+        st32(reg(c, v0), c.f[4]); CALL(fn::vec3_dot_00323DD0, 0x00146B50u);
         c.f[20] = c.f[0];
         c.f[0] = 0u;
         fpu_compare(c, fp::key(c.f[20]) < fp::key(c.f[0]));
@@ -1315,61 +1315,61 @@ L_00146AE4:;
         { const bool t = (c.fcr31 & kFpuCondition) != 0;  if (t) { goto L_00146D24; } }
         li(c, v0, reg(c, s0) << 2);
         li(c, v0, reg(c, v0) + sp0);
-        c.f[0] = ld32((reg(c, v0) + 512u));
+        c.f[0] = ld32(reg(c, v0) + 512u);
         fpu_compare(c, fp::key(c.f[20]) <= fp::key(c.f[0]));
         c.budget -= 6;
         { const bool t = !(c.fcr31 & kFpuCondition);  if (t) { goto L_00146D24; } }
-        c.r[a1].d[0] = c.r[s1].d[0] + 0ull;
+        c.r[a1].d[0] = c.r[s1].d[0];
         li(c, a0, sp0 + 272u);
         c.budget -= 4;
-        c.f[12] = c.f[20]; CALL(0x00323B10u, 0x00146B90u);
-        c.r[v1].sd[0] = sx(0x3F800000u);
+        c.f[12] = c.f[20]; CALL(fn::vec4_scale_00323B10, 0x00146B90u);
+        c.r[v1].sd[0] = sx(f32(1.0f));
         li(c, v0, sp0 + 300u);
-        st32((reg(c, v0)), reg(c, v1));
+        st32(reg(c, v0), reg(c, v1));
         li(c, s0, reg(c, s0) << 4);
         li(c, v0, sp0 + 444u);
-        st32((sp0 + 288u), 0u);
-        st32((reg(c, v0)), reg(c, v1));
-        c.f[4] = ld32((reg(c, s3)));
+        st32(sp0 + 288u, 0u);
+        st32(reg(c, v0), reg(c, v1));
+        c.f[4] = ld32(reg(c, s3));
         li(c, v0, sp0 + 268u);
-        st32((reg(c, s7)), 0u);
-        st32((reg(c, v0)), reg(c, v1));
-        c.f[8] = ld32((reg(c, s3) + 8u));
+        st32(reg(c, s7), 0u);
+        st32(reg(c, v0), reg(c, v1));
+        c.f[8] = ld32(reg(c, s3) + 8u);
         li(c, v0, reg(c, s4) + reg(c, s0));
-        st32((reg(c, s8)), 0u);
-        c.f[0] = ld32((reg(c, v0)));
-        c.f[2] = ld32((reg(c, s5)));
-        c.f[6] = ld32((reg(c, s3) + 4u));
-        c.f[1] = ld32((reg(c, s6)));
-        ld128((sp0 + 272u) & ~15u, c.r[v0]);
-        st128((sp0 + 288u) & ~15u, c.r[v0]);
-        c.f[3] = ld32((sp0 + 288u));
+        st32(reg(c, s8), 0u);
+        c.f[0] = ld32(reg(c, v0));
+        c.f[2] = ld32(reg(c, s5));
+        c.f[6] = ld32(reg(c, s3) + 4u);
+        c.f[1] = ld32(reg(c, s6));
+        ld128(align16(sp0 + 272u), c.r[v0]);
+        st128(align16(sp0 + 288u), c.r[v0]);
+        c.f[3] = ld32(sp0 + 288u);
         li(c, v0, sp0 + 440u);
-        c.f[7] = ld32((reg(c, s8)));
-        c.f[5] = ld32((reg(c, s7)));
+        c.f[7] = ld32(reg(c, s8));
+        c.f[5] = ld32(reg(c, s7));
         c.f[3] = fp::ee::sub(c.fcr31, c.f[4], c.f[3]);
         c.f[7] = fp::ee::sub(c.fcr31, c.f[8], c.f[7]);
         c.f[0] = fp::ee::sub(c.fcr31, c.f[3], c.f[0]);
-        st32((reg(c, v0)), c.f[7]);
+        st32(reg(c, v0), c.f[7]);
         c.f[5] = fp::ee::sub(c.fcr31, c.f[6], c.f[5]);
         li(c, v0, sp0 + 264u);
         c.f[2] = fp::ee::sub(c.fcr31, c.f[7], c.f[2]);
-        st32((sp0 + 256u), c.f[0]);
-        st32((reg(c, v0)), c.f[2]);
+        st32(sp0 + 256u, c.f[0]);
+        st32(reg(c, v0), c.f[2]);
         li(c, v0, sp0 + 436u);
-        st32((reg(c, v0)), c.f[5]);
+        st32(reg(c, v0), c.f[5]);
         c.f[0] = fp::ee::sub(c.fcr31, c.f[5], c.f[1]);
         li(c, v0, sp0 + 260u);
-        st32((reg(c, v0)), c.f[0]);
-        ld128((sp0 + 256u) & ~15u, c.r[v0]);
-        st32((sp0 + 432u), c.f[3]);
-        st128((sp0 + 432u) & ~15u, c.r[v0]);
+        st32(reg(c, v0), c.f[0]);
+        ld128(align16(sp0 + 256u), c.r[v0]);
+        st32(sp0 + 432u, c.f[3]);
+        st128(align16(sp0 + 432u), c.r[v0]);
         li(c, v0, sp0 + 436u);
-        c.f[2] = ld32((reg(c, v0)));
-        c.f[0] = ld32((sp0 + 432u));
+        c.f[2] = ld32(reg(c, v0));
+        c.f[0] = ld32(sp0 + 432u);
         li(c, v0, sp0 + 440u);
         c.facc = fp::ee::mul(c.fcr31, c.f[2], c.f[2]);
-        c.f[1] = ld32((reg(c, v0)));
+        c.f[1] = ld32(reg(c, v0));
         c.facc = fp::ee::madd(c.fcr31, c.facc, c.f[0], c.f[0]);
         c.f[0] = fp::ee::madd(c.fcr31, c.facc, c.f[1], c.f[1]);
         fpu_compare(c, fp::key(c.f[0]) <= fp::key(c.f[21]));
@@ -1379,68 +1379,68 @@ L_00146AE4:;
         li(c, a0, sp0 + 208u);
         c.f[12] = c.f[20];
         c.budget -= 5;
-        li(c, a1, reg(c, v0) + 464u); CALL(0x00323B10u, 0x00146C74u);
+        li(c, a1, reg(c, v0) + 464u); CALL(fn::vec4_scale_00323B10, 0x00146C74u);
         li(c, a2, reg(c, s4) + reg(c, s0));
         li(c, a0, sp0 + 224u);
         c.budget -= 4;
-        li(c, a1, sp0 + 208u); CALL(0x00323C30u, 0x00146C84u);
-        ld128((sp0 + 224u) & ~15u, c.r[a0]);
-        li(c, v0, 0u + 1u);
-        li(c, v1, ld32((sp0 + 188u)));
-        st128((reg(c, v1)) & ~15u, c.r[a0]);
-        c.f[0] = ld32((reg(c, gp) - 32664u));
+        li(c, a1, sp0 + 208u); CALL(fn::vec4_add_00323C30, 0x00146C84u);
+        ld128(align16(sp0 + 224u), c.r[a0]);
+        li(c, v0, 1u);
+        li(c, v1, ld32(sp0 + 188u));
+        st128(align16(reg(c, v1)), c.r[a0]);
+        c.f[0] = ld32(reg(c, gp) - 32664u);
         c.budget -= 7;
-        st32((reg(c, v1) + 12u), c.f[0]);
-        c.r[ra].d[0] = ld64((sp0 + 160u));
-        c.f[21] = ld32((sp0 + 4u));
-        ld128((sp0 + 144u) & ~15u, c.r[s8]);
-        c.f[20] = ld32((sp0));
-        ld128((sp0 + 128u) & ~15u, c.r[s7]);
-        ld128((sp0 + 112u) & ~15u, c.r[s6]);
-        ld128((sp0 + 96u) & ~15u, c.r[s5]);
-        ld128((sp0 + 80u) & ~15u, c.r[s4]);
-        ld128((sp0 + 64u) & ~15u, c.r[s3]);
-        ld128((sp0 + 48u) & ~15u, c.r[s2]);
-        ld128((sp0 + 32u) & ~15u, c.r[s1]);
-        ld128((sp0 + 16u) & ~15u, c.r[s0]);
+        st32(reg(c, v1) + 12u, c.f[0]);
+        c.r[ra].d[0] = ld64(sp0 + 160u);
+        c.f[21] = ld32(sp0 + 4u);
+        ld128(align16(sp0 + 144u), c.r[s8]);
+        c.f[20] = ld32(sp0);
+        ld128(align16(sp0 + 128u), c.r[s7]);
+        ld128(align16(sp0 + 112u), c.r[s6]);
+        ld128(align16(sp0 + 96u), c.r[s5]);
+        ld128(align16(sp0 + 80u), c.r[s4]);
+        ld128(align16(sp0 + 64u), c.r[s3]);
+        ld128(align16(sp0 + 48u), c.r[s2]);
+        ld128(align16(sp0 + 32u), c.r[s1]);
+        ld128(align16(sp0 + 16u), c.r[s0]);
         c.budget -= 14;
-        { const std::uint32_t to = reg(c, ra); li(c, sp, reg(c, sp) + 528u);  c.pc = to; return true; }
+        RETURN_FRAME(528);
 L_00146CA0:;
         c.budget -= 2;
-        c.r[v0].d[0] = 0ull + 0ull;
-        c.r[ra].d[0] = ld64((sp0 + 160u));
-        c.f[21] = ld32((sp0 + 4u));
-        ld128((sp0 + 144u) & ~15u, c.r[s8]);
-        c.f[20] = ld32((sp0));
-        ld128((sp0 + 128u) & ~15u, c.r[s7]);
-        ld128((sp0 + 112u) & ~15u, c.r[s6]);
-        ld128((sp0 + 96u) & ~15u, c.r[s5]);
-        ld128((sp0 + 80u) & ~15u, c.r[s4]);
-        ld128((sp0 + 64u) & ~15u, c.r[s3]);
-        ld128((sp0 + 48u) & ~15u, c.r[s2]);
-        ld128((sp0 + 32u) & ~15u, c.r[s1]);
-        ld128((sp0 + 16u) & ~15u, c.r[s0]);
+        c.r[v0].d[0] = 0ull;
+        c.r[ra].d[0] = ld64(sp0 + 160u);
+        c.f[21] = ld32(sp0 + 4u);
+        ld128(align16(sp0 + 144u), c.r[s8]);
+        c.f[20] = ld32(sp0);
+        ld128(align16(sp0 + 128u), c.r[s7]);
+        ld128(align16(sp0 + 112u), c.r[s6]);
+        ld128(align16(sp0 + 96u), c.r[s5]);
+        ld128(align16(sp0 + 80u), c.r[s4]);
+        ld128(align16(sp0 + 64u), c.r[s3]);
+        ld128(align16(sp0 + 48u), c.r[s2]);
+        ld128(align16(sp0 + 32u), c.r[s1]);
+        ld128(align16(sp0 + 16u), c.r[s0]);
         c.budget -= 14;
-        { const std::uint32_t to = reg(c, ra); li(c, sp, reg(c, sp) + 528u);  c.pc = to; return true; }
+        RETURN_FRAME(528);
 L_00146D24:;
         li(c, v0, reg(c, s2) + 1u);
         c.r[s2].d[0] = c.r[v0].d[0] & 65535ull;
         c.r[v0].d[0] = c.r[s2].sd[0] < 3ll ? 1ull : 0ull;
         c.budget -= 5;
-        { const bool t = c.r[v0].d[0] != 0ull;  if (t) { if (c.budget < 0 && preempt(c)) { c.pc = 0x00146AE4u | kUnwind; return true; } goto L_00146AE4; } }
-        c.f[5] = ld32((reg(c, s3) + 8u));
-        c.r[a2].d[0] = 0ull + 0ull;
-        c.f[4] = ld32((reg(c, s3) + 4u));
-        li(c, v1, 0u + 1u);
-        c.f[3] = ld32((reg(c, s3)));
+        { const bool t = c.r[v0].d[0] != 0ull;  if (t) { YIELD_AT(0x00146AE4u); goto L_00146AE4; } }
+        c.f[5] = ld32(reg(c, s3) + 8u);
+        c.r[a2].d[0] = 0ull;
+        c.f[4] = ld32(reg(c, s3) + 4u);
+        li(c, v1, 1u);
+        c.f[3] = ld32(reg(c, s3));
         c.budget -= 5;
         for (;;) {
             c.r[a0].d[0] = c.r[a2].d[0] & 65535ull;
             li(c, a1, reg(c, a0) << 4);
             li(c, a0, reg(c, s4) + reg(c, a1));
-            c.f[1] = ld32((reg(c, a0) + 4u));
-            c.f[0] = ld32((reg(c, a0)));
-            c.f[2] = ld32((reg(c, a0) + 8u));
+            c.f[1] = ld32(reg(c, a0) + 4u);
+            c.f[0] = ld32(reg(c, a0));
+            c.f[2] = ld32(reg(c, a0) + 8u);
             c.f[1] = fp::ee::sub(c.fcr31, c.f[4], c.f[1]);
             c.f[0] = fp::ee::sub(c.fcr31, c.f[3], c.f[0]);
             c.facc = fp::ee::mul(c.fcr31, c.f[1], c.f[1]);
@@ -1449,9 +1449,9 @@ L_00146D24:;
             c.f[0] = fp::ee::madd(c.fcr31, c.facc, c.f[2], c.f[2]);
             fpu_compare(c, fp::key(c.f[0]) <= fp::key(c.f[21]));
             c.budget -= 15;
-            { const bool t = (c.fcr31 & kFpuCondition) != 0; c.r[v0].d[0] = c.r[v1].d[0] + 0ull;
+            { const bool t = (c.fcr31 & kFpuCondition) != 0; c.r[v0].d[0] = c.r[v1].d[0];
                 if (!t) {
-                    c.r[v0].d[0] = 0ull + 0ull;
+                    c.r[v0].d[0] = 0ull;
                     c.budget -= 1;
                 }
             }
@@ -1459,104 +1459,104 @@ L_00146D24:;
             c.budget -= 3;
             if (c.r[v0].d[0] == 0ull) {
                 li(c, v1, reg(c, s4) + reg(c, a1));
-                li(c, v0, 0u + 1u);
-                ld128((reg(c, v1)) & ~15u, c.r[a0]);
-                li(c, v1, ld32((sp0 + 188u)));
-                st128((reg(c, v1)) & ~15u, c.r[a0]);
-                c.f[0] = ld32((reg(c, gp) - 32660u));
+                li(c, v0, 1u);
+                ld128(align16(reg(c, v1)), c.r[a0]);
+                li(c, v1, ld32(sp0 + 188u));
+                st128(align16(reg(c, v1)), c.r[a0]);
+                c.f[0] = ld32(reg(c, gp) - 32660u);
                 c.budget -= 8;
-                st32((reg(c, v1) + 12u), c.f[0]);
+                st32(reg(c, v1) + 12u, c.f[0]);
             } else {
                 li(c, v0, reg(c, a2) + 1u);
                 c.r[a2].d[0] = c.r[v0].d[0] & 65535ull;
                 c.r[v0].d[0] = c.r[a2].sd[0] < 3ll ? 1ull : 0ull;
                 c.budget -= 5;
-                if (c.r[v0].d[0] != 0ull) { if (c.budget < 0 && preempt(c)) { c.pc = 0x00146D4Cu | kUnwind; return true; } continue; }
-                c.r[v0].d[0] = 0ull + 0ull;
+                if (c.r[v0].d[0] != 0ull) { YIELD_AT(0x00146D4Cu); continue; }
+                c.r[v0].d[0] = 0ull;
                 c.budget -= 1;
             }
             break;
         }
     }
-    c.r[ra].d[0] = ld64((sp0 + 160u));
-    c.f[21] = ld32((sp0 + 4u));
-    ld128((sp0 + 144u) & ~15u, c.r[s8]);
-    c.f[20] = ld32((sp0));
-    ld128((sp0 + 128u) & ~15u, c.r[s7]);
-    ld128((sp0 + 112u) & ~15u, c.r[s6]);
-    ld128((sp0 + 96u) & ~15u, c.r[s5]);
-    ld128((sp0 + 80u) & ~15u, c.r[s4]);
-    ld128((sp0 + 64u) & ~15u, c.r[s3]);
-    ld128((sp0 + 48u) & ~15u, c.r[s2]);
-    ld128((sp0 + 32u) & ~15u, c.r[s1]);
-    ld128((sp0 + 16u) & ~15u, c.r[s0]);
+    c.r[ra].d[0] = ld64(sp0 + 160u);
+    c.f[21] = ld32(sp0 + 4u);
+    ld128(align16(sp0 + 144u), c.r[s8]);
+    c.f[20] = ld32(sp0);
+    ld128(align16(sp0 + 128u), c.r[s7]);
+    ld128(align16(sp0 + 112u), c.r[s6]);
+    ld128(align16(sp0 + 96u), c.r[s5]);
+    ld128(align16(sp0 + 80u), c.r[s4]);
+    ld128(align16(sp0 + 64u), c.r[s3]);
+    ld128(align16(sp0 + 48u), c.r[s2]);
+    ld128(align16(sp0 + 32u), c.r[s1]);
+    ld128(align16(sp0 + 16u), c.r[s0]);
     c.budget -= 14;
-    { const std::uint32_t to = reg(c, ra); li(c, sp, reg(c, sp) + 528u);  c.pc = to; return true; }
+    RETURN_FRAME(528);
 }
 
 // FUN_00146EA0: traduccion mecanica (etiquetas, saltos, delay slots y presupuesto de ciclos como en la traduccion). Llama a: 323B10, 323C30, 323C90, 323CF0, 323DD0. Evidencia: traduccion. Confianza: baja.
-bool vec_func_00146EA0(Cpu &c, std::uint32_t depth) {
-    [[maybe_unused]] auto sx = [](std::uint32_t v) { return static_cast<std::int64_t>(static_cast<std::int32_t>(v)); };
+bool math_test_segment_against_triangle_00146EA0(Cpu &c, std::uint32_t depth) {
+    [[maybe_unused]] auto sx = [](std::uint32_t v) { return i64(i32(v)); };
     std::uint32_t sp0 = 0;
     li(c, sp, reg(c, sp) - 512u); sp0 = reg(c, sp);
-    c.r[v0].sd[0] = sx(0x3F800000u);
-    st64((sp0 + 80u), c.r[ra].d[0]);
+    c.r[v0].sd[0] = sx(f32(1.0f));
+    st64(sp0 + 80u, c.r[ra].d[0]);
     c.f[0] = reg(c, v0);
-    st128((sp0 + 64u) & ~15u, c.r[s3]);
-    st128((sp0 + 48u) & ~15u, c.r[s2]);
-    c.r[s3].d[0] = c.r[a0].d[0] + 0ull;
-    st128((sp0 + 32u) & ~15u, c.r[s1]);
-    c.r[s2].d[0] = c.r[a3].d[0] + 0ull;
-    st128((sp0 + 16u) & ~15u, c.r[s0]);
-    st32((sp0 + 4u), c.f[21]);
-    c.r[s0].d[0] = c.r[a1].d[0] + 0ull;
+    st128(align16(sp0 + 64u), c.r[s3]);
+    st128(align16(sp0 + 48u), c.r[s2]);
+    c.r[s3].d[0] = c.r[a0].d[0];
+    st128(align16(sp0 + 32u), c.r[s1]);
+    c.r[s2].d[0] = c.r[a3].d[0];
+    st128(align16(sp0 + 16u), c.r[s0]);
+    st32(sp0 + 4u, c.f[21]);
+    c.r[s0].d[0] = c.r[a1].d[0];
     c.budget -= 14;
-    { const bool t = c.r[t0].d[0] == 0ull; st32((sp0), c.f[20]);
+    { const bool t = c.r[t0].d[0] == 0ull; st32(sp0, c.f[20]);
         if (t) {
-            st32((sp0 + 428u), c.f[0]);
-            c.f[5] = ld32((reg(c, a2) + 8u));
-            c.f[4] = ld32((reg(c, s0) + 8u));
-            c.f[3] = ld32((reg(c, a2) + 4u));
-            c.f[2] = ld32((reg(c, s0) + 4u));
-            c.f[1] = ld32((reg(c, a2)));
-            c.f[0] = ld32((reg(c, s0)));
+            st32(sp0 + 428u, c.f[0]);
+            c.f[5] = ld32(reg(c, a2) + 8u);
+            c.f[4] = ld32(reg(c, s0) + 8u);
+            c.f[3] = ld32(reg(c, a2) + 4u);
+            c.f[2] = ld32(reg(c, s0) + 4u);
+            c.f[1] = ld32(reg(c, a2));
+            c.f[0] = ld32(reg(c, s0));
             c.f[4] = fp::ee::sub(c.fcr31, c.f[5], c.f[4]);
             c.f[2] = fp::ee::sub(c.fcr31, c.f[3], c.f[2]);
             c.f[0] = fp::ee::sub(c.fcr31, c.f[1], c.f[0]);
-            st32((sp0 + 424u), c.f[4]);
-            st32((sp0 + 420u), c.f[2]);
-            st32((sp0 + 416u), c.f[0]);
-            ld128((sp0 + 416u) & ~15u, c.r[v0]);
+            st32(sp0 + 424u, c.f[4]);
+            st32(sp0 + 420u, c.f[2]);
+            st32(sp0 + 416u, c.f[0]);
+            ld128(align16(sp0 + 416u), c.r[v0]);
             c.budget -= 16;
-            st128((sp0 + 496u) & ~15u, c.r[v0]);
-            if (c.budget < 0 && preempt(c)) { c.pc = 0x00146EE0u | kUnwind; return true; }
+            st128(align16(sp0 + 496u), c.r[v0]);
+            YIELD_AT(0x00146EE0u);
         } else {
-            ld128((reg(c, t0)) & ~15u, c.r[v0]);
-            st128((sp0 + 496u) & ~15u, c.r[v0]);
+            ld128(align16(reg(c, t0)), c.r[v0]);
+            st128(align16(sp0 + 496u), c.r[v0]);
             c.budget -= 2;
         }
     }
-    c.f[9] = ld32((reg(c, s3) + 52u));
-    c.r[v0].sd[0] = sx(0xBF800000u);
-    c.f[4] = ld32((reg(c, s3) + 4u));
-    li(c, a0, reg(c, s3) + 48u);
-    c.f[8] = ld32((reg(c, s3) + 48u));
+    c.f[9] = ld32(reg(c, s3) + triangulo_de_colision::normal_y);
+    c.r[v0].sd[0] = sx(f32(-1.0f));
+    c.f[4] = ld32(reg(c, s3) + triangulo_de_colision::vertice_a_y);
+    li(c, a0, reg(c, s3) + triangulo_de_colision::normal);
+    c.f[8] = ld32(reg(c, s3) + triangulo_de_colision::normal);
     li(c, a1, sp0 + 496u);
-    c.f[5] = ld32((reg(c, s3)));
-    c.f[7] = ld32((reg(c, s3) + 56u));
-    c.f[6] = ld32((reg(c, s3) + 8u));
-    c.f[0] = ld32((reg(c, s0) + 4u));
+    c.f[5] = ld32(reg(c, s3));
+    c.f[7] = ld32(reg(c, s3) + triangulo_de_colision::normal_z);
+    c.f[6] = ld32(reg(c, s3) + triangulo_de_colision::vertice_a_z);
+    c.f[0] = ld32(reg(c, s0) + 4u);
     c.facc = fp::ee::mul(c.fcr31, c.f[9], c.f[4]);
-    c.f[1] = ld32((reg(c, s0)));
+    c.f[1] = ld32(reg(c, s0));
     c.facc = fp::ee::madd(c.fcr31, c.facc, c.f[8], c.f[5]);
     c.f[3] = reg(c, v0);
     c.f[4] = fp::ee::madd(c.fcr31, c.facc, c.f[7], c.f[6]);
     c.facc = fp::ee::mul(c.fcr31, c.f[0], c.f[9]);
-    c.f[2] = ld32((reg(c, s0) + 8u));
+    c.f[2] = ld32(reg(c, s0) + 8u);
     c.facc = fp::ee::madd(c.fcr31, c.facc, c.f[1], c.f[8]);
     c.f[21] = fp::ee::mul(c.fcr31, c.f[3], c.f[4]);
     c.budget -= 21;
-    c.f[20] = fp::ee::madd(c.fcr31, c.facc, c.f[2], c.f[7]); CALL(0x00323DD0u, 0x00146F34u);
+    c.f[20] = fp::ee::madd(c.fcr31, c.facc, c.f[2], c.f[7]); CALL(fn::vec3_dot_00323DD0, 0x00146F34u);
     c.f[1] = fp::ee::add(c.fcr31, c.f[20], c.f[21]);
     c.f[1] = c.f[1] ^ fp::kSign;
     c.f[12] = fp::ee::div(c.fcr31, c.f[1], c.f[0]);
@@ -1564,526 +1564,526 @@ bool vec_func_00146EA0(Cpu &c, std::uint32_t depth) {
     fpu_compare(c, fp::key(c.f[12]) < fp::key(c.f[0]));
     c.budget -= 9;
     if ((c.fcr31 & kFpuCondition) == 0) {
-        c.r[v0].sd[0] = sx(0x3F800000u);
+        c.r[v0].sd[0] = sx(f32(1.0f));
         c.f[0] = reg(c, v0);
         fpu_compare(c, fp::key(c.f[12]) <= fp::key(c.f[0]));
         c.budget -= 6;
         if (!(!(c.fcr31 & kFpuCondition))) {
             li(c, a0, sp0 + 384u);
             c.budget -= 3;
-            li(c, a1, sp0 + 496u); CALL(0x00323B10u, 0x00146F7Cu);
-            c.r[a2].d[0] = c.r[s0].d[0] + 0ull;
+            li(c, a1, sp0 + 496u); CALL(fn::vec4_scale_00323B10, 0x00146F7Cu);
+            c.r[a2].d[0] = c.r[s0].d[0];
             li(c, a0, sp0 + 400u);
             c.budget -= 4;
-            li(c, a1, sp0 + 384u); CALL(0x00323C30u, 0x00146F8Cu);
-            c.f[5] = ld32((reg(c, s3) + 8u));
-            c.r[v0].sd[0] = sx(0x3F800000u);
-            c.f[2] = ld32((reg(c, s3) + 24u));
-            st32((sp0 + 492u), reg(c, v0));
-            st32((sp0 + 316u), reg(c, v0));
-            c.f[4] = ld32((reg(c, s3) + 4u));
-            st32((sp0 + 332u), reg(c, v0));
-            c.f[1] = ld32((reg(c, s3) + 20u));
-            st32((sp0 + 348u), reg(c, v0));
-            c.f[3] = ld32((reg(c, s3)));
-            ld128((sp0 + 400u) & ~15u, c.r[v0]);
-            c.f[0] = ld32((reg(c, s3) + 16u));
-            st32((sp0 + 480u), 0u);
+            li(c, a1, sp0 + 384u); CALL(fn::vec4_add_00323C30, 0x00146F8Cu);
+            c.f[5] = ld32(reg(c, s3) + triangulo_de_colision::vertice_a_z);
+            c.r[v0].sd[0] = sx(f32(1.0f));
+            c.f[2] = ld32(reg(c, s3) + triangulo_de_colision::vertice_b_z);
+            st32(sp0 + 492u, reg(c, v0));
+            st32(sp0 + 316u, reg(c, v0));
+            c.f[4] = ld32(reg(c, s3) + triangulo_de_colision::vertice_a_y);
+            st32(sp0 + 332u, reg(c, v0));
+            c.f[1] = ld32(reg(c, s3) + triangulo_de_colision::vertice_b_y);
+            st32(sp0 + 348u, reg(c, v0));
+            c.f[3] = ld32(reg(c, s3));
+            ld128(align16(sp0 + 400u), c.r[v0]);
+            c.f[0] = ld32(reg(c, s3) + triangulo_de_colision::vertice_b_x);
+            st32(sp0 + 480u, 0u);
             li(c, s1, sp0 + 488u);
             c.f[2] = fp::ee::sub(c.fcr31, c.f[2], c.f[5]);
-            st32((sp0 + 484u), 0u);
-            st32((sp0 + 488u), 0u);
+            st32(sp0 + 484u, 0u);
+            st32(sp0 + 488u, 0u);
             li(c, s0, sp0 + 484u);
-            st32((sp0 + 336u), 0u);
+            st32(sp0 + 336u, 0u);
             li(c, a0, sp0 + 128u);
-            st32((sp0 + 340u), 0u);
+            st32(sp0 + 340u, 0u);
             li(c, a1, sp0 + 336u);
-            st128((sp0 + 480u) & ~15u, c.r[v0]);
-            st32((sp0 + 328u), c.f[2]);
+            st128(align16(sp0 + 480u), c.r[v0]);
+            st32(sp0 + 328u, c.f[2]);
             c.f[1] = fp::ee::sub(c.fcr31, c.f[1], c.f[4]);
-            st32((sp0 + 344u), 0u);
+            st32(sp0 + 344u, 0u);
             li(c, a2, sp0 + 304u);
-            c.f[2] = ld32((sp0 + 480u));
-            st32((sp0 + 324u), c.f[1]);
+            c.f[2] = ld32(sp0 + 480u);
+            st32(sp0 + 324u, c.f[1]);
             c.f[0] = fp::ee::sub(c.fcr31, c.f[0], c.f[3]);
-            st32((sp0 + 320u), c.f[0]);
+            st32(sp0 + 320u, c.f[0]);
             c.f[1] = fp::ee::sub(c.fcr31, c.f[2], c.f[3]);
-            ld128((sp0 + 320u) & ~15u, c.r[v0]);
-            st32((sp0 + 304u), c.f[1]);
-            c.f[1] = ld32((reg(c, s1)));
-            c.f[0] = ld32((reg(c, s0)));
-            st128((sp0 + 336u) & ~15u, c.r[v0]);
+            ld128(align16(sp0 + 320u), c.r[v0]);
+            st32(sp0 + 304u, c.f[1]);
+            c.f[1] = ld32(reg(c, s1));
+            c.f[0] = ld32(reg(c, s0));
+            st128(align16(sp0 + 336u), c.r[v0]);
             c.f[1] = fp::ee::sub(c.fcr31, c.f[1], c.f[5]);
             c.f[0] = fp::ee::sub(c.fcr31, c.f[0], c.f[4]);
-            st32((sp0 + 312u), c.f[1]);
+            st32(sp0 + 312u, c.f[1]);
             c.budget -= 42;
-            st32((sp0 + 308u), c.f[0]); CALL(0x00323CF0u, 0x00147034u);
-            c.r[v0].sd[0] = sx(0x3F800000u);
-            st32((sp0 + 352u), 0u);
-            st32((sp0 + 364u), reg(c, v0));
+            st32(sp0 + 308u, c.f[0]); CALL(fn::vec3_cross_00323CF0, 0x00147034u);
+            c.r[v0].sd[0] = sx(f32(1.0f));
+            st32(sp0 + 352u, 0u);
+            st32(sp0 + 364u, reg(c, v0));
             li(c, a0, sp0 + 368u);
-            ld128((sp0 + 128u) & ~15u, c.r[v0]);
+            ld128(align16(sp0 + 128u), c.r[v0]);
             li(c, a1, sp0 + 352u);
-            st32((sp0 + 356u), 0u);
-            li(c, a2, reg(c, s3) + 48u);
-            st32((sp0 + 360u), 0u);
+            st32(sp0 + 356u, 0u);
+            li(c, a2, reg(c, s3) + triangulo_de_colision::normal);
+            st32(sp0 + 360u, 0u);
             c.budget -= 11;
-            st128((sp0 + 352u) & ~15u, c.r[v0]); CALL(0x00323C90u, 0x00147060u);
-            ld128((sp0 + 368u) & ~15u, c.r[v1]);
-            c.r[v0].sd[0] = sx(0x3F800000u);
-            st32((sp0 + 464u), 0u);
+            st128(align16(sp0 + 352u), c.r[v0]); CALL(fn::vec4_mul_components_00323C90, 0x00147060u);
+            ld128(align16(sp0 + 368u), c.r[v1]);
+            c.r[v0].sd[0] = sx(f32(1.0f));
+            st32(sp0 + 464u, 0u);
             c.f[2] = reg(c, v0);
-            st32((sp0 + 476u), reg(c, v0));
+            st32(sp0 + 476u, reg(c, v0));
             c.f[8] = 0u;
             c.r[v0].sd[0] = sx(0xBC230000u);
-            st32((sp0 + 468u), 0u);
-            st32((sp0 + 472u), 0u);
-            c.r[v0].d[0] = c.r[v0].d[0] | 55050ull;
+            st32(sp0 + 468u, 0u);
+            st32(sp0 + 472u, 0u);
+            c.r[v0].d[0] = c.r[v0].d[0] | 55050ull;  // = -0.01f
             c.f[1] = reg(c, v0);
-            st128((sp0 + 464u) & ~15u, c.r[v1]);
-            c.f[0] = ld32((sp0 + 464u));
+            st128(align16(sp0 + 464u), c.r[v1]);
+            c.f[0] = ld32(sp0 + 464u);
             fpu_compare(c, fp::key(c.f[0]) < fp::key(c.f[1]));
             c.budget -= 16;
             if ((c.fcr31 & kFpuCondition) != 0) {
                 c.budget -= 2;
-                c.r[v0].d[0] = 0ull + 0ull;
-                c.r[ra].d[0] = ld64((sp0 + 80u));
-                c.f[21] = ld32((sp0 + 4u));
-                ld128((sp0 + 64u) & ~15u, c.r[s3]);
-                c.f[20] = ld32((sp0));
-                ld128((sp0 + 48u) & ~15u, c.r[s2]);
-                ld128((sp0 + 32u) & ~15u, c.r[s1]);
-                ld128((sp0 + 16u) & ~15u, c.r[s0]);
+                c.r[v0].d[0] = 0ull;
+                c.r[ra].d[0] = ld64(sp0 + 80u);
+                c.f[21] = ld32(sp0 + 4u);
+                ld128(align16(sp0 + 64u), c.r[s3]);
+                c.f[20] = ld32(sp0);
+                ld128(align16(sp0 + 48u), c.r[s2]);
+                ld128(align16(sp0 + 32u), c.r[s1]);
+                ld128(align16(sp0 + 16u), c.r[s0]);
                 c.budget -= 9;
-                { const std::uint32_t to = reg(c, ra); li(c, sp, reg(c, sp) + 512u);  c.pc = to; return true; }
+                RETURN_FRAME(512);
             }
-            c.f[0] = ld32((sp0 + 468u));
+            c.f[0] = ld32(sp0 + 468u);
             fpu_compare(c, fp::key(c.f[0]) < fp::key(c.f[1]));
             c.budget -= 4;
             if ((c.fcr31 & kFpuCondition) != 0) {
                 c.budget -= 2;
-                c.r[v0].d[0] = 0ull + 0ull;
-                c.r[ra].d[0] = ld64((sp0 + 80u));
-                c.f[21] = ld32((sp0 + 4u));
-                ld128((sp0 + 64u) & ~15u, c.r[s3]);
-                c.f[20] = ld32((sp0));
-                ld128((sp0 + 48u) & ~15u, c.r[s2]);
-                ld128((sp0 + 32u) & ~15u, c.r[s1]);
-                ld128((sp0 + 16u) & ~15u, c.r[s0]);
+                c.r[v0].d[0] = 0ull;
+                c.r[ra].d[0] = ld64(sp0 + 80u);
+                c.f[21] = ld32(sp0 + 4u);
+                ld128(align16(sp0 + 64u), c.r[s3]);
+                c.f[20] = ld32(sp0);
+                ld128(align16(sp0 + 48u), c.r[s2]);
+                ld128(align16(sp0 + 32u), c.r[s1]);
+                ld128(align16(sp0 + 16u), c.r[s0]);
                 c.budget -= 9;
-                { const std::uint32_t to = reg(c, ra); li(c, sp, reg(c, sp) + 512u);  c.pc = to; return true; }
+                RETURN_FRAME(512);
             }
-            c.f[0] = ld32((sp0 + 472u));
+            c.f[0] = ld32(sp0 + 472u);
             fpu_compare(c, fp::key(c.f[0]) < fp::key(c.f[1]));
             c.budget -= 4;
             if ((c.fcr31 & kFpuCondition) != 0) {
                 c.budget -= 2;
-                c.r[v0].d[0] = 0ull + 0ull;
-                c.r[ra].d[0] = ld64((sp0 + 80u));
-                c.f[21] = ld32((sp0 + 4u));
-                ld128((sp0 + 64u) & ~15u, c.r[s3]);
-                c.f[20] = ld32((sp0));
-                ld128((sp0 + 48u) & ~15u, c.r[s2]);
-                ld128((sp0 + 32u) & ~15u, c.r[s1]);
-                ld128((sp0 + 16u) & ~15u, c.r[s0]);
+                c.r[v0].d[0] = 0ull;
+                c.r[ra].d[0] = ld64(sp0 + 80u);
+                c.f[21] = ld32(sp0 + 4u);
+                ld128(align16(sp0 + 64u), c.r[s3]);
+                c.f[20] = ld32(sp0);
+                ld128(align16(sp0 + 48u), c.r[s2]);
+                ld128(align16(sp0 + 32u), c.r[s1]);
+                ld128(align16(sp0 + 16u), c.r[s0]);
                 c.budget -= 9;
-                { const std::uint32_t to = reg(c, ra); li(c, sp, reg(c, sp) + 512u);  c.pc = to; return true; }
+                RETURN_FRAME(512);
             }
-            c.f[4] = ld32((reg(c, s3) + 20u));
+            c.f[4] = ld32(reg(c, s3) + triangulo_de_colision::vertice_b_y);
             li(c, a0, sp0 + 112u);
-            c.f[0] = ld32((reg(c, s3) + 36u));
+            c.f[0] = ld32(reg(c, s3) + triangulo_de_colision::vertice_c_y);
             li(c, a1, sp0 + 256u);
-            st32((sp0 + 236u), c.f[2]);
+            st32(sp0 + 236u, c.f[2]);
             li(c, a2, sp0 + 224u);
-            st32((sp0 + 252u), c.f[2]);
-            st32((sp0 + 268u), c.f[2]);
-            c.f[3] = ld32((reg(c, s3) + 16u));
-            c.f[2] = ld32((sp0 + 480u));
+            st32(sp0 + 252u, c.f[2]);
+            st32(sp0 + 268u, c.f[2]);
+            c.f[3] = ld32(reg(c, s3) + triangulo_de_colision::vertice_b_x);
+            c.f[2] = ld32(sp0 + 480u);
             c.f[0] = fp::ee::sub(c.fcr31, c.f[0], c.f[4]);
-            st32((sp0 + 244u), c.f[0]);
+            st32(sp0 + 244u, c.f[0]);
             c.f[0] = fp::ee::sub(c.fcr31, c.f[2], c.f[3]);
-            st32((sp0 + 224u), c.f[0]);
-            c.f[0] = ld32((reg(c, s3) + 32u));
-            c.f[7] = ld32((reg(c, s3) + 24u));
-            c.f[1] = ld32((reg(c, s3) + 40u));
-            c.f[6] = ld32((reg(c, s1)));
-            c.f[5] = ld32((reg(c, s0)));
-            st32((sp0 + 256u), c.f[8]);
+            st32(sp0 + 224u, c.f[0]);
+            c.f[0] = ld32(reg(c, s3) + triangulo_de_colision::vertice_c_x);
+            c.f[7] = ld32(reg(c, s3) + triangulo_de_colision::vertice_b_z);
+            c.f[1] = ld32(reg(c, s3) + triangulo_de_colision::vertice_c_z);
+            c.f[6] = ld32(reg(c, s1));
+            c.f[5] = ld32(reg(c, s0));
+            st32(sp0 + 256u, c.f[8]);
             c.f[0] = fp::ee::sub(c.fcr31, c.f[0], c.f[3]);
             c.f[1] = fp::ee::sub(c.fcr31, c.f[1], c.f[7]);
-            st32((sp0 + 248u), c.f[1]);
-            st32((sp0 + 240u), c.f[0]);
+            st32(sp0 + 248u, c.f[1]);
+            st32(sp0 + 240u, c.f[0]);
             c.f[6] = fp::ee::sub(c.fcr31, c.f[6], c.f[7]);
-            ld128((sp0 + 240u) & ~15u, c.r[v0]);
+            ld128(align16(sp0 + 240u), c.r[v0]);
             c.f[1] = fp::ee::sub(c.fcr31, c.f[5], c.f[4]);
-            st32((sp0 + 260u), c.f[8]);
-            st32((sp0 + 264u), c.f[8]);
-            st32((sp0 + 232u), c.f[6]);
-            st128((sp0 + 256u) & ~15u, c.r[v0]);
+            st32(sp0 + 260u, c.f[8]);
+            st32(sp0 + 264u, c.f[8]);
+            st32(sp0 + 232u, c.f[6]);
+            st128(align16(sp0 + 256u), c.r[v0]);
             c.budget -= 33;
-            st32((sp0 + 228u), c.f[1]); CALL(0x00323CF0u, 0x00147144u);
-            c.r[v0].sd[0] = sx(0x3F800000u);
-            st32((sp0 + 272u), 0u);
-            st32((sp0 + 284u), reg(c, v0));
+            st32(sp0 + 228u, c.f[1]); CALL(fn::vec3_cross_00323CF0, 0x00147144u);
+            c.r[v0].sd[0] = sx(f32(1.0f));
+            st32(sp0 + 272u, 0u);
+            st32(sp0 + 284u, reg(c, v0));
             li(c, a0, sp0 + 288u);
-            ld128((sp0 + 112u) & ~15u, c.r[v0]);
+            ld128(align16(sp0 + 112u), c.r[v0]);
             li(c, a1, sp0 + 272u);
-            st32((sp0 + 276u), 0u);
-            li(c, a2, reg(c, s3) + 48u);
-            st32((sp0 + 280u), 0u);
+            st32(sp0 + 276u, 0u);
+            li(c, a2, reg(c, s3) + triangulo_de_colision::normal);
+            st32(sp0 + 280u, 0u);
             c.budget -= 11;
-            st128((sp0 + 272u) & ~15u, c.r[v0]); CALL(0x00323C90u, 0x00147170u);
-            ld128((sp0 + 288u) & ~15u, c.r[v1]);
-            c.r[v0].sd[0] = sx(0x3F800000u);
-            st32((sp0 + 448u), 0u);
+            st128(align16(sp0 + 272u), c.r[v0]); CALL(fn::vec4_mul_components_00323C90, 0x00147170u);
+            ld128(align16(sp0 + 288u), c.r[v1]);
+            c.r[v0].sd[0] = sx(f32(1.0f));
+            st32(sp0 + 448u, 0u);
             c.f[2] = reg(c, v0);
-            st32((sp0 + 460u), reg(c, v0));
+            st32(sp0 + 460u, reg(c, v0));
             c.f[3] = 0u;
             c.r[v0].sd[0] = sx(0xBC230000u);
-            st32((sp0 + 452u), 0u);
-            st32((sp0 + 456u), 0u);
-            c.r[v0].d[0] = c.r[v0].d[0] | 55050ull;
+            st32(sp0 + 452u, 0u);
+            st32(sp0 + 456u, 0u);
+            c.r[v0].d[0] = c.r[v0].d[0] | 55050ull;  // = -0.01f
             c.f[1] = reg(c, v0);
-            st128((sp0 + 448u) & ~15u, c.r[v1]);
-            c.f[0] = ld32((sp0 + 448u));
+            st128(align16(sp0 + 448u), c.r[v1]);
+            c.f[0] = ld32(sp0 + 448u);
             fpu_compare(c, fp::key(c.f[0]) < fp::key(c.f[1]));
             c.budget -= 16;
             if ((c.fcr31 & kFpuCondition) != 0) {
                 c.budget -= 2;
-                c.r[v0].d[0] = 0ull + 0ull;
-                c.r[ra].d[0] = ld64((sp0 + 80u));
-                c.f[21] = ld32((sp0 + 4u));
-                ld128((sp0 + 64u) & ~15u, c.r[s3]);
-                c.f[20] = ld32((sp0));
-                ld128((sp0 + 48u) & ~15u, c.r[s2]);
-                ld128((sp0 + 32u) & ~15u, c.r[s1]);
-                ld128((sp0 + 16u) & ~15u, c.r[s0]);
+                c.r[v0].d[0] = 0ull;
+                c.r[ra].d[0] = ld64(sp0 + 80u);
+                c.f[21] = ld32(sp0 + 4u);
+                ld128(align16(sp0 + 64u), c.r[s3]);
+                c.f[20] = ld32(sp0);
+                ld128(align16(sp0 + 48u), c.r[s2]);
+                ld128(align16(sp0 + 32u), c.r[s1]);
+                ld128(align16(sp0 + 16u), c.r[s0]);
                 c.budget -= 9;
-                { const std::uint32_t to = reg(c, ra); li(c, sp, reg(c, sp) + 512u);  c.pc = to; return true; }
+                RETURN_FRAME(512);
             }
-            c.f[0] = ld32((sp0 + 452u));
+            c.f[0] = ld32(sp0 + 452u);
             fpu_compare(c, fp::key(c.f[0]) < fp::key(c.f[1]));
             c.budget -= 4;
             if ((c.fcr31 & kFpuCondition) != 0) {
                 c.budget -= 2;
-                c.r[v0].d[0] = 0ull + 0ull;
-                c.r[ra].d[0] = ld64((sp0 + 80u));
-                c.f[21] = ld32((sp0 + 4u));
-                ld128((sp0 + 64u) & ~15u, c.r[s3]);
-                c.f[20] = ld32((sp0));
-                ld128((sp0 + 48u) & ~15u, c.r[s2]);
-                ld128((sp0 + 32u) & ~15u, c.r[s1]);
-                ld128((sp0 + 16u) & ~15u, c.r[s0]);
+                c.r[v0].d[0] = 0ull;
+                c.r[ra].d[0] = ld64(sp0 + 80u);
+                c.f[21] = ld32(sp0 + 4u);
+                ld128(align16(sp0 + 64u), c.r[s3]);
+                c.f[20] = ld32(sp0);
+                ld128(align16(sp0 + 48u), c.r[s2]);
+                ld128(align16(sp0 + 32u), c.r[s1]);
+                ld128(align16(sp0 + 16u), c.r[s0]);
                 c.budget -= 9;
-                { const std::uint32_t to = reg(c, ra); li(c, sp, reg(c, sp) + 512u);  c.pc = to; return true; }
+                RETURN_FRAME(512);
             }
-            c.f[0] = ld32((sp0 + 456u));
+            c.f[0] = ld32(sp0 + 456u);
             fpu_compare(c, fp::key(c.f[0]) < fp::key(c.f[1]));
             c.budget -= 4;
             if ((c.fcr31 & kFpuCondition) != 0) {
                 c.budget -= 2;
-                c.r[v0].d[0] = 0ull + 0ull;
-                c.r[ra].d[0] = ld64((sp0 + 80u));
-                c.f[21] = ld32((sp0 + 4u));
-                ld128((sp0 + 64u) & ~15u, c.r[s3]);
-                c.f[20] = ld32((sp0));
-                ld128((sp0 + 48u) & ~15u, c.r[s2]);
-                ld128((sp0 + 32u) & ~15u, c.r[s1]);
-                ld128((sp0 + 16u) & ~15u, c.r[s0]);
+                c.r[v0].d[0] = 0ull;
+                c.r[ra].d[0] = ld64(sp0 + 80u);
+                c.f[21] = ld32(sp0 + 4u);
+                ld128(align16(sp0 + 64u), c.r[s3]);
+                c.f[20] = ld32(sp0);
+                ld128(align16(sp0 + 48u), c.r[s2]);
+                ld128(align16(sp0 + 32u), c.r[s1]);
+                ld128(align16(sp0 + 16u), c.r[s0]);
                 c.budget -= 9;
-                { const std::uint32_t to = reg(c, ra); li(c, sp, reg(c, sp) + 512u);  c.pc = to; return true; }
+                RETURN_FRAME(512);
             }
-            st32((sp0 + 156u), c.f[2]);
+            st32(sp0 + 156u, c.f[2]);
             li(c, a0, sp0 + 96u);
-            st32((sp0 + 172u), c.f[2]);
+            st32(sp0 + 172u, c.f[2]);
             li(c, a1, sp0 + 176u);
-            st32((sp0 + 188u), c.f[2]);
+            st32(sp0 + 188u, c.f[2]);
             li(c, a2, sp0 + 144u);
-            c.f[8] = ld32((reg(c, s3) + 40u));
-            c.f[2] = ld32((reg(c, s3) + 8u));
-            c.f[5] = ld32((reg(c, s3) + 36u));
-            c.f[1] = ld32((reg(c, s3) + 4u));
-            c.f[4] = ld32((reg(c, s3) + 32u));
-            c.f[0] = ld32((reg(c, s3)));
-            c.f[7] = ld32((reg(c, s1)));
+            c.f[8] = ld32(reg(c, s3) + triangulo_de_colision::vertice_c_z);
+            c.f[2] = ld32(reg(c, s3) + triangulo_de_colision::vertice_a_z);
+            c.f[5] = ld32(reg(c, s3) + triangulo_de_colision::vertice_c_y);
+            c.f[1] = ld32(reg(c, s3) + triangulo_de_colision::vertice_a_y);
+            c.f[4] = ld32(reg(c, s3) + triangulo_de_colision::vertice_c_x);
+            c.f[0] = ld32(reg(c, s3));
+            c.f[7] = ld32(reg(c, s1));
             c.f[2] = fp::ee::sub(c.fcr31, c.f[2], c.f[8]);
             c.f[1] = fp::ee::sub(c.fcr31, c.f[1], c.f[5]);
             c.f[0] = fp::ee::sub(c.fcr31, c.f[0], c.f[4]);
             c.f[7] = fp::ee::sub(c.fcr31, c.f[7], c.f[8]);
-            st32((sp0 + 176u), c.f[3]);
-            st32((sp0 + 180u), c.f[3]);
-            st32((sp0 + 184u), c.f[3]);
-            c.f[6] = ld32((reg(c, s0)));
-            st32((sp0 + 168u), c.f[2]);
-            c.f[3] = ld32((sp0 + 480u));
-            st32((sp0 + 164u), c.f[1]);
-            st32((sp0 + 160u), c.f[0]);
-            ld128((sp0 + 160u) & ~15u, c.r[v0]);
-            st32((sp0 + 152u), c.f[7]);
+            st32(sp0 + 176u, c.f[3]);
+            st32(sp0 + 180u, c.f[3]);
+            st32(sp0 + 184u, c.f[3]);
+            c.f[6] = ld32(reg(c, s0));
+            st32(sp0 + 168u, c.f[2]);
+            c.f[3] = ld32(sp0 + 480u);
+            st32(sp0 + 164u, c.f[1]);
+            st32(sp0 + 160u, c.f[0]);
+            ld128(align16(sp0 + 160u), c.r[v0]);
+            st32(sp0 + 152u, c.f[7]);
             c.f[2] = fp::ee::sub(c.fcr31, c.f[6], c.f[5]);
             c.f[1] = fp::ee::sub(c.fcr31, c.f[3], c.f[4]);
-            st128((sp0 + 176u) & ~15u, c.r[v0]);
-            st32((sp0 + 148u), c.f[2]);
+            st128(align16(sp0 + 176u), c.r[v0]);
+            st32(sp0 + 148u, c.f[2]);
             c.budget -= 33;
-            st32((sp0 + 144u), c.f[1]); CALL(0x00323CF0u, 0x00147254u);
-            c.r[v0].sd[0] = sx(0x3F800000u);
-            st32((sp0 + 192u), 0u);
-            st32((sp0 + 204u), reg(c, v0));
-            li(c, a2, reg(c, s3) + 48u);
-            ld128((sp0 + 96u) & ~15u, c.r[v0]);
+            st32(sp0 + 144u, c.f[1]); CALL(fn::vec3_cross_00323CF0, 0x00147254u);
+            c.r[v0].sd[0] = sx(f32(1.0f));
+            st32(sp0 + 192u, 0u);
+            st32(sp0 + 204u, reg(c, v0));
+            li(c, a2, reg(c, s3) + triangulo_de_colision::normal);
+            ld128(align16(sp0 + 96u), c.r[v0]);
             li(c, a0, sp0 + 208u);
-            st32((sp0 + 196u), 0u);
+            st32(sp0 + 196u, 0u);
             li(c, a1, sp0 + 192u);
-            st32((sp0 + 200u), 0u);
+            st32(sp0 + 200u, 0u);
             c.budget -= 11;
-            st128((sp0 + 192u) & ~15u, c.r[v0]); CALL(0x00323C90u, 0x00147280u);
-            c.r[v0].sd[0] = sx(0x3F800000u);
-            st32((sp0 + 432u), 0u);
-            st32((sp0 + 444u), reg(c, v0));
+            st128(align16(sp0 + 192u), c.r[v0]); CALL(fn::vec4_mul_components_00323C90, 0x00147280u);
+            c.r[v0].sd[0] = sx(f32(1.0f));
+            st32(sp0 + 432u, 0u);
+            st32(sp0 + 444u, reg(c, v0));
             c.r[v0].sd[0] = sx(0xBC230000u);
-            st32((sp0 + 436u), 0u);
-            c.r[v0].d[0] = c.r[v0].d[0] | 55050ull;
-            st32((sp0 + 440u), 0u);
+            st32(sp0 + 436u, 0u);
+            c.r[v0].d[0] = c.r[v0].d[0] | 55050ull;  // = -0.01f
+            st32(sp0 + 440u, 0u);
             c.f[1] = reg(c, v0);
-            ld128((sp0 + 208u) & ~15u, c.r[v0]);
-            st128((sp0 + 432u) & ~15u, c.r[v0]);
-            c.f[0] = ld32((sp0 + 432u));
+            ld128(align16(sp0 + 208u), c.r[v0]);
+            st128(align16(sp0 + 432u), c.r[v0]);
+            c.f[0] = ld32(sp0 + 432u);
             fpu_compare(c, fp::key(c.f[0]) < fp::key(c.f[1]));
             c.budget -= 14;
             if ((c.fcr31 & kFpuCondition) != 0) {
-                c.r[v0].d[0] = 0ull + 0ull;
+                c.r[v0].d[0] = 0ull;
                 c.budget -= 1;
-                c.r[ra].d[0] = ld64((sp0 + 80u));
-                c.f[21] = ld32((sp0 + 4u));
-                ld128((sp0 + 64u) & ~15u, c.r[s3]);
-                c.f[20] = ld32((sp0));
-                ld128((sp0 + 48u) & ~15u, c.r[s2]);
-                ld128((sp0 + 32u) & ~15u, c.r[s1]);
-                ld128((sp0 + 16u) & ~15u, c.r[s0]);
+                c.r[ra].d[0] = ld64(sp0 + 80u);
+                c.f[21] = ld32(sp0 + 4u);
+                ld128(align16(sp0 + 64u), c.r[s3]);
+                c.f[20] = ld32(sp0);
+                ld128(align16(sp0 + 48u), c.r[s2]);
+                ld128(align16(sp0 + 32u), c.r[s1]);
+                ld128(align16(sp0 + 16u), c.r[s0]);
                 c.budget -= 9;
-                { const std::uint32_t to = reg(c, ra); li(c, sp, reg(c, sp) + 512u);  c.pc = to; return true; }
+                RETURN_FRAME(512);
             }
-            c.f[0] = ld32((sp0 + 436u));
+            c.f[0] = ld32(sp0 + 436u);
             fpu_compare(c, fp::key(c.f[0]) < fp::key(c.f[1]));
             c.budget -= 4;
             if ((c.fcr31 & kFpuCondition) != 0) {
-                c.r[v0].d[0] = 0ull + 0ull;
+                c.r[v0].d[0] = 0ull;
                 c.budget -= 1;
-                c.r[ra].d[0] = ld64((sp0 + 80u));
-                c.f[21] = ld32((sp0 + 4u));
-                ld128((sp0 + 64u) & ~15u, c.r[s3]);
-                c.f[20] = ld32((sp0));
-                ld128((sp0 + 48u) & ~15u, c.r[s2]);
-                ld128((sp0 + 32u) & ~15u, c.r[s1]);
-                ld128((sp0 + 16u) & ~15u, c.r[s0]);
+                c.r[ra].d[0] = ld64(sp0 + 80u);
+                c.f[21] = ld32(sp0 + 4u);
+                ld128(align16(sp0 + 64u), c.r[s3]);
+                c.f[20] = ld32(sp0);
+                ld128(align16(sp0 + 48u), c.r[s2]);
+                ld128(align16(sp0 + 32u), c.r[s1]);
+                ld128(align16(sp0 + 16u), c.r[s0]);
                 c.budget -= 9;
-                { const std::uint32_t to = reg(c, ra); li(c, sp, reg(c, sp) + 512u);  c.pc = to; return true; }
+                RETURN_FRAME(512);
             }
-            c.f[0] = ld32((sp0 + 440u));
+            c.f[0] = ld32(sp0 + 440u);
             fpu_compare(c, fp::key(c.f[0]) < fp::key(c.f[1]));
             c.budget -= 4;
             if ((c.fcr31 & kFpuCondition) != 0) {
-                c.r[v0].d[0] = 0ull + 0ull;
+                c.r[v0].d[0] = 0ull;
                 c.budget -= 1;
-                c.r[ra].d[0] = ld64((sp0 + 80u));
-                c.f[21] = ld32((sp0 + 4u));
-                ld128((sp0 + 64u) & ~15u, c.r[s3]);
-                c.f[20] = ld32((sp0));
-                ld128((sp0 + 48u) & ~15u, c.r[s2]);
-                ld128((sp0 + 32u) & ~15u, c.r[s1]);
-                ld128((sp0 + 16u) & ~15u, c.r[s0]);
+                c.r[ra].d[0] = ld64(sp0 + 80u);
+                c.f[21] = ld32(sp0 + 4u);
+                ld128(align16(sp0 + 64u), c.r[s3]);
+                c.f[20] = ld32(sp0);
+                ld128(align16(sp0 + 48u), c.r[s2]);
+                ld128(align16(sp0 + 32u), c.r[s1]);
+                ld128(align16(sp0 + 16u), c.r[s0]);
                 c.budget -= 9;
-                { const std::uint32_t to = reg(c, ra); li(c, sp, reg(c, sp) + 512u);  c.pc = to; return true; }
+                RETURN_FRAME(512);
             }
             c.budget -= 2;
             if (c.r[s2].d[0] != 0ull) {
-                ld128((sp0 + 480u) & ~15u, c.r[v0]);
-                st128((reg(c, s2)) & ~15u, c.r[v0]);
-                c.f[0] = ld32((reg(c, gp) - 32672u));
-                st32((reg(c, s2) + 12u), c.f[0]);
+                ld128(align16(sp0 + 480u), c.r[v0]);
+                st128(align16(reg(c, s2)), c.r[v0]);
+                c.f[0] = ld32(reg(c, gp) - 32672u);
+                st32(reg(c, s2) + 12u, c.f[0]);
                 c.budget -= 4;
             }
             c.budget -= 2;
-            li(c, v0, 0u + 1u);
-            c.r[ra].d[0] = ld64((sp0 + 80u));
-            c.f[21] = ld32((sp0 + 4u));
-            ld128((sp0 + 64u) & ~15u, c.r[s3]);
-            c.f[20] = ld32((sp0));
-            ld128((sp0 + 48u) & ~15u, c.r[s2]);
-            ld128((sp0 + 32u) & ~15u, c.r[s1]);
-            ld128((sp0 + 16u) & ~15u, c.r[s0]);
+            li(c, v0, 1u);
+            c.r[ra].d[0] = ld64(sp0 + 80u);
+            c.f[21] = ld32(sp0 + 4u);
+            ld128(align16(sp0 + 64u), c.r[s3]);
+            c.f[20] = ld32(sp0);
+            ld128(align16(sp0 + 48u), c.r[s2]);
+            ld128(align16(sp0 + 32u), c.r[s1]);
+            ld128(align16(sp0 + 16u), c.r[s0]);
             c.budget -= 9;
-            { const std::uint32_t to = reg(c, ra); li(c, sp, reg(c, sp) + 512u);  c.pc = to; return true; }
+            RETURN_FRAME(512);
         }
     }
     c.budget -= 2;
-    c.r[v0].d[0] = 0ull + 0ull;
-    c.r[ra].d[0] = ld64((sp0 + 80u));
-    c.f[21] = ld32((sp0 + 4u));
-    ld128((sp0 + 64u) & ~15u, c.r[s3]);
-    c.f[20] = ld32((sp0));
-    ld128((sp0 + 48u) & ~15u, c.r[s2]);
-    ld128((sp0 + 32u) & ~15u, c.r[s1]);
-    ld128((sp0 + 16u) & ~15u, c.r[s0]);
+    c.r[v0].d[0] = 0ull;
+    c.r[ra].d[0] = ld64(sp0 + 80u);
+    c.f[21] = ld32(sp0 + 4u);
+    ld128(align16(sp0 + 64u), c.r[s3]);
+    c.f[20] = ld32(sp0);
+    ld128(align16(sp0 + 48u), c.r[s2]);
+    ld128(align16(sp0 + 32u), c.r[s1]);
+    ld128(align16(sp0 + 16u), c.r[s0]);
     c.budget -= 9;
-    { const std::uint32_t to = reg(c, ra); li(c, sp, reg(c, sp) + 512u);  c.pc = to; return true; }
+    RETURN_FRAME(512);
 }
 
 bool vec4_assign_001474E0(Cpu &c, std::uint32_t) {
-    ld128(reg(c, a1) & ~15u, c.r[v1]);
+    ld128(align16(reg(c, a1)), c.r[v1]);
     move(c, v0, a0);
     c.budget -= 4;
     const std::uint32_t back = reg(c, ra);
-    st128(reg(c, a0) & ~15u, c.r[v1]);
+    st128(align16(reg(c, a0)), c.r[v1]);
     c.pc = back;
     return true;
 }
 
 // FUN_00147510: traduccion mecanica (etiquetas, saltos, delay slots y presupuesto de ciclos como en la traduccion). Llama a: 323CF0, 323F00. Evidencia: traduccion. Confianza: baja.
-bool vec_func_00147510(Cpu &c, std::uint32_t depth) {
-    [[maybe_unused]] auto sx = [](std::uint32_t v) { return static_cast<std::int64_t>(static_cast<std::int32_t>(v)); };
+bool math_build_box_frame_from_cross_00147510(Cpu &c, std::uint32_t depth) {
+    [[maybe_unused]] auto sx = [](std::uint32_t v) { return i64(i32(v)); };
     std::uint32_t sp0 = 0;
     li(c, sp, reg(c, sp) - 160u); sp0 = reg(c, sp);
-    c.r[v1].sd[0] = sx(0x3F800000u);
-    st64((sp0 + 16u), c.r[ra].d[0]);
+    c.r[v1].sd[0] = sx(f32(1.0f));
+    st64(sp0 + 16u, c.r[ra].d[0]);
     li(c, a1, sp0 + 144u);
-    st128((sp0) & ~15u, c.r[s0]);
+    st128(align16(sp0), c.r[s0]);
     li(c, a2, sp0 + 128u);
-    c.f[5] = ld32((reg(c, a0) + 24u));
-    st32((sp0 + 108u), reg(c, v1));
-    c.f[4] = ld32((reg(c, a0) + 8u));
-    st32((sp0 + 92u), reg(c, v1));
-    c.f[3] = ld32((reg(c, a0) + 20u));
-    c.r[s0].d[0] = c.r[a0].d[0] + 0ull;
-    c.f[2] = ld32((reg(c, a0) + 4u));
-    c.f[1] = ld32((reg(c, a0) + 16u));
-    c.f[0] = ld32((reg(c, a0)));
+    c.f[5] = ld32(reg(c, a0) + 24u);
+    st32(sp0 + 108u, reg(c, v1));
+    c.f[4] = ld32(reg(c, a0) + 8u);
+    st32(sp0 + 92u, reg(c, v1));
+    c.f[3] = ld32(reg(c, a0) + 20u);
+    c.r[s0].d[0] = c.r[a0].d[0];
+    c.f[2] = ld32(reg(c, a0) + 4u);
+    c.f[1] = ld32(reg(c, a0) + 16u);
+    c.f[0] = ld32(reg(c, a0));
     c.f[4] = fp::ee::sub(c.fcr31, c.f[5], c.f[4]);
     c.f[2] = fp::ee::sub(c.fcr31, c.f[3], c.f[2]);
-    st32((sp0 + 144u), 0u);
-    st32((sp0 + 148u), 0u);
-    st32((sp0 + 152u), 0u);
-    st32((sp0 + 156u), reg(c, v1));
+    st32(sp0 + 144u, 0u);
+    st32(sp0 + 148u, 0u);
+    st32(sp0 + 152u, 0u);
+    st32(sp0 + 156u, reg(c, v1));
     c.f[0] = fp::ee::sub(c.fcr31, c.f[1], c.f[0]);
-    st32((sp0 + 104u), c.f[4]);
-    st32((sp0 + 100u), c.f[2]);
-    st32((sp0 + 96u), c.f[0]);
-    ld128((sp0 + 96u) & ~15u, c.r[v0]);
-    st128((sp0 + 144u) & ~15u, c.r[v0]);
-    c.f[5] = ld32((reg(c, a0) + 40u));
-    c.f[4] = ld32((reg(c, a0) + 24u));
-    c.f[3] = ld32((reg(c, a0) + 36u));
-    c.f[2] = ld32((reg(c, a0) + 20u));
-    c.f[1] = ld32((reg(c, a0) + 32u));
-    c.f[0] = ld32((reg(c, a0) + 16u));
+    st32(sp0 + 104u, c.f[4]);
+    st32(sp0 + 100u, c.f[2]);
+    st32(sp0 + 96u, c.f[0]);
+    ld128(align16(sp0 + 96u), c.r[v0]);
+    st128(align16(sp0 + 144u), c.r[v0]);
+    c.f[5] = ld32(reg(c, a0) + 40u);
+    c.f[4] = ld32(reg(c, a0) + 24u);
+    c.f[3] = ld32(reg(c, a0) + 36u);
+    c.f[2] = ld32(reg(c, a0) + 20u);
+    c.f[1] = ld32(reg(c, a0) + 32u);
+    c.f[0] = ld32(reg(c, a0) + 16u);
     c.f[4] = fp::ee::sub(c.fcr31, c.f[5], c.f[4]);
     c.f[2] = fp::ee::sub(c.fcr31, c.f[3], c.f[2]);
-    st32((sp0 + 140u), reg(c, v1));
-    st32((sp0 + 128u), 0u);
+    st32(sp0 + 140u, reg(c, v1));
+    st32(sp0 + 128u, 0u);
     li(c, a0, sp0 + 48u);
-    st32((sp0 + 132u), 0u);
-    st32((sp0 + 136u), 0u);
+    st32(sp0 + 132u, 0u);
+    st32(sp0 + 136u, 0u);
     c.f[0] = fp::ee::sub(c.fcr31, c.f[1], c.f[0]);
-    st32((sp0 + 88u), c.f[4]);
-    st32((sp0 + 84u), c.f[2]);
-    st32((sp0 + 80u), c.f[0]);
-    ld128((sp0 + 80u) & ~15u, c.r[v0]);
+    st32(sp0 + 88u, c.f[4]);
+    st32(sp0 + 84u, c.f[2]);
+    st32(sp0 + 80u, c.f[0]);
+    ld128(align16(sp0 + 80u), c.r[v0]);
     c.budget -= 47;
-    st128((sp0 + 128u) & ~15u, c.r[v0]); CALL(0x00323CF0u, 0x001475CCu);
-    c.r[v0].sd[0] = sx(0x3F800000u);
-    st32((sp0 + 32u), 0u);
-    st32((sp0 + 44u), reg(c, v0));
+    st128(align16(sp0 + 128u), c.r[v0]); CALL(fn::vec3_cross_00323CF0, 0x001475CCu);
+    c.r[v0].sd[0] = sx(f32(1.0f));
+    st32(sp0 + 32u, 0u);
+    st32(sp0 + 44u, reg(c, v0));
     li(c, a0, sp0 + 32u);
-    ld128((sp0 + 48u) & ~15u, c.r[v0]);
-    st32((sp0 + 36u), 0u);
-    st32((sp0 + 40u), 0u);
+    ld128(align16(sp0 + 48u), c.r[v0]);
+    st32(sp0 + 36u, 0u);
+    st32(sp0 + 40u, 0u);
     c.budget -= 9;
-    st128((sp0 + 32u) & ~15u, c.r[v0]); CALL(0x00323F00u, 0x001475F0u);
-    ld128((sp0 + 32u) & ~15u, c.r[v1]);
-    st128((reg(c, s0) + 48u) & ~15u, c.r[v1]);
-    c.r[ra].d[0] = ld64((sp0 + 16u));
-    ld128((sp0) & ~15u, c.r[s0]);
+    st128(align16(sp0 + 32u), c.r[v0]); CALL(fn::vec3_normalize_00323F00, 0x001475F0u);
+    ld128(align16(sp0 + 32u), c.r[v1]);
+    st128(align16(reg(c, s0) + marco_de_caja::normal), c.r[v1]);
+    c.r[ra].d[0] = ld64(sp0 + 16u);
+    ld128(align16(sp0), c.r[s0]);
     c.budget -= 6;
-    { const std::uint32_t to = reg(c, ra); li(c, sp, reg(c, sp) + 160u);  c.pc = to; return true; }
+    RETURN_FRAME(160);
 }
 
 // FUN_00147610: traduccion mecanica (etiquetas, saltos, delay slots y presupuesto de ciclos como en la traduccion). Llama a: 323B10, 323C30, 323DD0. Evidencia: traduccion. Confianza: baja.
-bool vec_func_00147610(Cpu &c, std::uint32_t depth) {
-    [[maybe_unused]] auto sx = [](std::uint32_t v) { return static_cast<std::int64_t>(static_cast<std::int32_t>(v)); };
+bool math_test_sphere_against_segment_00147610(Cpu &c, std::uint32_t depth) {
+    [[maybe_unused]] auto sx = [](std::uint32_t v) { return i64(i32(v)); };
     std::uint32_t sp0 = 0;
     li(c, sp, reg(c, sp) - 208u); sp0 = reg(c, sp);
-    c.r[v0].sd[0] = sx(0x3F800000u);
-    st64((sp0 + 112u), c.r[ra].d[0]);
-    c.f[6] = ld32((reg(c, a0) + 8u));
-    st128((sp0 + 96u) & ~15u, c.r[s5]);
-    c.f[0] = ld32((reg(c, a1) + 8u));
-    st128((sp0 + 80u) & ~15u, c.r[s4]);
-    c.f[5] = ld32((reg(c, a0) + 24u));
-    st128((sp0 + 64u) & ~15u, c.r[s3]);
-    c.f[1] = ld32((reg(c, a0) + 16u));
-    st128((sp0 + 48u) & ~15u, c.r[s2]);
-    c.f[2] = ld32((reg(c, a0)));
-    st128((sp0 + 32u) & ~15u, c.r[s1]);
-    c.f[3] = ld32((reg(c, a0) + 20u));
-    st128((sp0 + 16u) & ~15u, c.r[s0]);
-    c.f[4] = ld32((reg(c, a0) + 4u));
-    st32((sp0 + 4u), c.f[21]);
-    c.r[s5].d[0] = c.r[a0].d[0] + 0ull;
-    st32((sp0), c.f[20]);
-    c.r[s4].d[0] = c.r[a1].d[0] + 0ull;
+    c.r[v0].sd[0] = sx(f32(1.0f));
+    st64(sp0 + 112u, c.r[ra].d[0]);
+    c.f[6] = ld32(reg(c, a0) + 8u);
+    st128(align16(sp0 + 96u), c.r[s5]);
+    c.f[0] = ld32(reg(c, a1) + 8u);
+    st128(align16(sp0 + 80u), c.r[s4]);
+    c.f[5] = ld32(reg(c, a0) + 24u);
+    st128(align16(sp0 + 64u), c.r[s3]);
+    c.f[1] = ld32(reg(c, a0) + 16u);
+    st128(align16(sp0 + 48u), c.r[s2]);
+    c.f[2] = ld32(reg(c, a0));
+    st128(align16(sp0 + 32u), c.r[s1]);
+    c.f[3] = ld32(reg(c, a0) + 20u);
+    st128(align16(sp0 + 16u), c.r[s0]);
+    c.f[4] = ld32(reg(c, a0) + 4u);
+    st32(sp0 + 4u, c.f[21]);
+    c.r[s5].d[0] = c.r[a0].d[0];
+    st32(sp0, c.f[20]);
+    c.r[s4].d[0] = c.r[a1].d[0];
     c.f[0] = fp::ee::sub(c.fcr31, c.f[0], c.f[6]);
-    c.r[s3].d[0] = c.r[a2].d[0] + 0ull;
-    st32((sp0 + 204u), reg(c, v0));
-    c.r[s2].d[0] = 0ull + 0ull;
-    st32((sp0 + 188u), reg(c, v0));
+    c.r[s3].d[0] = c.r[a2].d[0];
+    st32(sp0 + 204u, reg(c, v0));
+    c.r[s2].d[0] = 0ull;
+    st32(sp0 + 188u, reg(c, v0));
     li(c, a0, sp0 + 192u);
-    st32((sp0 + 184u), c.f[0]);
+    st32(sp0 + 184u, c.f[0]);
     c.f[0] = fp::ee::sub(c.fcr31, c.f[1], c.f[2]);
-    st32((sp0 + 192u), c.f[0]);
-    c.f[1] = ld32((reg(c, a1) + 4u));
-    c.f[0] = ld32((reg(c, a1)));
+    st32(sp0 + 192u, c.f[0]);
+    c.f[1] = ld32(reg(c, a1) + 4u);
+    c.f[0] = ld32(reg(c, a1));
     c.f[5] = fp::ee::sub(c.fcr31, c.f[5], c.f[6]);
     c.f[3] = fp::ee::sub(c.fcr31, c.f[3], c.f[4]);
     li(c, a1, sp0 + 176u);
     c.f[1] = fp::ee::sub(c.fcr31, c.f[1], c.f[4]);
     c.f[0] = fp::ee::sub(c.fcr31, c.f[0], c.f[2]);
     c.f[20] = c.f[12];
-    st32((sp0 + 200u), c.f[5]);
-    st32((sp0 + 196u), c.f[3]);
-    st32((sp0 + 180u), c.f[1]);
+    st32(sp0 + 200u, c.f[5]);
+    st32(sp0 + 196u, c.f[3]);
+    st32(sp0 + 180u, c.f[1]);
     c.budget -= 42;
-    st32((sp0 + 176u), c.f[0]); CALL(0x00323DD0u, 0x001476B8u);
+    st32(sp0 + 176u, c.f[0]); CALL(fn::vec3_dot_00323DD0, 0x001476B8u);
     li(c, s1, sp0 + 196u);
     li(c, s0, sp0 + 200u);
-    c.f[3] = ld32((reg(c, s1)));
+    c.f[3] = ld32(reg(c, s1));
     li(c, a0, sp0 + 128u);
-    c.f[1] = ld32((sp0 + 192u));
+    c.f[1] = ld32(sp0 + 192u);
     li(c, a1, sp0 + 192u);
-    c.f[2] = ld32((reg(c, s0)));
+    c.f[2] = ld32(reg(c, s0));
     c.facc = fp::ee::mul(c.fcr31, c.f[3], c.f[3]);
     c.facc = fp::ee::madd(c.fcr31, c.facc, c.f[1], c.f[1]);
     c.f[1] = fp::ee::madd(c.fcr31, c.facc, c.f[2], c.f[2]);
     c.f[12] = fp::ee::div(c.fcr31, c.f[0], c.f[1]);
     c.budget -= 15;
-    CALL(0x00323B10u, 0x001476F4u);
-    c.r[a2].d[0] = c.r[s5].d[0] + 0ull;
+    CALL(fn::vec4_scale_00323B10, 0x001476F4u);
+    c.r[a2].d[0] = c.r[s5].d[0];
     li(c, a0, sp0 + 144u);
     c.budget -= 4;
-    li(c, a1, sp0 + 128u); CALL(0x00323C30u, 0x00147704u);
-    c.r[v0].sd[0] = sx(0x3F800000u);
-    st32((sp0 + 160u), 0u);
-    st32((sp0 + 172u), reg(c, v0));
-    c.f[4] = ld32((reg(c, s4) + 4u));
-    ld128((sp0 + 144u) & ~15u, c.r[v0]);
-    c.f[2] = ld32((reg(c, s4)));
-    st32((sp0 + 164u), 0u);
-    c.f[6] = ld32((reg(c, s4) + 8u));
-    st32((sp0 + 168u), 0u);
+    li(c, a1, sp0 + 128u); CALL(fn::vec4_add_00323C30, 0x00147704u);
+    c.r[v0].sd[0] = sx(f32(1.0f));
+    st32(sp0 + 160u, 0u);
+    st32(sp0 + 172u, reg(c, v0));
+    c.f[4] = ld32(reg(c, s4) + 4u);
+    ld128(align16(sp0 + 144u), c.r[v0]);
+    c.f[2] = ld32(reg(c, s4));
+    st32(sp0 + 164u, 0u);
+    c.f[6] = ld32(reg(c, s4) + 8u);
+    st32(sp0 + 168u, 0u);
     c.f[0] = fp::ee::mul(c.fcr31, c.f[20], c.f[20]);
-    st128((sp0 + 160u) & ~15u, c.r[v0]);
-    c.f[3] = ld32((sp0 + 164u));
-    c.f[1] = ld32((sp0 + 160u));
-    c.f[5] = ld32((sp0 + 168u));
+    st128(align16(sp0 + 160u), c.r[v0]);
+    c.f[3] = ld32(sp0 + 164u);
+    c.f[1] = ld32(sp0 + 160u);
+    c.f[5] = ld32(sp0 + 168u);
     c.f[3] = fp::ee::sub(c.fcr31, c.f[4], c.f[3]);
     c.f[1] = fp::ee::sub(c.fcr31, c.f[2], c.f[1]);
     c.facc = fp::ee::mul(c.fcr31, c.f[3], c.f[3]);
@@ -2095,26 +2095,26 @@ bool vec_func_00147610(Cpu &c, std::uint32_t depth) {
     { const bool t = (c.fcr31 & kFpuCondition) != 0;  if (t) { goto L_00147768; } }
 L_00147760:;
     c.budget -= 2;
-    c.r[v0].d[0] = c.r[s2].d[0] + 0ull;
-    c.r[ra].d[0] = ld64((sp0 + 112u));
-    c.f[21] = ld32((sp0 + 4u));
-    ld128((sp0 + 96u) & ~15u, c.r[s5]);
-    c.f[20] = ld32((sp0));
-    ld128((sp0 + 80u) & ~15u, c.r[s4]);
-    ld128((sp0 + 64u) & ~15u, c.r[s3]);
-    ld128((sp0 + 48u) & ~15u, c.r[s2]);
-    ld128((sp0 + 32u) & ~15u, c.r[s1]);
-    ld128((sp0 + 16u) & ~15u, c.r[s0]);
+    c.r[v0].d[0] = c.r[s2].d[0];
+    c.r[ra].d[0] = ld64(sp0 + 112u);
+    c.f[21] = ld32(sp0 + 4u);
+    ld128(align16(sp0 + 96u), c.r[s5]);
+    c.f[20] = ld32(sp0);
+    ld128(align16(sp0 + 80u), c.r[s4]);
+    ld128(align16(sp0 + 64u), c.r[s3]);
+    ld128(align16(sp0 + 48u), c.r[s2]);
+    ld128(align16(sp0 + 32u), c.r[s1]);
+    ld128(align16(sp0 + 16u), c.r[s0]);
     c.budget -= 11;
-    { const std::uint32_t to = reg(c, ra); li(c, sp, reg(c, sp) + 208u);  c.pc = to; return true; }
+    RETURN_FRAME(208);
 L_00147768:;
     li(c, a0, sp0 + 176u);
     c.budget -= 3;
-    c.r[a1].d[0] = c.r[a0].d[0] + 0ull; CALL(0x00323DD0u, 0x00147774u);
+    c.r[a1].d[0] = c.r[a0].d[0]; CALL(fn::vec3_dot_00323DD0, 0x00147774u);
     c.f[21] = c.f[0];
     li(c, a0, sp0 + 192u);
     c.budget -= 4;
-    li(c, a1, sp0 + 176u); CALL(0x00323DD0u, 0x00147784u);
+    li(c, a1, sp0 + 176u); CALL(fn::vec3_dot_00323DD0, 0x00147784u);
     c.f[1] = c.f[0] ^ fp::kSign;
     c.f[0] = fp::ee::mul(c.fcr31, c.f[1], c.f[1]);
     c.f[0] = fp::ee::sub(c.fcr31, c.f[0], c.f[21]);
@@ -2123,7 +2123,7 @@ L_00147768:;
     c.f[0] = fp::ee::madd(c.fcr31, c.facc, c.f[20], c.f[20]);
     fpu_compare(c, fp::key(c.f[0]) < fp::key(c.f[3]));
     c.budget -= 10;
-    { const bool t = (c.fcr31 & kFpuCondition) != 0;  if (t) { if (c.budget < 0 && preempt(c)) { c.pc = 0x00147760u | kUnwind; return true; } goto L_00147760; } }
+    { const bool t = (c.fcr31 & kFpuCondition) != 0;  if (t) { YIELD_AT(0x00147760u); goto L_00147760; } }
     c.f[2] = fp::ee::sqrt(c.fcr31, c.f[0]);
     c.f[0] = c.f[1] ^ fp::kSign;
     c.f[1] = fp::ee::add(c.fcr31, c.f[0], c.f[2]);
@@ -2133,14 +2133,14 @@ L_00147768:;
     if (!(!(c.fcr31 & kFpuCondition))) {
         fpu_compare(c, fp::key(c.f[1]) < fp::key(c.f[3]));
         c.budget -= 3;
-        { const bool t = (c.fcr31 & kFpuCondition) != 0;  if (t) { if (c.budget < 0 && preempt(c)) { c.pc = 0x00147760u | kUnwind; return true; } goto L_00147760; } }
+        { const bool t = (c.fcr31 & kFpuCondition) != 0;  if (t) { YIELD_AT(0x00147760u); goto L_00147760; } }
     }
-    c.f[3] = ld32((sp0 + 180u));
-    c.f[0] = ld32((sp0 + 176u));
-    c.f[1] = ld32((sp0 + 184u));
-    c.f[5] = ld32((reg(c, s1)));
-    c.f[2] = ld32((sp0 + 192u));
-    c.f[4] = ld32((reg(c, s0)));
+    c.f[3] = ld32(sp0 + 180u);
+    c.f[0] = ld32(sp0 + 176u);
+    c.f[1] = ld32(sp0 + 184u);
+    c.f[5] = ld32(reg(c, s1));
+    c.f[2] = ld32(sp0 + 192u);
+    c.f[4] = ld32(reg(c, s0));
     c.facc = fp::ee::mul(c.fcr31, c.f[3], c.f[3]);
     c.facc = fp::ee::madd(c.fcr31, c.facc, c.f[0], c.f[0]);
     c.f[1] = fp::ee::madd(c.fcr31, c.facc, c.f[1], c.f[1]);
@@ -2149,69 +2149,69 @@ L_00147768:;
     c.f[0] = fp::ee::madd(c.fcr31, c.facc, c.f[4], c.f[4]);
     fpu_compare(c, fp::key(c.f[1]) < fp::key(c.f[0]));
     c.budget -= 15;
-    { const bool t = !(c.fcr31 & kFpuCondition);  if (t) { if (c.budget < 0 && preempt(c)) { c.pc = 0x00147760u | kUnwind; return true; } goto L_00147760; } }
-    ld128((sp0 + 160u) & ~15u, c.r[v0]);
-    c.r[s2].d[0] = 0ull + static_cast<std::uint64_t>(1ll);
+    { const bool t = !(c.fcr31 & kFpuCondition);  if (t) { YIELD_AT(0x00147760u); goto L_00147760; } }
+    ld128(align16(sp0 + 160u), c.r[v0]);
+    c.r[s2].d[0] = 1ull;
     c.budget -= 4;
-    st128((reg(c, s3)) & ~15u, c.r[v0]);
-    if (c.budget < 0 && preempt(c)) { c.pc = 0x00147760u | kUnwind; return true; }
+    st128(align16(reg(c, s3)), c.r[v0]);
+    YIELD_AT(0x00147760u);
     c.budget -= 2;
-    c.r[v0].d[0] = c.r[s2].d[0] + 0ull;
-    c.r[ra].d[0] = ld64((sp0 + 112u));
-    c.f[21] = ld32((sp0 + 4u));
-    ld128((sp0 + 96u) & ~15u, c.r[s5]);
-    c.f[20] = ld32((sp0));
-    ld128((sp0 + 80u) & ~15u, c.r[s4]);
-    ld128((sp0 + 64u) & ~15u, c.r[s3]);
-    ld128((sp0 + 48u) & ~15u, c.r[s2]);
-    ld128((sp0 + 32u) & ~15u, c.r[s1]);
-    ld128((sp0 + 16u) & ~15u, c.r[s0]);
+    c.r[v0].d[0] = c.r[s2].d[0];
+    c.r[ra].d[0] = ld64(sp0 + 112u);
+    c.f[21] = ld32(sp0 + 4u);
+    ld128(align16(sp0 + 96u), c.r[s5]);
+    c.f[20] = ld32(sp0);
+    ld128(align16(sp0 + 80u), c.r[s4]);
+    ld128(align16(sp0 + 64u), c.r[s3]);
+    ld128(align16(sp0 + 48u), c.r[s2]);
+    ld128(align16(sp0 + 32u), c.r[s1]);
+    ld128(align16(sp0 + 16u), c.r[s0]);
     c.budget -= 11;
-    { const std::uint32_t to = reg(c, ra); li(c, sp, reg(c, sp) + 208u);  c.pc = to; return true; }
+    RETURN_FRAME(208);
 }
 
 // FUN_00147860: traduccion mecanica (etiquetas, saltos, delay slots y presupuesto de ciclos como en la traduccion). Llama a: ninguna. Evidencia: traduccion. Confianza: baja.
-bool vec_func_00147860(Cpu &c, std::uint32_t depth) {
-    [[maybe_unused]] auto sx = [](std::uint32_t v) { return static_cast<std::int64_t>(static_cast<std::int32_t>(v)); };
+bool math_curve_init_point_and_vec4_00147860(Cpu &c, std::uint32_t depth) {
+    [[maybe_unused]] auto sx = [](std::uint32_t v) { return i64(i32(v)); };
     const std::uint32_t sp0 = reg(c, sp);
-    li(c, a1, ld32((reg(c, a1) + 12u)));
-    c.r[v1].sd[0] = sx(0x3F800000u);
-    st32((reg(c, a0)), 0u);
-    st32((reg(c, a0) + 4u), 0u);
-    st32((reg(c, a0) + 8u), 0u);
-    st32((reg(c, a0) + 12u), reg(c, v1));
-    ld128((reg(c, a1) + 16u) & ~15u, c.r[v1]);
+    li(c, a1, ld32(reg(c, a1) + 12u));
+    c.r[v1].sd[0] = sx(f32(1.0f));
+    st32(reg(c, a0), 0u);
+    st32(reg(c, a0) + 4u, 0u);
+    st32(reg(c, a0) + 8u, 0u);
+    st32(reg(c, a0) + 12u, reg(c, v1));
+    ld128(align16(reg(c, a1) + 16u), c.r[v1]);
     c.budget -= 9;
-    { const std::uint32_t to = reg(c, ra); st128((reg(c, a0)) & ~15u, c.r[v1]);  c.pc = to; return true; }
+    { const std::uint32_t to = reg(c, ra); st128(align16(reg(c, a0)), c.r[v1]);  c.pc = to; return true; }
 }
 
 // FUN_00147890: traduccion mecanica (etiquetas, saltos, delay slots y presupuesto de ciclos como en la traduccion). Llama a: 323E30. Evidencia: traduccion. Confianza: baja.
-bool vec_func_00147890(Cpu &c, std::uint32_t depth) {
-    [[maybe_unused]] auto sx = [](std::uint32_t v) { return static_cast<std::int64_t>(static_cast<std::int32_t>(v)); };
+bool math_curve_measure_segment_lengths_00147890(Cpu &c, std::uint32_t depth) {
+    [[maybe_unused]] auto sx = [](std::uint32_t v) { return i64(i32(v)); };
     std::uint32_t sp0 = 0;
     li(c, sp, reg(c, sp) - 176u); sp0 = reg(c, sp);
-    li(c, v0, ld32((reg(c, a0) + 4u)));
-    st64((sp0 + 128u), c.r[ra].d[0]);
-    c.r[v1].sd[0] = sx(0x3F800000u);
-    st128((sp0 + 112u) & ~15u, c.r[s6]);
-    st128((sp0 + 96u) & ~15u, c.r[s5]);
-    st128((sp0 + 80u) & ~15u, c.r[s4]);
-    c.r[s5].d[0] = c.r[a0].d[0] + 0ull;
-    st128((sp0 + 64u) & ~15u, c.r[s3]);
-    c.r[s4].d[0] = 0ull + 0ull;
-    st128((sp0 + 48u) & ~15u, c.r[s2]);
+    li(c, v0, ld32(reg(c, a0) + 4u));
+    st64(sp0 + 128u, c.r[ra].d[0]);
+    c.r[v1].sd[0] = sx(f32(1.0f));
+    st128(align16(sp0 + 112u), c.r[s6]);
+    st128(align16(sp0 + 96u), c.r[s5]);
+    st128(align16(sp0 + 80u), c.r[s4]);
+    c.r[s5].d[0] = c.r[a0].d[0];
+    st128(align16(sp0 + 64u), c.r[s3]);
+    c.r[s4].d[0] = 0ull;
+    st128(align16(sp0 + 48u), c.r[s2]);
     li(c, s3, sp0 + 164u);
-    st128((sp0 + 32u) & ~15u, c.r[s1]);
+    st128(align16(sp0 + 32u), c.r[s1]);
     li(c, s2, sp0 + 168u);
-    st128((sp0 + 16u) & ~15u, c.r[s0]);
+    st128(align16(sp0 + 16u), c.r[s0]);
     c.r[at].d[0] = 0ll < c.r[v0].sd[0] ? 1ull : 0ull;
-    st32((sp0), c.f[20]);
-    st32((sp0 + 160u), 0u);
+    st32(sp0, c.f[20]);
+    st32(sp0 + 160u, 0u);
     c.f[20] = 0u;
-    st32((reg(c, s3)), 0u);
-    st32((reg(c, s2)), 0u);
+    st32(reg(c, s3), 0u);
+    st32(reg(c, s2), 0u);
     c.budget -= 23;
-    { const bool t = c.r[at].d[0] == 0ull; st32((sp0 + 172u), reg(c, v1));
+    { const bool t = c.r[at].d[0] == 0ull; st32(sp0 + 172u, reg(c, v1));
         if (!t) {
             li(c, s1, sp0 + 148u);
             li(c, s0, sp0 + 152u);
@@ -2219,100 +2219,100 @@ bool vec_func_00147890(Cpu &c, std::uint32_t depth) {
             c.budget -= 3;
             { bool again;
             do {
-                li(c, v0, ld32((reg(c, s5) + 12u)));
+                li(c, v0, ld32(reg(c, s5) + 12u));
                 c.r[a0].d[0] = c.r[s4].d[0] & 65535ull;
                 li(c, v1, reg(c, a0) << 6);
                 c.budget -= 5;
                 { const bool t = c.r[a0].d[0] != 0ull; li(c, v1, reg(c, v0) + reg(c, v1));
                     if (t) {
-                        c.f[5] = ld32((reg(c, s2)));
-                        c.r[v0].sd[0] = sx(0x3F800000u);
-                        c.f[4] = ld32((reg(c, v1) + 24u));
+                        c.f[5] = ld32(reg(c, s2));
+                        c.r[v0].sd[0] = sx(f32(1.0f));
+                        c.f[4] = ld32(reg(c, v1) + 24u);
                         li(c, a0, sp0 + 144u);
-                        c.f[0] = ld32((sp0 + 160u));
-                        c.f[1] = ld32((reg(c, v1) + 16u));
-                        c.f[2] = ld32((reg(c, v1) + 20u));
-                        c.f[3] = ld32((reg(c, s3)));
+                        c.f[0] = ld32(sp0 + 160u);
+                        c.f[1] = ld32(reg(c, v1) + 16u);
+                        c.f[2] = ld32(reg(c, v1) + 20u);
+                        c.f[3] = ld32(reg(c, s3));
                         c.f[4] = fp::ee::sub(c.fcr31, c.f[5], c.f[4]);
-                        st32((reg(c, s6)), reg(c, v0));
+                        st32(reg(c, s6), reg(c, v0));
                         c.f[2] = fp::ee::sub(c.fcr31, c.f[3], c.f[2]);
                         c.f[0] = fp::ee::sub(c.fcr31, c.f[0], c.f[1]);
-                        st32((sp0 + 144u), c.f[0]);
-                        st32((reg(c, s1)), c.f[2]);
+                        st32(sp0 + 144u, c.f[0]);
+                        st32(reg(c, s1), c.f[2]);
                         c.budget -= 16;
-                        st32((reg(c, s0)), c.f[4]); CALL(0x00323E30u, 0x00147978u);
+                        st32(reg(c, s0), c.f[4]); CALL(fn::vec3_length_00323E30, 0x00147978u);
                         c.budget -= 2;
-                        { const bool t = 0ull == 0ull; c.f[20] = fp::ee::add(c.fcr31, c.f[20], c.f[0]);  if (t) { if (c.budget < 0 && preempt(c)) { c.pc = 0x00147918u | kUnwind; return true; } goto L_00147918; } }
+                        { const bool t = 0ull == 0ull; c.f[20] = fp::ee::add(c.fcr31, c.f[20], c.f[0]);  if (t) { YIELD_AT(0x00147918u); goto L_00147918; } }
                     }
                 }
-                ld128((reg(c, v1) + 16u) & ~15u, c.r[v0]);
-                st128((sp0 + 160u) & ~15u, c.r[v0]);
+                ld128(align16(reg(c, v1) + 16u), c.r[v0]);
+                st128(align16(sp0 + 160u), c.r[v0]);
                 c.budget -= 3;
 L_00147918:;
                 li(c, v0, reg(c, s4) + 1u);
                 c.r[s4].d[0] = c.r[v0].d[0] & 65535ull;
-                li(c, v0, ld32((reg(c, s5) + 4u)));
+                li(c, v0, ld32(reg(c, s5) + 4u));
                 c.r[v0].d[0] = c.r[s4].sd[0] < c.r[v0].sd[0] ? 1ull : 0ull;
                 c.budget -= 6;
                 again = c.r[v0].d[0] != 0ull;
-                if (again) { if (c.budget < 0 && preempt(c)) { c.pc = 0x001478F8u | kUnwind; return true; } }
+                if (again) { YIELD_AT(0x001478F8u); }
             } while (again); }
         }
     }
     c.budget -= 2;
     c.f[0] = c.f[20];
-    c.r[ra].d[0] = ld64((sp0 + 128u));
-    ld128((sp0 + 112u) & ~15u, c.r[s6]);
-    c.f[20] = ld32((sp0));
-    ld128((sp0 + 96u) & ~15u, c.r[s5]);
-    ld128((sp0 + 80u) & ~15u, c.r[s4]);
-    ld128((sp0 + 64u) & ~15u, c.r[s3]);
-    ld128((sp0 + 48u) & ~15u, c.r[s2]);
-    ld128((sp0 + 32u) & ~15u, c.r[s1]);
-    ld128((sp0 + 16u) & ~15u, c.r[s0]);
+    c.r[ra].d[0] = ld64(sp0 + 128u);
+    ld128(align16(sp0 + 112u), c.r[s6]);
+    c.f[20] = ld32(sp0);
+    ld128(align16(sp0 + 96u), c.r[s5]);
+    ld128(align16(sp0 + 80u), c.r[s4]);
+    ld128(align16(sp0 + 64u), c.r[s3]);
+    ld128(align16(sp0 + 48u), c.r[s2]);
+    ld128(align16(sp0 + 32u), c.r[s1]);
+    ld128(align16(sp0 + 16u), c.r[s0]);
     c.budget -= 11;
-    { const std::uint32_t to = reg(c, ra); li(c, sp, reg(c, sp) + 176u);  c.pc = to; return true; }
+    RETURN_FRAME(176);
 }
 
 // FUN_001479B0: traduccion mecanica (etiquetas, saltos, delay slots y presupuesto de ciclos como en la traduccion). Llama a: 323B10, 323C30. Evidencia: traduccion. Confianza: baja.
-bool vec_func_001479B0(Cpu &c, std::uint32_t depth) {
-    [[maybe_unused]] auto sx = [](std::uint32_t v) { return static_cast<std::int64_t>(static_cast<std::int32_t>(v)); };
+bool math_curve_evaluate_point_at_param_001479B0(Cpu &c, std::uint32_t depth) {
+    [[maybe_unused]] auto sx = [](std::uint32_t v) { return i64(i32(v)); };
     std::uint32_t sp0 = 0;
     li(c, sp, reg(c, sp) - 240u); sp0 = reg(c, sp);
-    st64((sp0 + 80u), c.r[ra].d[0]);
-    st128((sp0 + 64u) & ~15u, c.r[s3]);
-    c.r[s3].d[0] = c.r[a0].d[0] + 0ull;
-    st128((sp0 + 48u) & ~15u, c.r[s2]);
-    li(c, a0, ld32((reg(c, a1))));
-    c.r[s2].d[0] = c.r[a1].d[0] + 0ull;
-    st128((sp0 + 32u) & ~15u, c.r[s1]);
-    st128((sp0 + 16u) & ~15u, c.r[s0]);
-    st32((sp0 + 8u), c.f[22]);
-    st32((sp0 + 4u), c.f[21]);
+    st64(sp0 + 80u, c.r[ra].d[0]);
+    st128(align16(sp0 + 64u), c.r[s3]);
+    c.r[s3].d[0] = c.r[a0].d[0];
+    st128(align16(sp0 + 48u), c.r[s2]);
+    li(c, a0, ld32(reg(c, a1)));
+    c.r[s2].d[0] = c.r[a1].d[0];
+    st128(align16(sp0 + 32u), c.r[s1]);
+    st128(align16(sp0 + 16u), c.r[s0]);
+    st32(sp0 + 8u, c.f[22]);
+    st32(sp0 + 4u, c.f[21]);
     c.budget -= 13;
-    { const bool t = c.r[a0].d[0] == 0ull; st32((sp0), c.f[20]);
+    { const bool t = c.r[a0].d[0] == 0ull; st32(sp0, c.f[20]);
         if (t) {
-            st32((reg(c, s3)), 0u);
-            c.r[v1].sd[0] = sx(0x3F800000u);
-            st32((reg(c, s3) + 4u), 0u);
-            st32((reg(c, s3) + 8u), 0u);
+            st32(reg(c, s3), 0u);
+            c.r[v1].sd[0] = sx(f32(1.0f));
+            st32(reg(c, s3) + 4u, 0u);
+            st32(reg(c, s3) + 8u, 0u);
             c.budget -= 6;
-            st32((reg(c, s3) + 12u), reg(c, v1));
+            st32(reg(c, s3) + 12u, reg(c, v1));
         } else {
-            li(c, v1, 0u + 1u);
+            li(c, v1, 1u);
             c.budget -= 3;
             if (c.r[a0].d[0] == c.r[v1].d[0]) {
-                li(c, a0, ld32((reg(c, s2) + 12u)));
-                c.r[v1].sd[0] = sx(0x3F800000u);
-                st32((reg(c, s3)), 0u);
-                st32((reg(c, s3) + 4u), 0u);
-                st32((reg(c, s3) + 8u), 0u);
-                st32((reg(c, s3) + 12u), reg(c, v1));
-                ld128((reg(c, a0) + 16u) & ~15u, c.r[v1]);
+                li(c, a0, ld32(reg(c, s2) + 12u));
+                c.r[v1].sd[0] = sx(f32(1.0f));
+                st32(reg(c, s3), 0u);
+                st32(reg(c, s3) + 4u, 0u);
+                st32(reg(c, s3) + 8u, 0u);
+                st32(reg(c, s3) + 12u, reg(c, v1));
+                ld128(align16(reg(c, a0) + 16u), c.r[v1]);
                 c.budget -= 9;
-                st128((reg(c, s3)) & ~15u, c.r[v1]);
+                st128(align16(reg(c, s3)), c.r[v1]);
             } else {
-                c.r[v0].sd[0] = sx(0x3F800000u);
+                c.r[v0].sd[0] = sx(f32(1.0f));
                 c.f[0] = reg(c, v0);
                 fpu_compare(c, fp::key(c.f[12]) <= fp::key(c.f[0]));
                 c.budget -= 6;
@@ -2324,13 +2324,13 @@ bool vec_func_001479B0(Cpu &c, std::uint32_t depth) {
                 c.budget -= 3;
                 { const bool t = c.r[a2].d[0] == c.r[v0].d[0];  if (t) { goto L_00147B4C; } }
 L_00147A18:;
-                c.r[v1].sd[0] = sx(0x3F800000u);
-                c.r[v0].sd[0] = sx(0x40400000u);
+                c.r[v1].sd[0] = sx(f32(1.0f));
+                c.r[v0].sd[0] = sx(f32(3.0f));
                 c.f[1] = reg(c, v1);
                 c.f[0] = reg(c, v0);
                 c.f[2] = fp::ee::sub(c.fcr31, c.f[1], c.f[12]);
                 li(c, v1, reg(c, a2) + 1u);
-                li(c, v0, ld32((reg(c, s2))));
+                li(c, v0, ld32(reg(c, s2)));
                 c.f[1] = fp::ee::mul(c.fcr31, c.f[0], c.f[12]);
                 c.f[3] = fp::ee::mul(c.fcr31, c.f[12], c.f[12]);
                 c.f[0] = fp::ee::mul(c.fcr31, c.f[0], c.f[2]);
@@ -2341,69 +2341,69 @@ L_00147A18:;
                 c.budget -= 17;
                 { const bool t = c.r[v1].d[0] != c.r[v0].d[0]; c.f[12] = fp::ee::mul(c.fcr31, c.f[0], c.f[2]);
                     if (!t) {
-                        c.r[v1].d[0] = 0ull + 0ull;
+                        c.r[v1].d[0] = 0ull;
                         c.budget -= 1;
                     }
                 }
-                li(c, v0, ld32((reg(c, s2) + 12u)));
+                li(c, v0, ld32(reg(c, s2) + 12u));
                 li(c, s0, reg(c, a2) << 6);
                 li(c, s1, reg(c, v1) << 6);
                 li(c, a0, sp0 + 144u);
                 li(c, v0, reg(c, v0) + reg(c, s0));
                 c.budget -= 7;
-                li(c, a1, reg(c, v0) + 16u); CALL(0x00323B10u, 0x00147A7Cu);
-                li(c, v0, ld32((reg(c, s2) + 12u)));
+                li(c, a1, reg(c, v0) + 16u); CALL(fn::vec4_scale_00323B10, 0x00147A7Cu);
+                li(c, v0, ld32(reg(c, s2) + 12u));
                 c.f[12] = c.f[22];
                 li(c, a0, sp0 + 128u);
                 c.budget -= 5;
-                li(c, a1, reg(c, v0) + reg(c, s0)); CALL(0x00323B10u, 0x00147A90u);
+                li(c, a1, reg(c, v0) + reg(c, s0)); CALL(fn::vec4_scale_00323B10, 0x00147A90u);
                 li(c, a0, sp0 + 160u);
                 li(c, a1, sp0 + 144u);
                 c.budget -= 4;
-                li(c, a2, sp0 + 128u); CALL(0x00323C30u, 0x00147AA0u);
-                li(c, v0, ld32((reg(c, s2) + 12u)));
+                li(c, a2, sp0 + 128u); CALL(fn::vec4_add_00323C30, 0x00147AA0u);
+                li(c, v0, ld32(reg(c, s2) + 12u));
                 c.f[12] = c.f[21];
                 li(c, a0, sp0 + 112u);
                 li(c, v0, reg(c, v0) + reg(c, s1));
                 c.budget -= 6;
-                li(c, a1, reg(c, v0) + 32u); CALL(0x00323B10u, 0x00147AB8u);
+                li(c, a1, reg(c, v0) + 32u); CALL(fn::vec4_scale_00323B10, 0x00147AB8u);
                 li(c, a0, sp0 + 176u);
                 li(c, a1, sp0 + 160u);
                 c.budget -= 4;
-                li(c, a2, sp0 + 112u); CALL(0x00323C30u, 0x00147AC8u);
-                li(c, v0, ld32((reg(c, s2) + 12u)));
+                li(c, a2, sp0 + 112u); CALL(fn::vec4_add_00323C30, 0x00147AC8u);
+                li(c, v0, ld32(reg(c, s2) + 12u));
                 c.f[12] = c.f[20];
                 li(c, a0, sp0 + 96u);
                 li(c, v0, reg(c, v0) + reg(c, s1));
                 c.budget -= 6;
-                li(c, a1, reg(c, v0) + 16u); CALL(0x00323B10u, 0x00147AE0u);
+                li(c, a1, reg(c, v0) + 16u); CALL(fn::vec4_scale_00323B10, 0x00147AE0u);
                 li(c, a0, sp0 + 192u);
                 li(c, a1, sp0 + 176u);
                 c.budget -= 4;
-                li(c, a2, sp0 + 96u); CALL(0x00323C30u, 0x00147AF0u);
-                ld128((sp0 + 192u) & ~15u, c.r[v1]);
-                c.r[a0].sd[0] = sx(0x3F800000u);
-                st32((reg(c, s3)), 0u);
-                st32((reg(c, s3) + 4u), 0u);
-                st32((reg(c, s3) + 8u), 0u);
-                st32((reg(c, s3) + 12u), reg(c, a0));
+                li(c, a2, sp0 + 96u); CALL(fn::vec4_add_00323C30, 0x00147AF0u);
+                ld128(align16(sp0 + 192u), c.r[v1]);
+                c.r[a0].sd[0] = sx(f32(1.0f));
+                st32(reg(c, s3), 0u);
+                st32(reg(c, s3) + 4u, 0u);
+                st32(reg(c, s3) + 8u, 0u);
+                st32(reg(c, s3) + 12u, reg(c, a0));
                 c.budget -= 8;
-                st128((reg(c, s3)) & ~15u, c.r[v1]);
-                c.r[ra].d[0] = ld64((sp0 + 80u));
-                c.f[22] = ld32((sp0 + 8u));
-                ld128((sp0 + 64u) & ~15u, c.r[s3]);
-                c.f[21] = ld32((sp0 + 4u));
-                ld128((sp0 + 48u) & ~15u, c.r[s2]);
-                c.f[20] = ld32((sp0));
-                ld128((sp0 + 32u) & ~15u, c.r[s1]);
-                ld128((sp0 + 16u) & ~15u, c.r[s0]);
+                st128(align16(reg(c, s3)), c.r[v1]);
+                c.r[ra].d[0] = ld64(sp0 + 80u);
+                c.f[22] = ld32(sp0 + 8u);
+                ld128(align16(sp0 + 64u), c.r[s3]);
+                c.f[21] = ld32(sp0 + 4u);
+                ld128(align16(sp0 + 48u), c.r[s2]);
+                c.f[20] = ld32(sp0);
+                ld128(align16(sp0 + 32u), c.r[s1]);
+                ld128(align16(sp0 + 16u), c.r[s0]);
                 c.budget -= 10;
-                { const std::uint32_t to = reg(c, ra); li(c, sp, reg(c, sp) + 240u);  c.pc = to; return true; }
+                RETURN_FRAME(240);
 L_00147B4C:;
-                li(c, v1, ld32((reg(c, s2) + 8u)));
-                li(c, v0, 0u + 1u);
+                li(c, v1, ld32(reg(c, s2) + 8u));
+                li(c, v0, 1u);
                 c.budget -= 4;
-                { const bool t = c.r[v1].d[0] == c.r[v0].d[0]; c.r[a1].d[0] = 0ull + 0ull;
+                { const bool t = c.r[v1].d[0] == c.r[v0].d[0]; c.r[a1].d[0] = 0ull;
                     if (!t) {
                         c.budget -= 2;
                         if (c.r[v1].d[0] != 0ull) {
@@ -2413,14 +2413,14 @@ L_00147B4C:;
                             li(c, a1, reg(c, a0) - 1u);
                         }
                     } else {
-                        c.r[a1].d[0] = c.r[a0].d[0] + 0ull;
+                        c.r[a1].d[0] = c.r[a0].d[0];
                         c.budget -= 1;
                     }
                 }
                 c.f[0] = reg(c, a1);
-                c.r[v0].sd[0] = sx(0x3F800000u);
+                c.r[v0].sd[0] = sx(f32(1.0f));
                 c.f[2] = reg(c, v0);
-                c.r[a2].d[0] = 0ull + 0ull;
+                c.r[a2].d[0] = 0ull;
                 c.f[0] = fp::cvt_s_w(c.f[0]);
                 c.f[12] = fp::ee::mul(c.fcr31, c.f[12], c.f[0]);
                 c.f[0] = 0u;
@@ -2433,259 +2433,259 @@ L_00147B4C:;
                         c.f[12] = c.f[1];
                         c.budget -= 3;
                         li(c, a2, reg(c, a2) + 1u);
-                        if (c.budget < 0 && preempt(c)) { c.pc = 0x00147B94u | kUnwind; return true; } continue;
+                        YIELD_AT(0x00147B94u); continue;
                     }
                     break;
                 }
                 c.r[v0].d[0] = c.r[a2].sd[0] < c.r[a1].sd[0] ? 1ull : 0ull;
                 c.budget -= 3;
-                { const bool t = c.r[v0].d[0] != 0ull;  if (t) { if (c.budget < 0 && preempt(c)) { c.pc = 0x00147A18u | kUnwind; return true; } goto L_00147A18; } }
+                { const bool t = c.r[v0].d[0] != 0ull;  if (t) { YIELD_AT(0x00147A18u); goto L_00147A18; } }
                 li(c, a2, reg(c, a1) - 1u);
                 c.budget -= 3;
-                { const bool t = 0ull == 0ull; c.f[12] = c.f[2];  if (t) { if (c.budget < 0 && preempt(c)) { c.pc = 0x00147A18u | kUnwind; return true; } goto L_00147A18; } }
+                { const bool t = 0ull == 0ull; c.f[12] = c.f[2];  if (t) { YIELD_AT(0x00147A18u); goto L_00147A18; } }
             }
         }
     }
-    c.r[ra].d[0] = ld64((sp0 + 80u));
-    c.f[22] = ld32((sp0 + 8u));
-    ld128((sp0 + 64u) & ~15u, c.r[s3]);
-    c.f[21] = ld32((sp0 + 4u));
-    ld128((sp0 + 48u) & ~15u, c.r[s2]);
-    c.f[20] = ld32((sp0));
-    ld128((sp0 + 32u) & ~15u, c.r[s1]);
-    ld128((sp0 + 16u) & ~15u, c.r[s0]);
+    c.r[ra].d[0] = ld64(sp0 + 80u);
+    c.f[22] = ld32(sp0 + 8u);
+    ld128(align16(sp0 + 64u), c.r[s3]);
+    c.f[21] = ld32(sp0 + 4u);
+    ld128(align16(sp0 + 48u), c.r[s2]);
+    c.f[20] = ld32(sp0);
+    ld128(align16(sp0 + 32u), c.r[s1]);
+    ld128(align16(sp0 + 16u), c.r[s0]);
     c.budget -= 10;
-    { const std::uint32_t to = reg(c, ra); li(c, sp, reg(c, sp) + 240u);  c.pc = to; return true; }
+    RETURN_FRAME(240);
 }
 
 // FUN_00147BF0: traduccion mecanica (etiquetas, saltos, delay slots y presupuesto de ciclos como en la traduccion). Llama a: 323B10. Evidencia: traduccion. Confianza: baja.
-bool vec_func_00147BF0(Cpu &c, std::uint32_t depth) {
-    [[maybe_unused]] auto sx = [](std::uint32_t v) { return static_cast<std::int64_t>(static_cast<std::int32_t>(v)); };
+bool spline_compute_point_control_handles_00147BF0(Cpu &c, std::uint32_t depth) {
+    [[maybe_unused]] auto sx = [](std::uint32_t v) { return i64(i32(v)); };
     std::uint32_t sp0 = 0;
     li(c, sp, reg(c, sp) - 192u); sp0 = reg(c, sp);
     li(c, a2, reg(c, a1) - 1u);
-    st64((sp0 + 48u), c.r[ra].d[0]);
+    st64(sp0 + 48u, c.r[ra].d[0]);
     li(c, v1, reg(c, a1) + 1u);
-    st128((sp0 + 32u) & ~15u, c.r[s2]);
-    st128((sp0 + 16u) & ~15u, c.r[s1]);
+    st128(align16(sp0 + 32u), c.r[s2]);
+    st128(align16(sp0 + 16u), c.r[s1]);
     c.budget -= 8;
-    { const bool t = c.r[a2].sd[0] < 0; st128((sp0) & ~15u, c.r[s0]);
+    { const bool t = c.r[a2].sd[0] < 0; st128(align16(sp0), c.r[s0]);
         if (t) {
-            li(c, v0, ld32((reg(c, a0))));
+            li(c, v0, ld32(reg(c, a0)));
             c.budget -= 3;
             li(c, a2, reg(c, v0) - 1u);
-            if (c.budget < 0 && preempt(c)) { c.pc = 0x00147C10u | kUnwind; return true; }
+            YIELD_AT(0x00147C10u);
         }
     }
-    li(c, v0, ld32((reg(c, a0))));
+    li(c, v0, ld32(reg(c, a0)));
     c.r[v0].d[0] = c.r[v1].sd[0] < c.r[v0].sd[0] ? 1ull : 0ull;
     c.budget -= 4;
     if (c.r[v0].d[0] == 0ull) {
-        c.r[v1].d[0] = 0ull + 0ull;
+        c.r[v1].d[0] = 0ull;
         c.budget -= 1;
     }
-    li(c, a3, ld32((reg(c, a0) + 12u)));
+    li(c, a3, ld32(reg(c, a0) + 12u));
     li(c, a2, reg(c, a2) << 6);
     li(c, v1, reg(c, v1) << 6);
-    c.r[v0].sd[0] = sx(0x3F800000u);
+    c.r[v0].sd[0] = sx(f32(1.0f));
     li(c, s1, reg(c, a3) + reg(c, a2));
     li(c, s0, reg(c, a3) + reg(c, v1));
-    c.f[5] = ld32((reg(c, s1) + 24u));
+    c.f[5] = ld32(reg(c, s1) + 24u);
     li(c, a0, reg(c, a1) << 6);
-    c.f[4] = ld32((reg(c, s0) + 24u));
+    c.f[4] = ld32(reg(c, s0) + 24u);
     li(c, s2, reg(c, a3) + reg(c, a0));
-    c.f[3] = ld32((reg(c, s1) + 20u));
+    c.f[3] = ld32(reg(c, s1) + 20u);
     li(c, a1, sp0 + 128u);
-    c.f[2] = ld32((reg(c, s0) + 20u));
-    c.f[1] = ld32((reg(c, s1) + 16u));
-    c.f[0] = ld32((reg(c, s0) + 16u));
+    c.f[2] = ld32(reg(c, s0) + 20u);
+    c.f[1] = ld32(reg(c, s1) + 16u);
+    c.f[0] = ld32(reg(c, s0) + 16u);
     c.f[4] = fp::ee::sub(c.fcr31, c.f[5], c.f[4]);
     c.f[2] = fp::ee::sub(c.fcr31, c.f[3], c.f[2]);
-    st32((sp0 + 140u), reg(c, v0));
+    st32(sp0 + 140u, reg(c, v0));
     c.f[0] = fp::ee::sub(c.fcr31, c.f[1], c.f[0]);
-    st32((sp0 + 136u), c.f[4]);
-    st32((sp0 + 132u), c.f[2]);
-    st32((sp0 + 128u), c.f[0]);
-    c.f[12] = ld32((reg(c, s2) + 48u));
+    st32(sp0 + 136u, c.f[4]);
+    st32(sp0 + 132u, c.f[2]);
+    st32(sp0 + 128u, c.f[0]);
+    c.f[12] = ld32(reg(c, s2) + 48u);
     c.budget -= 25;
-    li(c, a0, sp0 + 144u); CALL(0x00323B10u, 0x00147C88u);
-    ld128((sp0 + 144u) & ~15u, c.r[v0]);
-    c.r[v1].sd[0] = sx(0x3F800000u);
-    st32((sp0 + 160u), 0u);
-    c.f[5] = ld32((reg(c, s2) + 24u));
-    st32((sp0 + 164u), 0u);
-    c.f[3] = ld32((reg(c, s2) + 20u));
-    st32((sp0 + 168u), 0u);
-    c.f[1] = ld32((reg(c, s2) + 16u));
-    st32((sp0 + 172u), reg(c, v1));
+    li(c, a0, sp0 + 144u); CALL(fn::vec4_scale_00323B10, 0x00147C88u);
+    ld128(align16(sp0 + 144u), c.r[v0]);
+    c.r[v1].sd[0] = sx(f32(1.0f));
+    st32(sp0 + 160u, 0u);
+    c.f[5] = ld32(reg(c, s2) + 24u);
+    st32(sp0 + 164u, 0u);
+    c.f[3] = ld32(reg(c, s2) + 20u);
+    st32(sp0 + 168u, 0u);
+    c.f[1] = ld32(reg(c, s2) + 16u);
+    st32(sp0 + 172u, reg(c, v1));
     li(c, a0, sp0 + 80u);
-    st32((sp0 + 188u), reg(c, v1));
-    st128((sp0 + 160u) & ~15u, c.r[v0]);
-    c.f[4] = ld32((sp0 + 168u));
-    c.f[2] = ld32((sp0 + 164u));
-    c.f[0] = ld32((sp0 + 160u));
+    st32(sp0 + 188u, reg(c, v1));
+    st128(align16(sp0 + 160u), c.r[v0]);
+    c.f[4] = ld32(sp0 + 168u);
+    c.f[2] = ld32(sp0 + 164u);
+    c.f[0] = ld32(sp0 + 160u);
     c.f[4] = fp::ee::add(c.fcr31, c.f[5], c.f[4]);
     c.f[2] = fp::ee::add(c.fcr31, c.f[3], c.f[2]);
     c.f[0] = fp::ee::add(c.fcr31, c.f[1], c.f[0]);
-    st32((sp0 + 184u), c.f[4]);
-    st32((sp0 + 180u), c.f[2]);
-    st32((sp0 + 176u), c.f[0]);
-    ld128((sp0 + 176u) & ~15u, c.r[v0]);
-    st128((reg(c, s2) + 32u) & ~15u, c.r[v0]);
-    c.f[5] = ld32((reg(c, s0) + 24u));
-    c.f[4] = ld32((reg(c, s1) + 24u));
-    c.f[3] = ld32((reg(c, s0) + 20u));
-    c.f[2] = ld32((reg(c, s1) + 20u));
-    c.f[1] = ld32((reg(c, s0) + 16u));
-    c.f[0] = ld32((reg(c, s1) + 16u));
+    st32(sp0 + 184u, c.f[4]);
+    st32(sp0 + 180u, c.f[2]);
+    st32(sp0 + 176u, c.f[0]);
+    ld128(align16(sp0 + 176u), c.r[v0]);
+    st128(align16(reg(c, s2) + 32u), c.r[v0]);
+    c.f[5] = ld32(reg(c, s0) + 24u);
+    c.f[4] = ld32(reg(c, s1) + 24u);
+    c.f[3] = ld32(reg(c, s0) + 20u);
+    c.f[2] = ld32(reg(c, s1) + 20u);
+    c.f[1] = ld32(reg(c, s0) + 16u);
+    c.f[0] = ld32(reg(c, s1) + 16u);
     c.f[4] = fp::ee::sub(c.fcr31, c.f[5], c.f[4]);
     c.f[2] = fp::ee::sub(c.fcr31, c.f[3], c.f[2]);
-    st32((sp0 + 76u), reg(c, v1));
+    st32(sp0 + 76u, reg(c, v1));
     c.f[0] = fp::ee::sub(c.fcr31, c.f[1], c.f[0]);
-    st32((sp0 + 72u), c.f[4]);
-    st32((sp0 + 68u), c.f[2]);
-    st32((sp0 + 64u), c.f[0]);
-    c.f[12] = ld32((reg(c, s2) + 52u));
+    st32(sp0 + 72u, c.f[4]);
+    st32(sp0 + 68u, c.f[2]);
+    st32(sp0 + 64u, c.f[0]);
+    c.f[12] = ld32(reg(c, s2) + 52u);
     c.budget -= 39;
-    li(c, a1, sp0 + 64u); CALL(0x00323B10u, 0x00147D24u);
-    c.r[v1].sd[0] = sx(0x3F800000u);
-    st32((sp0 + 96u), 0u);
-    st32((sp0 + 108u), reg(c, v1));
-    c.f[5] = ld32((reg(c, s2) + 24u));
-    st32((sp0 + 124u), reg(c, v1));
-    c.f[3] = ld32((reg(c, s2) + 20u));
-    ld128((sp0 + 80u) & ~15u, c.r[v1]);
-    c.f[1] = ld32((reg(c, s2) + 16u));
-    st32((sp0 + 100u), 0u);
-    st32((sp0 + 104u), 0u);
-    st128((sp0 + 96u) & ~15u, c.r[v1]);
-    c.f[4] = ld32((sp0 + 104u));
-    c.f[2] = ld32((sp0 + 100u));
-    c.f[0] = ld32((sp0 + 96u));
+    li(c, a1, sp0 + 64u); CALL(fn::vec4_scale_00323B10, 0x00147D24u);
+    c.r[v1].sd[0] = sx(f32(1.0f));
+    st32(sp0 + 96u, 0u);
+    st32(sp0 + 108u, reg(c, v1));
+    c.f[5] = ld32(reg(c, s2) + 24u);
+    st32(sp0 + 124u, reg(c, v1));
+    c.f[3] = ld32(reg(c, s2) + 20u);
+    ld128(align16(sp0 + 80u), c.r[v1]);
+    c.f[1] = ld32(reg(c, s2) + 16u);
+    st32(sp0 + 100u, 0u);
+    st32(sp0 + 104u, 0u);
+    st128(align16(sp0 + 96u), c.r[v1]);
+    c.f[4] = ld32(sp0 + 104u);
+    c.f[2] = ld32(sp0 + 100u);
+    c.f[0] = ld32(sp0 + 96u);
     c.f[4] = fp::ee::add(c.fcr31, c.f[5], c.f[4]);
     c.f[2] = fp::ee::add(c.fcr31, c.f[3], c.f[2]);
     c.f[0] = fp::ee::add(c.fcr31, c.f[1], c.f[0]);
-    st32((sp0 + 120u), c.f[4]);
-    st32((sp0 + 116u), c.f[2]);
-    st32((sp0 + 112u), c.f[0]);
-    ld128((sp0 + 112u) & ~15u, c.r[v1]);
+    st32(sp0 + 120u, c.f[4]);
+    st32(sp0 + 116u, c.f[2]);
+    st32(sp0 + 112u, c.f[0]);
+    ld128(align16(sp0 + 112u), c.r[v1]);
     c.budget -= 23;
-    st128((reg(c, s2)) & ~15u, c.r[v1]);
-    c.r[ra].d[0] = ld64((sp0 + 48u));
-    ld128((sp0 + 32u) & ~15u, c.r[s2]);
-    ld128((sp0 + 16u) & ~15u, c.r[s1]);
-    ld128((sp0) & ~15u, c.r[s0]);
+    st128(align16(reg(c, s2)), c.r[v1]);
+    c.r[ra].d[0] = ld64(sp0 + 48u);
+    ld128(align16(sp0 + 32u), c.r[s2]);
+    ld128(align16(sp0 + 16u), c.r[s1]);
+    ld128(align16(sp0), c.r[s0]);
     c.budget -= 6;
-    { const std::uint32_t to = reg(c, ra); li(c, sp, reg(c, sp) + 192u);  c.pc = to; return true; }
+    RETURN_FRAME(192);
 }
 
 // FUN_00147DB0: traduccion mecanica (etiquetas, saltos, delay slots y presupuesto de ciclos como en la traduccion). Llama a: 147BF0. Evidencia: traduccion. Confianza: baja.
-bool vec_func_00147DB0(Cpu &c, std::uint32_t depth) {
-    [[maybe_unused]] auto sx = [](std::uint32_t v) { return static_cast<std::int64_t>(static_cast<std::int32_t>(v)); };
+bool spline_finalize_endpoint_control_handles_00147DB0(Cpu &c, std::uint32_t depth) {
+    [[maybe_unused]] auto sx = [](std::uint32_t v) { return i64(i32(v)); };
     std::uint32_t sp0 = 0;
     li(c, sp, reg(c, sp) - 32u); sp0 = reg(c, sp);
-    li(c, v1, 0u + 1u);
-    st64((sp0 + 16u), c.r[ra].d[0]);
-    st128((sp0) & ~15u, c.r[s0]);
-    li(c, a1, ld32((reg(c, a0) + 8u)));
+    li(c, v1, 1u);
+    st64(sp0 + 16u, c.r[ra].d[0]);
+    st128(align16(sp0), c.r[s0]);
+    li(c, a1, ld32(reg(c, a0) + 8u));
     c.budget -= 7;
-    { const bool t = c.r[a1].d[0] == c.r[v1].d[0]; c.r[s0].d[0] = c.r[a0].d[0] + 0ull;
+    { const bool t = c.r[a1].d[0] == c.r[v1].d[0]; c.r[s0].d[0] = c.r[a0].d[0];
         if (!t) {
             c.budget -= 2;
             if (c.r[a1].d[0] != 0ull) {
                 c.budget -= 2;
-                li(c, v1, 0u + 1u);
-                st8((reg(c, s0) + 17u), static_cast<std::uint8_t>(reg(c, v1)));
-                c.r[ra].d[0] = ld64((sp0 + 16u));
-                ld128((sp0) & ~15u, c.r[s0]);
+                li(c, v1, 1u);
+                st8(reg(c, s0) + 17u, u8(reg(c, v1)));
+                c.r[ra].d[0] = ld64(sp0 + 16u);
+                ld128(align16(sp0), c.r[s0]);
                 c.budget -= 5;
-                { const std::uint32_t to = reg(c, ra); li(c, sp, reg(c, sp) + 32u);  c.pc = to; return true; }
+                RETURN_FRAME(32);
             }
-            li(c, a0, ld32((reg(c, s0) + 12u)));
-            ld128((reg(c, a0) + 16u) & ~15u, c.r[v1]);
-            st128((reg(c, a0) + 32u) & ~15u, c.r[v1]);
-            ld128((reg(c, a0) + 16u) & ~15u, c.r[v1]);
-            st128((reg(c, a0)) & ~15u, c.r[v1]);
-            li(c, a0, ld32((reg(c, s0))));
-            li(c, v1, ld32((reg(c, s0) + 12u)));
+            li(c, a0, ld32(reg(c, s0) + 12u));
+            ld128(align16(reg(c, a0) + 16u), c.r[v1]);
+            st128(align16(reg(c, a0) + 32u), c.r[v1]);
+            ld128(align16(reg(c, a0) + 16u), c.r[v1]);
+            st128(align16(reg(c, a0)), c.r[v1]);
+            li(c, a0, ld32(reg(c, s0)));
+            li(c, v1, ld32(reg(c, s0) + 12u));
             li(c, a0, reg(c, a0) - 1u);
             li(c, a0, reg(c, a0) << 6);
             li(c, a0, reg(c, v1) + reg(c, a0));
-            ld128((reg(c, a0) + 16u) & ~15u, c.r[v1]);
-            st128((reg(c, a0) + 32u) & ~15u, c.r[v1]);
-            ld128((reg(c, a0) + 16u) & ~15u, c.r[v1]);
+            ld128(align16(reg(c, a0) + 16u), c.r[v1]);
+            st128(align16(reg(c, a0) + 32u), c.r[v1]);
+            ld128(align16(reg(c, a0) + 16u), c.r[v1]);
             c.budget -= 15;
-            st128((reg(c, a0)) & ~15u, c.r[v1]);
+            st128(align16(reg(c, a0)), c.r[v1]);
         } else {
             c.budget -= 2;
-            c.r[a1].d[0] = 0ull + 0ull; CALL(0x00147BF0u, 0x00147E20u);
-            li(c, v0, ld32((reg(c, s0))));
-            c.r[a0].d[0] = c.r[s0].d[0] + 0ull;
+            c.r[a1].d[0] = 0ull; CALL(fn::spline_compute_point_control_handles_00147BF0, 0x00147E20u);
+            li(c, v0, ld32(reg(c, s0)));
+            c.r[a0].d[0] = c.r[s0].d[0];
             c.budget -= 4;
-            li(c, a1, reg(c, v0) - 1u); CALL(0x00147BF0u, 0x00147E30u);
+            li(c, a1, reg(c, v0) - 1u); CALL(fn::spline_compute_point_control_handles_00147BF0, 0x00147E30u);
         }
     }
-    li(c, v1, 0u + 1u);
+    li(c, v1, 1u);
     c.budget -= 1;
-    st8((reg(c, s0) + 17u), static_cast<std::uint8_t>(reg(c, v1)));
-    c.r[ra].d[0] = ld64((sp0 + 16u));
-    ld128((sp0) & ~15u, c.r[s0]);
+    st8(reg(c, s0) + 17u, u8(reg(c, v1)));
+    c.r[ra].d[0] = ld64(sp0 + 16u);
+    ld128(align16(sp0), c.r[s0]);
     c.budget -= 5;
-    { const std::uint32_t to = reg(c, ra); li(c, sp, reg(c, sp) + 32u);  c.pc = to; return true; }
+    RETURN_FRAME(32);
 }
 
 // FUN_00147E60: traduccion mecanica (etiquetas, saltos, delay slots y presupuesto de ciclos como en la traduccion). Llama a: 147BF0. Evidencia: traduccion. Confianza: baja.
-bool vec_func_00147E60(Cpu &c, std::uint32_t depth) {
-    [[maybe_unused]] auto sx = [](std::uint32_t v) { return static_cast<std::int64_t>(static_cast<std::int32_t>(v)); };
+bool spline_append_point_and_update_handles_00147E60(Cpu &c, std::uint32_t depth) {
+    [[maybe_unused]] auto sx = [](std::uint32_t v) { return i64(i32(v)); };
     std::uint32_t sp0 = 0;
     li(c, sp, reg(c, sp) - 32u); sp0 = reg(c, sp);
-    ld128((reg(c, a1)) & ~15u, c.r[v1]);
-    st64((sp0 + 16u), c.r[ra].d[0]);
-    st128((sp0) & ~15u, c.r[s0]);
-    li(c, a2, ld32((reg(c, a0))));
-    c.r[s0].d[0] = c.r[a0].d[0] + 0ull;
-    li(c, a1, ld32((reg(c, a0) + 12u)));
+    ld128(align16(reg(c, a1)), c.r[v1]);
+    st64(sp0 + 16u, c.r[ra].d[0]);
+    st128(align16(sp0), c.r[s0]);
+    li(c, a2, ld32(reg(c, a0)));
+    c.r[s0].d[0] = c.r[a0].d[0];
+    li(c, a1, ld32(reg(c, a0) + 12u));
     li(c, a2, reg(c, a2) << 6);
     li(c, a1, reg(c, a1) + reg(c, a2));
-    st128((reg(c, a1) + 32u) & ~15u, c.r[v1]);
-    st128((reg(c, a1) + 16u) & ~15u, c.r[v1]);
-    st128((reg(c, a1)) & ~15u, c.r[v1]);
-    st32((reg(c, a1) + 48u), c.f[12]);
-    st32((reg(c, a1) + 52u), c.f[13]);
-    li(c, a1, ld32((reg(c, a0))));
+    st128(align16(reg(c, a1) + 32u), c.r[v1]);
+    st128(align16(reg(c, a1) + 16u), c.r[v1]);
+    st128(align16(reg(c, a1)), c.r[v1]);
+    st32(reg(c, a1) + 48u, c.f[12]);
+    st32(reg(c, a1) + 52u, c.f[13]);
+    li(c, a1, ld32(reg(c, a0)));
     li(c, v1, reg(c, a1) + 1u);
     c.r[at].d[0] = c.r[a1].sd[0] < 2ll ? 1ull : 0ull;
     c.budget -= 19;
-    { const bool t = c.r[at].d[0] == 0ull; st32((reg(c, a0)), reg(c, v1));
+    { const bool t = c.r[at].d[0] == 0ull; st32(reg(c, a0), reg(c, v1));
         if (t) {
             c.budget -= 2;
-            li(c, a1, reg(c, a1) - 1u); CALL(0x00147BF0u, 0x00147EBCu);
+            li(c, a1, reg(c, a1) - 1u); CALL(fn::spline_compute_point_control_handles_00147BF0, 0x00147EBCu);
             c.budget -= 2;
-            if (c.budget < 0 && preempt(c)) { c.pc = 0x00147EACu | kUnwind; return true; }
+            YIELD_AT(0x00147EACu);
         }
     }
     c.budget -= 2;
-    st8((reg(c, s0) + 17u), static_cast<std::uint8_t>(0u));
-    c.r[ra].d[0] = ld64((sp0 + 16u));
-    ld128((sp0) & ~15u, c.r[s0]);
+    st8(reg(c, s0) + 17u, u8(0u));
+    c.r[ra].d[0] = ld64(sp0 + 16u);
+    ld128(align16(sp0), c.r[s0]);
     c.budget -= 4;
-    { const std::uint32_t to = reg(c, ra); li(c, sp, reg(c, sp) + 32u);  c.pc = to; return true; }
+    RETURN_FRAME(32);
 }
 
 // *out = *(a1 + Off) (Vec4), despues de escribir (0, 0, 0, 1) en out como el original; a1 queda en 1.0f.
-// Instancias: FUN_0014ECA0 (Off 512) y FUN_001E4330 (Off 48). Las hermanas con otro orden de registros van aparte:
-// FUN_0016AA80 (vec4_assign_with_origin_first_0016AA80), FUN_0014DA00 (vec4_get_from_child_224) y FUN_00159EF0 (vec4_get_from_child_192).
+// Instancias: FUN_0014ECA0 (Off 512) y copy_quadword_from_source_offset_48_001E4330 (Off 48). Las hermanas con otro orden de registros van aparte:
+// vec4_assign_with_origin_first_0016AA80 (vec4_assign_with_origin_first_0016AA80), vec4_get_from_child_224_0014DA00 (vec4_get_from_child_224) y vec4_get_from_child_192_00159EF0 (vec4_get_from_child_192).
 template <std::uint32_t Off, int Budget>
 bool vec4_get_at(Cpu &c, std::uint32_t) {
-    ld128((reg(c, a1) + Off) & ~15u, c.r[v1]);
+    ld128(align16(reg(c, a1) + Off), c.r[v1]);
     st32(reg(c, a0), 0u);
     st32(reg(c, a0) + 4u, 0u);
     st32(reg(c, a0) + 8u, 0u);
-    li(c, a1, 0x3F800000u);
+    li(c, a1, f32(1.0f));
     st32(reg(c, a0) + 12u, reg(c, a1));
     c.budget -= Budget;
     const std::uint32_t back = reg(c, ra);
-    st128(reg(c, a0) & ~15u, c.r[v1]);
+    st128(align16(reg(c, a0)), c.r[v1]);
     c.pc = back;
     return true;
 }
@@ -2708,49 +2708,49 @@ bool mat4_copy_plain_00159920(Cpu &c, std::uint32_t) {
     return true;
 }
 
-bool vec4_assign_with_origin_first_0016AA80(Cpu &c, std::uint32_t) {  // FUN_0016AA80
-    ld128(reg(c, a1) & ~15u, c.r[v1]);
+bool vec4_assign_with_origin_first_0016AA80(Cpu &c, std::uint32_t) {  // vec4_assign_with_origin_first_0016AA80
+    ld128(align16(reg(c, a1)), c.r[v1]);
     move(c, v0, a0);
     st32(reg(c, a0), 0u);
     st32(reg(c, a0) + 4u, 0u);
     st32(reg(c, a0) + 8u, 0u);
-    li(c, a1, 0x3F800000u);
+    li(c, a1, f32(1.0f));
     st32(reg(c, a0) + 12u, reg(c, a1));
     c.budget -= 9;
     const std::uint32_t back = reg(c, ra);
-    st128(reg(c, a0) & ~15u, c.r[v1]);
+    st128(align16(reg(c, a0)), c.r[v1]);
     c.pc = back;
     return true;
 }
 
 // FUN_00198E10: traduccion mecanica (etiquetas, saltos, delay slots y presupuesto de ciclos como en la traduccion). Llama a: 322740, 322CE0. Evidencia: traduccion. Confianza: baja.
-bool vec_func_00198E10(Cpu &c, std::uint32_t depth) {
-    [[maybe_unused]] auto sx = [](std::uint32_t v) { return static_cast<std::int64_t>(static_cast<std::int32_t>(v)); };
+bool math_matrix_multiply_twice_in_place_00198E10(Cpu &c, std::uint32_t depth) {
+    [[maybe_unused]] auto sx = [](std::uint32_t v) { return i64(i32(v)); };
     std::uint32_t sp0 = 0;
     li(c, sp, reg(c, sp) - 96u); sp0 = reg(c, sp);
-    st64((sp0 + 16u), c.r[ra].d[0]);
-    st128((sp0) & ~15u, c.r[s0]);
-    c.r[s0].d[0] = c.r[a0].d[0] + 0ull;
+    st64(sp0 + 16u, c.r[ra].d[0]);
+    st128(align16(sp0), c.r[s0]);
+    c.r[s0].d[0] = c.r[a0].d[0];
     c.budget -= 6;
-    li(c, a0, sp0 + 32u); CALL(0x00322740u, 0x00198E28u);
+    li(c, a0, sp0 + 32u); CALL(fn::mat4_multiply_00322740, 0x00198E28u);
     c.budget -= 2;
-    c.r[a0].d[0] = c.r[s0].d[0] + 0ull; CALL(0x00322CE0u, 0x00198E30u);
+    c.r[a0].d[0] = c.r[s0].d[0]; CALL(fn::mat4_set_identity_00322CE0, 0x00198E30u);
     li(c, a0, sp0 + 32u);
-    ld128((reg(c, a0)) & ~15u, c.r[v1]);
-    st128((reg(c, s0)) & ~15u, c.r[v1]);
-    ld128((reg(c, a0) + 16u) & ~15u, c.r[v1]);
-    st128((reg(c, s0) + 16u) & ~15u, c.r[v1]);
-    ld128((reg(c, a0) + 32u) & ~15u, c.r[v1]);
-    st128((reg(c, s0) + 32u) & ~15u, c.r[v1]);
-    ld128((reg(c, a0) + 48u) & ~15u, c.r[v1]);
-    st128((reg(c, s0) + 48u) & ~15u, c.r[v1]);
-    c.r[ra].d[0] = ld64((sp0 + 16u));
-    ld128((sp0) & ~15u, c.r[s0]);
+    ld128(align16(reg(c, a0)), c.r[v1]);
+    st128(align16(reg(c, s0)), c.r[v1]);
+    ld128(align16(reg(c, a0) + 16u), c.r[v1]);
+    st128(align16(reg(c, s0) + matriz_de_nodo::eje_y), c.r[v1]);
+    ld128(align16(reg(c, a0) + 32u), c.r[v1]);
+    st128(align16(reg(c, s0) + matriz_de_nodo::eje_z), c.r[v1]);
+    ld128(align16(reg(c, a0) + 48u), c.r[v1]);
+    st128(align16(reg(c, s0) + matriz_de_nodo::traslacion), c.r[v1]);
+    c.r[ra].d[0] = ld64(sp0 + 16u);
+    ld128(align16(sp0), c.r[s0]);
     c.budget -= 13;
-    { const std::uint32_t to = reg(c, ra); li(c, sp, reg(c, sp) + 96u);  c.pc = to; return true; }
+    RETURN_FRAME(96);
 }
 
-// FUN_0019D5E0 y FUN_0019D610: *out = (x, y, z, 0) y (x, y, z, 1) con xyz leidos de los tres floats en *src (a0 = out, a1 = src).
+// vec4_from_vec3_w0_0019D5E0 y FUN_0019D610: *out = (x, y, z, 0) y (x, y, z, 1) con xyz leidos de los tres floats en *src (a0 = out, a1 = src).
 // Evidencia: traduccion. Confianza: media.
 bool vec4_from_vec3_w0_0019D5E0(Cpu &c, std::uint32_t) {
     li(c, sp, reg(c, sp) - 16u);
@@ -2761,15 +2761,15 @@ bool vec4_from_vec3_w0_0019D5E0(Cpu &c, std::uint32_t) {
     st32(reg(c, sp) + 8u, c.f[2]);
     st32(reg(c, sp) + 4u, c.f[1]);
     st32(reg(c, sp), c.f[0]);
-    ld128(reg(c, sp) & ~15u, c.r[v1]);
-    st128(reg(c, a0) & ~15u, c.r[v1]);
+    ld128(align16(reg(c, sp)), c.r[v1]);
+    st128(align16(reg(c, a0)), c.r[v1]);
     c.budget -= 12;
     return leave(c, 16);
 }
 
 bool vec4_from_vec3_w1_0019D610(Cpu &c, std::uint32_t) {
     li(c, sp, reg(c, sp) - 16u);
-    li(c, v1, 0x3F800000u);
+    li(c, v1, f32(1.0f));
     c.f[2] = ld32(reg(c, a1) + 8u);
     st32(reg(c, sp) + 12u, reg(c, v1));
     c.f[1] = ld32(reg(c, a1) + 4u);
@@ -2777,8 +2777,8 @@ bool vec4_from_vec3_w1_0019D610(Cpu &c, std::uint32_t) {
     st32(reg(c, sp) + 8u, c.f[2]);
     st32(reg(c, sp) + 4u, c.f[1]);
     st32(reg(c, sp), c.f[0]);
-    ld128(reg(c, sp) & ~15u, c.r[v1]);
-    st128(reg(c, a0) & ~15u, c.r[v1]);
+    ld128(align16(reg(c, sp)), c.r[v1]);
+    st128(align16(reg(c, a0)), c.r[v1]);
     c.budget -= 13;
     return leave(c, 16);
 }
@@ -2788,10 +2788,10 @@ bool vec4_from_vec3_w1_0019D610(Cpu &c, std::uint32_t) {
 template <std::uint32_t Off>
 bool set_vec4_then_call(Cpu &c, std::uint32_t depth, std::uint32_t target, std::uint32_t back) {
     li(c, sp, reg(c, sp) - 16u);
-    ld128(reg(c, a1) & ~15u, c.r[v0]);
+    ld128(align16(reg(c, a1)), c.r[v0]);
     st64(reg(c, sp), c.r[ra].d[0]);
     c.budget -= 5;
-    st128((reg(c, a0) + Off) & ~15u, c.r[v0]);
+    st128(align16(reg(c, a0) + Off), c.r[v0]);
     CALL(target, back);
     restore_ra(c, 0);
     c.budget -= 3;
@@ -2806,91 +2806,91 @@ bool set_vec4_0_then_call_0025B4B0(Cpu &c, std::uint32_t d) { return set_vec4_th
 
 // FUN_001D79B0: traduccion mecanica (etiquetas, saltos, delay slots y presupuesto de ciclos como en la traduccion). Llama a: ninguna. Evidencia: traduccion. Confianza: baja.
 bool vec3_copy_w0_001D79B0(Cpu &c, std::uint32_t depth) {
-    [[maybe_unused]] auto sx = [](std::uint32_t v) { return static_cast<std::int64_t>(static_cast<std::int32_t>(v)); };
+    [[maybe_unused]] auto sx = [](std::uint32_t v) { return i64(i32(v)); };
     std::uint32_t sp0 = 0;
     li(c, sp, reg(c, sp) - 16u); sp0 = reg(c, sp);
-    c.f[2] = ld32((reg(c, a1) + 8u));
-    st32((sp0 + 12u), 0u);
-    c.f[1] = ld32((reg(c, a1) + 4u));
-    c.f[0] = ld32((reg(c, a1)));
-    st32((sp0 + 8u), c.f[2]);
-    st32((sp0 + 4u), c.f[1]);
-    st32((sp0), c.f[0]);
-    ld128((sp0) & ~15u, c.r[v1]);
-    st128((reg(c, a0)) & ~15u, c.r[v1]);
+    c.f[2] = ld32(reg(c, a1) + 8u);
+    st32(sp0 + 12u, 0u);
+    c.f[1] = ld32(reg(c, a1) + 4u);
+    c.f[0] = ld32(reg(c, a1));
+    st32(sp0 + 8u, c.f[2]);
+    st32(sp0 + 4u, c.f[1]);
+    st32(sp0, c.f[0]);
+    ld128(align16(sp0), c.r[v1]);
+    st128(align16(reg(c, a0)), c.r[v1]);
     c.budget -= 12;
-    { const std::uint32_t to = reg(c, ra); li(c, sp, reg(c, sp) + 16u);  c.pc = to; return true; }
+    RETURN_FRAME(16);
 }
 
 // FUN_001FD0B0: *out = *src y devuelve out  (a0 = out, a1 = src). Escribe primero (0, 0, 0, 1) en out y recien despues copia
 // (el original lo hace asi: ese orden se ve en la memoria). a1 queda en 1.0f.
 // Evidencia: traduccion de 0x1FD0B0. Confianza: media.
 bool vec4_copy_001FD0B0(Cpu &c, std::uint32_t) {
-    ld128(reg(c, a1) & ~15u, c.r[v1]);
+    ld128(align16(reg(c, a1)), c.r[v1]);
     move(c, v0, a0);
     st32(reg(c, a0), 0u);
     st32(reg(c, a0) + 4u, 0u);
     st32(reg(c, a0) + 8u, 0u);
-    li(c, a1, 0x3F800000u);
+    li(c, a1, f32(1.0f));
     st32(reg(c, a0) + 12u, reg(c, a1));
     c.budget -= 9;
     const std::uint32_t back = reg(c, ra);
-    st128(reg(c, a0) & ~15u, c.r[v1]);
+    st128(align16(reg(c, a0)), c.r[v1]);
     c.pc = back;
     return true;
 }
 
 // FUN_0025AE20: traduccion mecanica (etiquetas, saltos, delay slots y presupuesto de ciclos como en la traduccion). Llama a: 14C5C0; 1 llamada(s) indirecta(s) por t9. Evidencia: traduccion. Confianza: baja.
 bool vec4_copy_0025AE20(Cpu &c, std::uint32_t depth) {
-    [[maybe_unused]] auto sx = [](std::uint32_t v) { return static_cast<std::int64_t>(static_cast<std::int32_t>(v)); };
+    [[maybe_unused]] auto sx = [](std::uint32_t v) { return i64(i32(v)); };
     std::uint32_t sp0 = 0;
     li(c, sp, reg(c, sp) - 32u); sp0 = reg(c, sp);
-    ld128((reg(c, a1)) & ~15u, c.r[v1]);
-    st64((sp0 + 16u), c.r[ra].d[0]);
-    st128((sp0) & ~15u, c.r[s0]);
-    c.r[s0].d[0] = c.r[a0].d[0] + 0ull;
-    st128((reg(c, s0)) & ~15u, c.r[v1]);
-    li(c, a0, ld32((reg(c, a0) + 864u)));
+    ld128(align16(reg(c, a1)), c.r[v1]);
+    st64(sp0 + 16u, c.r[ra].d[0]);
+    st128(align16(sp0), c.r[s0]);
+    c.r[s0].d[0] = c.r[a0].d[0];
+    st128(align16(reg(c, s0)), c.r[v1]);
+    li(c, a0, ld32(reg(c, a0) + panel_mueve_sprites::nueve_sprites));
     c.budget -= 9;
     if (c.r[a0].d[0] != 0ull) {
         c.budget -= 2;
-        CALL(0x0014C5C0u, 0x0025AE4Cu);
-        li(c, a0, ld32((reg(c, s0) + 864u)));
-        li(c, t9, ld32((reg(c, a0) + 8u)));
-        li(c, t9, ld32((reg(c, t9) + 36u)));
+        CALL(fn::sprite_set_position_0014C5C0, 0x0025AE4Cu);
+        li(c, a0, ld32(reg(c, s0) + panel_mueve_sprites::nueve_sprites));
+        li(c, t9, ld32(reg(c, a0) + 8u));
+        li(c, t9, ld32(reg(c, t9) + 36u));
         c.budget -= 5;
         VCALL(0x0025AE60u);
     }
-    c.r[ra].d[0] = ld64((sp0 + 16u));
-    ld128((sp0) & ~15u, c.r[s0]);
+    c.r[ra].d[0] = ld64(sp0 + 16u);
+    ld128(align16(sp0), c.r[s0]);
     c.budget -= 4;
-    { const std::uint32_t to = reg(c, ra); li(c, sp, reg(c, sp) + 32u);  c.pc = to; return true; }
+    RETURN_FRAME(32);
 }
 
 // FUN_002A9FD0: traduccion mecanica (etiquetas, saltos, delay slots y presupuesto de ciclos como en la traduccion). Llama a: 322CE0. Evidencia: traduccion. Confianza: baja.
 bool mat4_copy_002A9FD0(Cpu &c, std::uint32_t depth) {
-    [[maybe_unused]] auto sx = [](std::uint32_t v) { return static_cast<std::int64_t>(static_cast<std::int32_t>(v)); };
+    [[maybe_unused]] auto sx = [](std::uint32_t v) { return i64(i32(v)); };
     std::uint32_t sp0 = 0;
     li(c, sp, reg(c, sp) - 48u); sp0 = reg(c, sp);
-    st64((sp0 + 32u), c.r[ra].d[0]);
-    st128((sp0 + 16u) & ~15u, c.r[s1]);
-    st128((sp0) & ~15u, c.r[s0]);
-    c.r[s1].d[0] = c.r[a0].d[0] + 0ull;
+    st64(sp0 + 32u, c.r[ra].d[0]);
+    st128(align16(sp0 + 16u), c.r[s1]);
+    st128(align16(sp0), c.r[s0]);
+    c.r[s1].d[0] = c.r[a0].d[0];
     c.budget -= 7;
-    c.r[s0].d[0] = c.r[a1].d[0] + 0ull; CALL(0x00322CE0u, 0x002A9FECu);
-    ld128((reg(c, s0)) & ~15u, c.r[a2]);
-    ld128((reg(c, s0) + 16u) & ~15u, c.r[a1]);
-    ld128((reg(c, s0) + 32u) & ~15u, c.r[a0]);
-    ld128((reg(c, s0) + 48u) & ~15u, c.r[v1]);
-    st128((reg(c, s1)) & ~15u, c.r[a2]);
-    st128((reg(c, s1) + 16u) & ~15u, c.r[a1]);
-    st128((reg(c, s1) + 32u) & ~15u, c.r[a0]);
-    st128((reg(c, s1) + 48u) & ~15u, c.r[v1]);
-    c.r[ra].d[0] = ld64((sp0 + 32u));
-    ld128((sp0 + 16u) & ~15u, c.r[s1]);
-    ld128((sp0) & ~15u, c.r[s0]);
+    c.r[s0].d[0] = c.r[a1].d[0]; CALL(fn::mat4_set_identity_00322CE0, 0x002A9FECu);
+    ld128(align16(reg(c, s0)), c.r[a2]);
+    ld128(align16(reg(c, s0) + camara::vista + 16u), c.r[a1]);
+    ld128(align16(reg(c, s0) + camara::vista + 32u), c.r[a0]);
+    ld128(align16(reg(c, s0) + camara::vista + 48u), c.r[v1]);
+    st128(align16(reg(c, s1)), c.r[a2]);
+    st128(align16(reg(c, s1) + matriz_de_nodo::eje_y), c.r[a1]);
+    st128(align16(reg(c, s1) + matriz_de_nodo::eje_z), c.r[a0]);
+    st128(align16(reg(c, s1) + matriz_de_nodo::traslacion), c.r[v1]);
+    c.r[ra].d[0] = ld64(sp0 + 32u);
+    ld128(align16(sp0 + 16u), c.r[s1]);
+    ld128(align16(sp0), c.r[s0]);
     c.budget -= 13;
-    { const std::uint32_t to = reg(c, ra); li(c, sp, reg(c, sp) + 48u);  c.pc = to; return true; }
+    RETURN_FRAME(48);
 }
 
 // FUN_003226E0: *a = *a x *b (a0 = a, a1 = b): multiplica con mat4_multiply_00322740 hacia la pila y copia el resultado a *a.
@@ -2904,7 +2904,7 @@ bool mat4_multiply_in_place(Cpu &c, std::uint32_t depth) {
     li(c, a0, reg(c, sp) + 32u);
     c.budget -= 8;
     move(c, a1, s0);
-    CALL(0x00322740u, 0x00322700u);
+    CALL(fn::mat4_multiply_00322740, 0x00322700u);
     const Mat4 temp{reg(c, sp) + 32u}, a{reg(c, s0)};
     ld128(temp.row(0).at & ~15u, c.r[a2]);
     move(c, v0, s0);
@@ -2965,10 +2965,10 @@ bool mat4_multiply_00322740(Cpu &c, std::uint32_t depth) {
     c.budget -= 2;
     CALL(kVuLeave, 0x003227ACu);
     // Copia de la temporal a `out` pasando por a2, a1, a0 y v1 como lo hace el original.
-    ld128((reg(c, sp) + 64u) & ~15u, c.r[a2]);
-    ld128((reg(c, sp) + 80u) & ~15u, c.r[a1]);
-    ld128((reg(c, sp) + 96u) & ~15u, c.r[a0]);
-    ld128((reg(c, sp) + 112u) & ~15u, c.r[v1]);
+    ld128(align16(reg(c, sp) + 64u), c.r[a2]);
+    ld128(align16(reg(c, sp) + 80u), c.r[a1]);
+    ld128(align16(reg(c, sp) + 96u), c.r[a0]);
+    ld128(align16(reg(c, sp) + 112u), c.r[v1]);
     st128(out.row(0).at & ~15u, c.r[a2]);
     st128(out.row(1).at & ~15u, c.r[a1]);
     st128(out.row(2).at & ~15u, c.r[a0]);
@@ -2981,7 +2981,7 @@ bool mat4_multiply_00322740(Cpu &c, std::uint32_t depth) {
     return leave(c, 128);
 }
 
-// FUN_003229D0 y FUN_00322810: construyen en a0 una Mat4 a partir de tres floats leidos por FUN_00323630(a1, ...) en la pila:
+// mat4_build_from_angles_a_003229D0 y FUN_00322810: construyen en a0 una Mat4 a partir de tres floats leidos por math_vu_transform_batch_to_fixed_00323630(a1, ...) en la pila:
 // arman tres matrices de 3 filas (+352, +288, +224) con (1, 0, 0) / (0, 1, 0) / (0, 0, 1) rotados por mr32 en modo macro de VU0
 // y con signos cambiados en algunos floats, multiplican con mat4_multiply_00322740 (dos veces) y copian el resultado a a0.
 // La segunda usa otro orden de las matrices en la ultima multiplicacion (Swap). Parecen constructores de rotaciones por
@@ -2994,7 +2994,7 @@ bool mat4_build_from_angles_impl(Cpu &c, std::uint32_t depth, std::uint32_t b, b
     save(c, s1, 16);
     save(c, s0, 0);
     const std::uint32_t t = reg(c, sp);
-    li(c, v0, 0x3F800000u);
+    li(c, v0, f32(1.0f));
     li(c, a2, t + 416u);
     move(c, s4, a0);
     move(c, a0, a1);
@@ -3012,7 +3012,7 @@ bool mat4_build_from_angles_impl(Cpu &c, std::uint32_t depth, std::uint32_t b, b
     st32(reg(c, s1), 0u);
     c.budget -= 25;
     st32(reg(c, s3), 0u);
-    CALL(0x00323630u, b + 0x64u);
+    CALL(fn::math_vu_transform_batch_to_fixed_00323630, b + 0x64u);
     c.budget -= 2;
     CALL(kVuEnter, b + 0x6Cu);
     auto build_rows = [&](std::uint32_t at) {
@@ -3068,23 +3068,23 @@ bool mat4_build_from_angles_impl(Cpu &c, std::uint32_t depth, std::uint32_t b, b
     st32(reg(c, v0) + 8u, c.f[1]);
     c.budget -= 13;
     st32(reg(c, v0) + 4u, c.f[0]);
-    CALL(0x00322740u, b + 0x15Cu);
+    CALL(fn::mat4_multiply_00322740, b + 0x15Cu);
     li(c, a0, t + 160u);
     li(c, a1, t + 96u);
     c.budget -= 4;
     li(c, a2, swap ? t + 224u : t + 352u);
-    CALL(0x00322740u, b + 0x16Cu);
+    CALL(fn::mat4_multiply_00322740, b + 0x16Cu);
     li(c, a3, t + 160u);
-    ld128((reg(c, s4) + 48u) & ~15u, c.r[a2]);
-    ld128(reg(c, a3) & ~15u, c.r[a1]);
+    ld128(align16(reg(c, s4) + 48u), c.r[a2]);
+    ld128(align16(reg(c, a3)), c.r[a1]);
     move(c, v0, s4);
-    ld128((reg(c, a3) + 16u) & ~15u, c.r[a0]);
-    ld128((reg(c, a3) + 32u) & ~15u, c.r[v1]);
-    st128((reg(c, a3) + 48u) & ~15u, c.r[a2]);
-    st128(reg(c, s4) & ~15u, c.r[a1]);
-    st128((reg(c, s4) + 16u) & ~15u, c.r[a0]);
-    st128((reg(c, s4) + 32u) & ~15u, c.r[v1]);
-    st128((reg(c, s4) + 48u) & ~15u, c.r[a2]);
+    ld128(align16(reg(c, a3) + 16u), c.r[a0]);
+    ld128(align16(reg(c, a3) + 32u), c.r[v1]);
+    st128(align16(reg(c, a3) + 48u), c.r[a2]);
+    st128(align16(reg(c, s4)), c.r[a1]);
+    st128(align16(reg(c, s4) + 16u), c.r[a0]);
+    st128(align16(reg(c, s4) + 32u), c.r[v1]);
+    st128(align16(reg(c, s4) + 48u), c.r[a2]);
     restore_ra(c, 80);
     restore(c, s4, 64);
     restore(c, s3, 48);
@@ -3126,16 +3126,16 @@ bool mat4_set_identity_00322CE0(Cpu &c, std::uint32_t depth) {
 
 // ---- bloque 33 ---------------------------------------------------------------------------------------------------------
 
-// FUN_003232C0: copia a sp+144 los 16 bytes de *a2 y a sp+160 los de *a1 (antes escribe w = 1.0, que el st128 posterior sobrescribe), llama FUN_00323D60(sp+160, sp+144) y
-// compara el float f0 devuelto con 0.0: si es menor llama FUN_00323900(sp+128, sp+144, f12 = -1.0), copia sp+128 a sp+144 y vuelve a llamar
-// FUN_00323D60(sp+160, sp+144). Luego, si f0 < 1.0: llama FUN_0011D270, FUN_0011D110, FUN_00323900, FUN_0011D110, FUN_00323900,
-// FUN_00323970, FUN_0011D110 y FUN_00323890 (f12 de FUN_0011D110 = f20 - f21 (tras f21 = f20 * f21), luego f21 y luego f20; f12 de FUN_00323900 y FUN_00323890 = f0 de la llamada
+// FUN_003232C0: copia a sp+144 los 16 bytes de *a2 y a sp+160 los de *a1 (antes escribe w = 1.0, que el st128 posterior sobrescribe), llama vec4_dot_00323D60(sp+160, sp+144) y
+// compara el float f0 devuelto con 0.0: si es menor llama vec4_scale_copy_00323900(sp+128, sp+144, f12 = -1.0), copia sp+128 a sp+144 y vuelve a llamar
+// vec4_dot_00323D60(sp+160, sp+144). Luego, si f0 < 1.0: llama maybe_forward_angle_double_math_call_0011D270, libm_sinf_0011D110, vec4_scale_copy_00323900, libm_sinf_0011D110, vec4_scale_copy_00323900,
+// vec4_add_copy_00323970, libm_sinf_0011D110 y vec4_divide_00323890 (f12 de libm_sinf_0011D110 = f20 - f21 (tras f21 = f20 * f21), luego f21 y luego f20; f12 de vec4_scale_copy_00323900 y vec4_divide_00323890 = f0 de la llamada
 // anterior; operan sobre sp+160, sp+144 y copias en la pila). En todos los casos termina escribiendo en la direccion a0 los 16 bytes de sp+160 (antes pone
 // (0, 0, 0, 1.0) alli). Evidencia: traduccion. Confianza: baja.
 bool object_normalize_pair_and_chain(Cpu &c, std::uint32_t depth) {
     enter(c, 176, 32);
-    ld128(reg(c, a2) & ~15u, c.r[v0]);
-    li(c, v1, 0x3F800000u);
+    ld128(align16(reg(c, a2)), c.r[v0]);
+    li(c, v1, f32(1.0f));
     save(c, s0, 16);
     const std::uint32_t t = reg(c, sp);
     st32(t + 4u, c.f[21]);
@@ -3147,22 +3147,22 @@ bool object_normalize_pair_and_chain(Cpu &c, std::uint32_t depth) {
     st32(t + 144u, 0u);
     st32(t + 148u, 0u);
     st32(t + 152u, 0u);
-    st128((t + 144u) & ~15u, c.r[v0]);
-    ld128(reg(c, a1) & ~15u, c.r[v0]);
+    st128(align16(t + 144u), c.r[v0]);
+    ld128(align16(reg(c, a1)), c.r[v0]);
     st32(t + 160u, 0u);
     st32(t + 164u, 0u);
     st32(t + 168u, 0u);
     st32(t + 172u, reg(c, v1));
-    st128((t + 160u) & ~15u, c.r[v0]);
+    st128(align16(t + 160u), c.r[v0]);
     c.budget -= 23;
     li(c, a1, t + 144u);
-    CALL(0x00323D60u, 0x0032331Cu);
+    CALL(fn::vec4_dot_00323D60, 0x0032331Cu);
     c.f[1] = 0u;
     fpu_compare(c, fp::key(c.f[0]) < fp::key(c.f[1]));
     c.budget -= 5;
-    li(c, v0, 0xBF800000u);
+    li(c, v0, f32(-1.0f));
     if ((c.fcr31 & kFpuCondition) == 0) {
-        li(c, v1, 0x3F800000u);
+        li(c, v1, f32(1.0f));
         c.budget -= 1;
     } else {
         // 0x323368
@@ -3170,15 +3170,15 @@ bool object_normalize_pair_and_chain(Cpu &c, std::uint32_t depth) {
         c.f[12] = reg(c, v0);
         c.budget -= 4;
         li(c, a1, t + 144u);
-        CALL(0x00323900u, 0x00323378u);
-        ld128((t + 128u) & ~15u, c.r[v0]);
+        CALL(fn::vec4_scale_copy_00323900, 0x00323378u);
+        ld128(align16(t + 128u), c.r[v0]);
         li(c, a0, t + 160u);
         li(c, a1, t + 144u);
         c.budget -= 5;
-        st128((t + 144u) & ~15u, c.r[v0]);
-        CALL(0x00323D60u, 0x0032338Cu);
+        st128(align16(t + 144u), c.r[v0]);
+        CALL(fn::vec4_dot_00323D60, 0x0032338Cu);
         c.budget -= 2;
-        li(c, v1, 0x3F800000u);
+        li(c, v1, f32(1.0f));
         if (c.budget < 0 && preempt(c)) {
             c.pc = 0x00323334u | kUnwind;
             return true;
@@ -3191,61 +3191,61 @@ bool object_normalize_pair_and_chain(Cpu &c, std::uint32_t depth) {
     c.f[12] = c.f[0];
     if ((c.fcr31 & kFpuCondition) != 0) {
         c.budget -= 2;
-        CALL(0x0011D270u, 0x0032339Cu);
+        CALL(fn::maybe_forward_angle_double_math_call_0011D270, 0x0032339Cu);
         c.f[20] = c.f[0];
         c.f[21] = fp::ee::mul(c.fcr31, c.f[20], c.f[21]);
         c.budget -= 4;
         c.f[12] = fp::ee::sub(c.fcr31, c.f[20], c.f[21]);
-        CALL(0x0011D110u, 0x003233ACu);
+        CALL(fn::libm_sinf_0011D110, 0x003233ACu);
         c.f[12] = c.f[0];
         li(c, a0, t + 112u);
         c.budget -= 4;
         li(c, a1, t + 160u);
-        CALL(0x00323900u, 0x003233BCu);
-        ld128((t + 112u) & ~15u, c.r[v0]);
+        CALL(fn::vec4_scale_copy_00323900, 0x003233BCu);
+        ld128(align16(t + 112u), c.r[v0]);
         c.f[12] = c.f[21];
         c.budget -= 4;
-        st128((t + 160u) & ~15u, c.r[v0]);
-        CALL(0x0011D110u, 0x003233CCu);
+        st128(align16(t + 160u), c.r[v0]);
+        CALL(fn::libm_sinf_0011D110, 0x003233CCu);
         c.f[12] = c.f[0];
         li(c, a0, t + 96u);
         c.budget -= 4;
         li(c, a1, t + 144u);
-        CALL(0x00323900u, 0x003233DCu);
-        ld128((t + 96u) & ~15u, c.r[v0]);
+        CALL(fn::vec4_scale_copy_00323900, 0x003233DCu);
+        ld128(align16(t + 96u), c.r[v0]);
         li(c, a0, t + 48u);
         li(c, a1, t + 160u);
         li(c, a2, t + 144u);
         c.budget -= 6;
-        st128((t + 144u) & ~15u, c.r[v0]);
-        CALL(0x00323970u, 0x003233F4u);
-        ld128((t + 48u) & ~15u, c.r[v0]);
+        st128(align16(t + 144u), c.r[v0]);
+        CALL(fn::vec4_add_copy_00323970, 0x003233F4u);
+        ld128(align16(t + 48u), c.r[v0]);
         c.f[12] = c.f[20];
         c.budget -= 4;
-        st128((t + 160u) & ~15u, c.r[v0]);
-        CALL(0x0011D110u, 0x00323404u);
+        st128(align16(t + 160u), c.r[v0]);
+        CALL(fn::libm_sinf_0011D110, 0x00323404u);
         c.f[12] = c.f[0];
         li(c, a0, t + 64u);
         c.budget -= 4;
         li(c, a1, t + 160u);
-        CALL(0x00323890u, 0x00323414u);
-        ld128((t + 64u) & ~15u, c.r[v1]);
+        CALL(fn::vec4_divide_00323890, 0x00323414u);
+        ld128(align16(t + 64u), c.r[v1]);
         c.budget -= 3;
-        st128((t + 160u) & ~15u, c.r[v1]);
+        st128(align16(t + 160u), c.r[v1]);
         if (c.budget < 0 && preempt(c)) {
             c.pc = 0x00323348u | kUnwind;
             return true;
         }
     }
     // 0x323348
-    li(c, v1, 0x3F800000u);
+    li(c, v1, f32(1.0f));
     st32(reg(c, s0), 0u);
     st32(reg(c, s0) + 12u, reg(c, v1));
     st32(reg(c, s0) + 4u, 0u);
     st32(reg(c, s0) + 8u, 0u);
-    ld128((t + 160u) & ~15u, c.r[v1]);
+    ld128(align16(t + 160u), c.r[v1]);
     c.budget -= 8;
-    st128(reg(c, s0) & ~15u, c.r[v1]);
+    st128(align16(reg(c, s0)), c.r[v1]);
     restore_ra(c, 32);
     c.f[21] = ld32(t + 4u);
     restore(c, s0, 16);
@@ -3265,7 +3265,7 @@ bool quaternion_to_mat4(Cpu &c, std::uint32_t) {
     const std::uint32_t q = reg(c, a1), out = reg(c, a0);
     li(c, sp, reg(c, sp) - 64u);
     const std::uint32_t t = reg(c, sp);
-    li(c, v1, 0x40000000u);  // 2.0f
+    li(c, v1, f32(2.0f));  // 2.0f
     f[6] = ld32(q);          // x
     st32(t, 0u);
     f[12] = ld32(q + 4u);    // y
@@ -3279,12 +3279,12 @@ bool quaternion_to_mat4(Cpu &c, std::uint32_t) {
     f[4] = 0u;
     st32(t + 60u, 0u);
     f[13] = mul(c.fcr31, f[6], f[6]);   // xx
-    li(c, a1, 0x3F800000u);
+    li(c, a1, f32(1.0f));
     st32(t + 12u, reg(c, a1));
     f[8] = mul(c.fcr31, f[1], f[6]);    // zx
     ld128(t & ~15u, c.r[v1]);
     f[7] = mul(c.fcr31, f[6], f[12]);   // xy
-    st128((out + 48u) & ~15u, c.r[v1]); // fila 3 = (0, 0, 0, 1)
+    st128(align16(out + 48u), c.r[v1]); // fila 3 = (0, 0, 0, 1)
     f[5] = mul(c.fcr31, f[0], f[1]);    // wz
     f[6] = mul(c.fcr31, f[0], f[6]);    // wx
     f[10] = mul(c.fcr31, f[1], f[1]);   // zz
@@ -3308,25 +3308,25 @@ bool quaternion_to_mat4(Cpu &c, std::uint32_t) {
     c.facc = add(c.fcr31, f[4], f[3]);
     f[0] = msub(c.fcr31, c.facc, f[2], f[0]);
     st32(t + 24u, f[0]);
-    ld128((t + 16u) & ~15u, c.r[v1]);
+    ld128(align16(t + 16u), c.r[v1]);
     f[1] = add(c.fcr31, f[10], f[13]);
     c.facc = add(c.fcr31, f[4], f[3]);
     f[1] = msub(c.fcr31, c.facc, f[2], f[1]);
     st32(t + 36u, f[1]);
-    st128((out + 32u) & ~15u, c.r[v1]);
+    st128(align16(out + 32u), c.r[v1]);
     f[1] = sub(c.fcr31, f[7], f[5]);
     f[1] = mul(c.fcr31, f[2], f[1]);
     st32(t + 32u, f[1]);
-    ld128((t + 32u) & ~15u, c.r[v1]);
+    ld128(align16(t + 32u), c.r[v1]);
     f[0] = add(c.fcr31, f[11], f[10]);
     c.facc = add(c.fcr31, f[4], f[3]);
     f[0] = msub(c.fcr31, c.facc, f[2], f[0]);
     st32(t + 48u, f[0]);
-    st128((out + 16u) & ~15u, c.r[v1]);
+    st128(align16(out + 16u), c.r[v1]);
     f[0] = add(c.fcr31, f[7], f[5]);
     f[0] = mul(c.fcr31, f[2], f[0]);
     st32(t + 52u, f[0]);
-    ld128((t + 48u) & ~15u, c.r[a1]);
+    ld128(align16(t + 48u), c.r[a1]);
     st128(out & ~15u, c.r[a1]);
     c.budget -= 66;
     return leave(c, 64);
@@ -3360,82 +3360,82 @@ bool vec4_length(Cpu &c, std::uint32_t depth) {
 }
 
 // FUN_00323630: traduccion mecanica (etiquetas, saltos, delay slots y presupuesto de ciclos como en la traduccion). Llama a: 1184A0, 1184F8. Evidencia: traduccion. Confianza: baja.
-bool vec_func_00323630(Cpu &c, std::uint32_t depth) {
-    [[maybe_unused]] auto sx = [](std::uint32_t v) { return static_cast<std::int64_t>(static_cast<std::int32_t>(v)); };
+bool math_vu_transform_batch_to_fixed_00323630(Cpu &c, std::uint32_t depth) {
+    [[maybe_unused]] auto sx = [](std::uint32_t v) { return i64(i32(v)); };
     std::uint32_t sp0 = 0;
     li(c, sp, reg(c, sp) - 176u); sp0 = reg(c, sp);
     c.r[v0].sd[0] = sx(0x3FA20000u);
-    st64((sp0 + 112u), c.r[ra].d[0]);
-    c.r[v0].d[0] = c.r[v0].d[0] | 63875ull;
-    st128((sp0 + 96u) & ~15u, c.r[s5]);
+    st64(sp0 + 112u, c.r[ra].d[0]);
+    c.r[v0].d[0] = c.r[v0].d[0] | 63875ull;  // = 1.2732395f
+    st128(align16(sp0 + 96u), c.r[s5]);
     c.budget -= 5;
-    st128((sp0 + 80u) & ~15u, c.r[s4]);
-    c.r[s5].d[0] = c.r[a0].d[0] + 0ull;
-    st128((sp0 + 64u) & ~15u, c.r[s3]);
-    c.r[s4].d[0] = c.r[a1].d[0] + 0ull;
-    st128((sp0 + 48u) & ~15u, c.r[s2]);
-    c.r[s3].d[0] = c.r[a2].d[0] + 0ull;
-    st128((sp0 + 32u) & ~15u, c.r[s1]);
-    st128((sp0 + 16u) & ~15u, c.r[s0]);
+    st128(align16(sp0 + 80u), c.r[s4]);
+    c.r[s5].d[0] = c.r[a0].d[0];
+    st128(align16(sp0 + 64u), c.r[s3]);
+    c.r[s4].d[0] = c.r[a1].d[0];
+    st128(align16(sp0 + 48u), c.r[s2]);
+    c.r[s3].d[0] = c.r[a2].d[0];
+    st128(align16(sp0 + 32u), c.r[s1]);
+    st128(align16(sp0 + 16u), c.r[s0]);
     li(c, s1, sp0 + 164u);
-    st32((sp0 + 4u), c.f[21]);
-    st32((sp0), c.f[20]);
+    st32(sp0 + 4u, c.f[21]);
+    st32(sp0, c.f[20]);
     c.f[20] = reg(c, v0);
     c.budget -= 14;
-    li(c, s0, sp0 + 168u); CALL(0x001184A0u, 0x0032367Cu);
+    li(c, s0, sp0 + 168u); CALL(fn::ee_disable_interrupts_001184A0, 0x0032367Cu);
     li(c, v1, c.f[20]);
     li(c, v0, sp0 + 160u);
     c.vu0.vf[5] = c.r[v1];
-    ld128((reg(c, s5)) & ~15u, c.vu0.vf[4]);
+    ld128(align16(reg(c, s5)), c.vu0.vf[4]);
     vu::mulbc4<1>(c.vu0, 14u, 3u, 4u, c.vu0.vf[5].w[0]);
     vu::ftoi4(c.vu0, 14u, 2u, 3u, 0);
     c.budget -= 8;
-    st128((reg(c, v0)) & ~15u, c.vu0.vf[2]); CALL(0x001184F8u, 0x0032369Cu);
-    c.r[v0].sd[0] = sx(0x3F800000u);
-    li(c, a2, ld32((sp0 + 160u)));
+    st128(align16(reg(c, v0)), c.vu0.vf[2]); CALL(fn::ee_enable_interrupts_001184F8, 0x0032369Cu);
+    c.r[v0].sd[0] = sx(f32(1.0f));
+    li(c, a2, ld32(sp0 + 160u));
     c.f[20] = reg(c, v0);
-    li(c, a0, ld32((reg(c, s1))));
-    li(c, v1, ld32((reg(c, s0))));
+    li(c, a0, ld32(reg(c, s1)));
+    li(c, v1, ld32(reg(c, s0)));
     li(c, a1, 0u - 2u);
     c.r[v0].sd[0] = sx(0x3F490000u);
     li(c, s2, sp0 + 160u);
-    c.r[v0].d[0] = c.r[v0].d[0] | 4059ull;
+    c.r[v0].d[0] = c.r[v0].d[0] | 4059ull;  // = 0.7853982f
     c.f[21] = reg(c, v0);
-    li(c, v0, static_cast<std::uint32_t>(sx(reg(c, a2)) >> 31));
+    li(c, v0, u32(sx(reg(c, a2)) >> 31));
     li(c, a2, reg(c, a2) + reg(c, v0));
-    li(c, v0, static_cast<std::uint32_t>(sx(reg(c, a0)) >> 31));
+    li(c, v0, u32(sx(reg(c, a0)) >> 31));
     li(c, v0, reg(c, a0) + reg(c, v0));
     li(c, v0, reg(c, v0) + 1u);
     li(c, a0, reg(c, a2) + 1u);
     c.r[v0].d[0] = c.r[v0].d[0] & c.r[a1].d[0];
     c.r[a0].d[0] = c.r[a0].d[0] & c.r[a1].d[0];
-    st32((reg(c, s1)), reg(c, v0));
-    li(c, v0, static_cast<std::uint32_t>(sx(reg(c, v1)) >> 31));
-    st32((sp0 + 160u), reg(c, a0));
+    st32(reg(c, s1), reg(c, v0));
+    li(c, v0, u32(sx(reg(c, v1)) >> 31));
+    st32(sp0 + 160u, reg(c, a0));
     li(c, v0, reg(c, v1) + reg(c, v0));
     li(c, v0, reg(c, v0) + 1u);
     c.r[v0].d[0] = c.r[v0].d[0] & c.r[a1].d[0];
     c.budget -= 26;
-    st32((reg(c, s0)), reg(c, v0)); CALL(0x001184A0u, 0x00323704u);
+    st32(reg(c, s0), reg(c, v0)); CALL(fn::ee_disable_interrupts_001184A0, 0x00323704u);
     c.r[v1].sd[0] = sx(0x00480000u);
     c.r[v0].sd[0] = sx(0x00480000u);
-    c.r[a0].d[0] = c.r[s2].d[0] + 0ull;
+    c.r[a0].d[0] = c.r[s2].d[0];
     li(c, a2, sp0 + 128u);
     li(c, a1, sp0 + 144u);
     li(c, v1, reg(c, v1) - 28448u);
     li(c, v0, reg(c, v0) - 28464u);
-    ld128((reg(c, a0)) & ~15u, c.vu0.vf[5]);
+    ld128(align16(reg(c, a0)), c.vu0.vf[5]);
     vu::itof(c.vu0, 14u, 5u, 5u, 0);
     li(c, a0, c.f[21]);
     c.vu0.vf[6] = c.r[a0];
     vu::mulbc4<1>(c.vu0, 14u, 2u, 5u, c.vu0.vf[6].w[0]);
-    ld128((reg(c, s5)) & ~15u, c.vu0.vf[4]);
+    ld128(align16(reg(c, s5)), c.vu0.vf[4]);
     vu::addabc4<0>(c.vu0, 14u, 0u, c.vu0.vf[0].w[3]);
     vu::sub4<1>(c.vu0, 14u, 4u, 4u, 2u);
     c.budget -= 16;
-    ld128((reg(c, v1)) & ~15u, c.vu0.vf[6]);
+    ld128(align16(reg(c, v1)), c.vu0.vf[6]);
     vu::mul4<1>(c.vu0, 14u, 8u, 4u, 4u);
-    ld128((reg(c, v0)) & ~15u, c.vu0.vf[7]);
+    ld128(align16(reg(c, v0)), c.vu0.vf[7]);
     vu::mul4<0>(c.vu0, 14u, 9u, 8u, 4u);
     vu::mul4<0>(c.vu0, 14u, 10u, 8u, 8u);
     vu::maddabc4<0>(c.vu0, 14u, 8u, c.vu0.vf[6].w[0]);
@@ -3452,53 +3452,53 @@ bool vec_func_00323630(Cpu &c, std::uint32_t depth) {
     vu::maddabc4<0>(c.vu0, 14u, 11u, c.vu0.vf[7].w[1]);
     vu::maddabc4<0>(c.vu0, 14u, 13u, c.vu0.vf[7].w[2]);
     vu::maddbc4<1>(c.vu0, 14u, 3u, 15u, c.vu0.vf[7].w[3]);
-    st128((reg(c, a2)) & ~15u, c.vu0.vf[2]);
+    st128(align16(reg(c, a2)), c.vu0.vf[2]);
     c.budget -= 22;
-    st128((reg(c, a1)) & ~15u, c.vu0.vf[3]); CALL(0x001184F8u, 0x0032379Cu);
-    c.r[t1].d[0] = 0ull + 0ull;
+    st128(align16(reg(c, a1)), c.vu0.vf[3]); CALL(fn::ee_enable_interrupts_001184F8, 0x0032379Cu);
+    c.r[t1].d[0] = 0ull;
     li(c, t0, sp0 + 128u);
-    c.r[a3].d[0] = c.r[s4].d[0] + 0ull;
+    c.r[a3].d[0] = c.r[s4].d[0];
     li(c, a2, sp0 + 144u);
-    c.r[a1].d[0] = c.r[s3].d[0] + 0ull;
+    c.r[a1].d[0] = c.r[s3].d[0];
     c.budget -= 5;
     { bool again;
     do {
-        li(c, a0, ld32((reg(c, s2))));
+        li(c, a0, ld32(reg(c, s2)));
         c.r[v1].d[0] = c.r[a0].d[0] & 2ull;
         c.budget -= 4;
         { const bool t = c.r[v1].d[0] == 0ull; c.r[v1].d[0] = c.r[a0].d[0] & 4ull;
             if (!t) {
                 c.budget -= 2;
                 if (c.r[v1].d[0] != 0ull) {
-                    c.f[1] = ld32((reg(c, t0)));
-                    c.f[0] = ld32((reg(c, a2)));
+                    c.f[1] = ld32(reg(c, t0));
+                    c.f[0] = ld32(reg(c, a2));
                     c.f[1] = c.f[1] ^ fp::kSign;
-                    st32((reg(c, a3)), c.f[1]);
+                    st32(reg(c, a3), c.f[1]);
                     c.budget -= 6;
-                    { const bool t = 0ull == 0ull; st32((reg(c, a1)), c.f[0]);  if (t) { goto L_00323830; } }
+                    { const bool t = 0ull == 0ull; st32(reg(c, a1), c.f[0]);  if (t) { goto L_00323830; } }
                 }
-                c.f[1] = ld32((reg(c, t0)));
-                c.f[0] = ld32((reg(c, a2)));
-                st32((reg(c, a3)), c.f[1]);
+                c.f[1] = ld32(reg(c, t0));
+                c.f[0] = ld32(reg(c, a2));
+                st32(reg(c, a3), c.f[1]);
                 c.f[0] = c.f[0] ^ fp::kSign;
                 c.budget -= 6;
-                st32((reg(c, a1)), c.f[0]);
+                st32(reg(c, a1), c.f[0]);
             } else {
                 c.r[v1].d[0] = c.r[a0].d[0] & 4ull;
                 c.budget -= 3;
                 if (c.r[v1].d[0] != 0ull) {
-                    c.f[1] = ld32((reg(c, a2)));
-                    c.f[0] = ld32((reg(c, t0)));
+                    c.f[1] = ld32(reg(c, a2));
+                    c.f[0] = ld32(reg(c, t0));
                     c.f[1] = c.f[1] ^ fp::kSign;
-                    st32((reg(c, a3)), c.f[1]);
+                    st32(reg(c, a3), c.f[1]);
                     c.f[0] = c.f[0] ^ fp::kSign;
                     c.budget -= 7;
-                    st32((reg(c, a1)), c.f[0]);
+                    st32(reg(c, a1), c.f[0]);
                 } else {
-                    c.f[1] = ld32((reg(c, a2)));
-                    c.f[0] = ld32((reg(c, t0)));
-                    st32((reg(c, a3)), c.f[1]);
-                    st32((reg(c, a1)), c.f[0]);
+                    c.f[1] = ld32(reg(c, a2));
+                    c.f[0] = ld32(reg(c, t0));
+                    st32(reg(c, a3), c.f[1]);
+                    st32(reg(c, a1), c.f[0]);
                     c.budget -= 4;
                 }
             }
@@ -3512,21 +3512,21 @@ L_00323830:;
         li(c, a2, reg(c, a2) + 4u);
         c.budget -= 8;
         again = c.r[v1].d[0] != 0ull; li(c, a1, reg(c, a1) + 4u);
-        if (again) { if (c.budget < 0 && preempt(c)) { c.pc = 0x003237B0u | kUnwind; return true; } }
+        if (again) { YIELD_AT(0x003237B0u); }
     } while (again); }
-    st32((reg(c, s3) + 12u), c.f[20]);
-    st32((reg(c, s4) + 12u), c.f[20]);
-    c.r[ra].d[0] = ld64((sp0 + 112u));
-    c.f[21] = ld32((sp0 + 4u));
-    ld128((sp0 + 96u) & ~15u, c.r[s5]);
-    c.f[20] = ld32((sp0));
-    ld128((sp0 + 80u) & ~15u, c.r[s4]);
-    ld128((sp0 + 64u) & ~15u, c.r[s3]);
-    ld128((sp0 + 48u) & ~15u, c.r[s2]);
-    ld128((sp0 + 32u) & ~15u, c.r[s1]);
-    ld128((sp0 + 16u) & ~15u, c.r[s0]);
+    st32(reg(c, s3) + 12u, c.f[20]);
+    st32(reg(c, s4) + 12u, c.f[20]);
+    c.r[ra].d[0] = ld64(sp0 + 112u);
+    c.f[21] = ld32(sp0 + 4u);
+    ld128(align16(sp0 + 96u), c.r[s5]);
+    c.f[20] = ld32(sp0);
+    ld128(align16(sp0 + 80u), c.r[s4]);
+    ld128(align16(sp0 + 64u), c.r[s3]);
+    ld128(align16(sp0 + 48u), c.r[s2]);
+    ld128(align16(sp0 + 32u), c.r[s1]);
+    ld128(align16(sp0 + 16u), c.r[s0]);
     c.budget -= 13;
-    { const std::uint32_t to = reg(c, ra); li(c, sp, reg(c, sp) + 176u);  c.pc = to; return true; }
+    RETURN_FRAME(176);
 }
 
 // ---- plantillas de las funciones de un vector -----------------------------------------------------------------------
@@ -3555,7 +3555,7 @@ bool vec4_binary(Cpu &c, std::uint32_t depth, Backs backs, std::uint32_t mid, un
     c.budget -= mid;
     Vec4{reg(c, v0)}.store_from(c, result);
     CALL(kVuLeave, backs.after_leave);
-    ld128((reg(c, sp) + 64u) & ~15u, c.r[v1]);
+    ld128(align16(reg(c, sp) + 64u), c.r[v1]);
     st128(out.at & ~15u, c.r[v1]);
     restore_ra(c, 48);
     restore(c, s2, 32);
@@ -3585,7 +3585,7 @@ bool vec4_scale_impl(Cpu &c, std::uint32_t depth, Backs backs) {
     c.budget -= 8;
     Vec4{reg(c, v0)}.store_from(c, vf::kC);
     CALL(kVuLeave, backs.after_leave);
-    ld128((reg(c, sp) + 64u) & ~15u, c.r[v1]);
+    ld128(align16(reg(c, sp) + 64u), c.r[v1]);
     st128(out.at & ~15u, c.r[v1]);
     restore_ra(c, 48);
     restore_float(c, 0);
@@ -3616,7 +3616,7 @@ bool vec4_divide_impl(Cpu &c, std::uint32_t depth, Backs backs) {
     c.budget -= 9;
     Vec4{reg(c, v0)}.store_from(c, vf::kC);
     CALL(kVuLeave, backs.after_leave);
-    ld128((reg(c, sp) + 64u) & ~15u, c.r[v1]);
+    ld128(align16(reg(c, sp) + 64u), c.r[v1]);
     st128(out.at & ~15u, c.r[v1]);
     restore_ra(c, 48);
     restore_float(c, 0);
@@ -3656,12 +3656,12 @@ bool vec4_scalar_of_two(Cpu &c, std::uint32_t depth, Backs backs, std::uint32_t 
 
 // ---- funciones de un vector ----------------------------------------------------------------------------------------
 
-// FUN_00323B10 y FUN_00323900 (copias): *out = *in * s. Evidencia: traduccion (mulbc4 con la x de vf5 = f12). Confianza: media.
+// vec4_scale_00323B10 y vec4_scale_copy_00323900 (copias): *out = *in * s. Evidencia: traduccion (mulbc4 con la x de vf5 = f12). Confianza: media.
 bool vec4_scale_00323B10(Cpu &c, std::uint32_t depth) { return vec4_scale_impl(c, depth, {0x00323B34u, 0x00323B54u}); }
 
 bool vec4_scale_copy_00323900(Cpu &c, std::uint32_t depth) { return vec4_scale_impl(c, depth, {0x00323924u, 0x00323944u}); }
 
-// FUN_00323890 y FUN_00323A50 (copias): *out = *in / s. Evidencia: traduccion (div de VU, mulbc4 por q). Confianza: media.
+// vec4_divide_00323890 y vec4_divide_copy_00323A50 (copias): *out = *in / s. Evidencia: traduccion (div de VU, mulbc4 por q). Confianza: media.
 bool vec4_divide(Cpu &c, std::uint32_t depth) { return vec4_divide_impl(c, depth, {0x003238B4u, 0x003238D8u}); }
 
 bool vec4_divide_copy(Cpu &c, std::uint32_t depth) { return vec4_divide_impl(c, depth, {0x00323A74u, 0x00323A98u}); }
@@ -3675,7 +3675,7 @@ bool vec4_mul_components_00323C90(Cpu &c, std::uint32_t depth) {
     });
 }
 
-// FUN_00323C30 y FUN_00323970 (copias): *out = *a + *b (las cuatro componentes). Evidencia: traduccion (add4). Confianza: media.
+// vec4_add_00323C30 y vec4_add_copy_00323970 (copias): *out = *a + *b (las cuatro componentes). Evidencia: traduccion (add4). Confianza: media.
 template <class = void>
 bool vec4_add_impl(Cpu &c, std::uint32_t depth, Backs backs) {
     return vec4_binary(c, depth, backs, 6, vf::kC, [](Cpu &c, Vec4 a, Vec4 b) {
@@ -3747,27 +3747,27 @@ bool vec4_subtract_00323B80(Cpu &c, std::uint32_t depth) {
 
 // FUN_00323AC0: traduccion mecanica (etiquetas, saltos, delay slots y presupuesto de ciclos como en la traduccion). Llama a: 1184A0, 1184F8. Evidencia: traduccion. Confianza: baja.
 bool vec4_scale_inplace_00323AC0(Cpu &c, std::uint32_t depth) {
-    [[maybe_unused]] auto sx = [](std::uint32_t v) { return static_cast<std::int64_t>(static_cast<std::int32_t>(v)); };
+    [[maybe_unused]] auto sx = [](std::uint32_t v) { return i64(i32(v)); };
     std::uint32_t sp0 = 0;
     li(c, sp, reg(c, sp) - 48u); sp0 = reg(c, sp);
-    st64((sp0 + 32u), c.r[ra].d[0]);
-    st128((sp0 + 16u) & ~15u, c.r[s0]);
-    st32((sp0), c.f[20]);
-    c.r[s0].d[0] = c.r[a0].d[0] + 0ull;
+    st64(sp0 + 32u, c.r[ra].d[0]);
+    st128(align16(sp0 + 16u), c.r[s0]);
+    st32(sp0, c.f[20]);
+    c.r[s0].d[0] = c.r[a0].d[0];
     c.budget -= 7;
-    c.f[20] = c.f[12]; CALL(0x001184A0u, 0x00323ADCu);
-    ld128((reg(c, s0)) & ~15u, c.vu0.vf[4]);
+    c.f[20] = c.f[12]; CALL(fn::ee_disable_interrupts_001184A0, 0x00323ADCu);
+    ld128(align16(reg(c, s0)), c.vu0.vf[4]);
     li(c, v0, c.f[20]);
     c.vu0.vf[5] = c.r[v0];
     vu::mulbc4<1>(c.vu0, 15u, 6u, 4u, c.vu0.vf[5].w[0]);
     c.budget -= 7;
-    st128((reg(c, s0)) & ~15u, c.vu0.vf[6]); CALL(0x001184F8u, 0x00323AF8u);
-    c.r[v0].d[0] = c.r[s0].d[0] + 0ull;
-    c.r[ra].d[0] = ld64((sp0 + 32u));
-    ld128((sp0 + 16u) & ~15u, c.r[s0]);
-    c.f[20] = ld32((sp0));
+    st128(align16(reg(c, s0)), c.vu0.vf[6]); CALL(fn::ee_enable_interrupts_001184F8, 0x00323AF8u);
+    c.r[v0].d[0] = c.r[s0].d[0];
+    c.r[ra].d[0] = ld64(sp0 + 32u);
+    ld128(align16(sp0 + 16u), c.r[s0]);
+    c.f[20] = ld32(sp0);
     c.budget -= 6;
-    { const std::uint32_t to = reg(c, ra); li(c, sp, reg(c, sp) + 48u);  c.pc = to; return true; }
+    RETURN_FRAME(48);
 }
 
 // ---- bloque 4 ---------------------------------------------------------------------------------------------------

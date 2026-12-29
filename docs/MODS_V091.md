@@ -1,7 +1,9 @@
-# Mods en la v0.9.1: soltar una carpeta y listo
+# Mods por carpeta: soltar una carpeta y listo
+
+Vale para la v1.0. El sistema es el de la v0.9.1 (de ahí el nombre del archivo) y los mods hechos para esa versión siguen funcionando.
 
 Un mod es una carpeta dentro de `mods/`, con un archivo `mod.json` adentro. No se recompila nada y nunca se modifica `assets/` ni la imagen del
-disco. Con `mods/` vacía, o con todos apagados, el juego se comporta igual que la v0.9.
+disco. Con `mods/` vacía, o con todos apagados, el juego usa solo los archivos de tu disco.
 
 ## Instalar un mod
 
@@ -28,7 +30,7 @@ Todo esto vale igual para `saintseiya.exe` (AVX2) y `saintseiya_sse41.exe` (SSE4
 
 ## Qué funciona con solo soltar la carpeta
 
-| Carpeta | Qué lleva | v0.9.1 |
+| Carpeta | Qué lleva | v1.0 |
 |---|---|---|
 | `audio/` | Voces, música y efectos: `.ogg` (Vorbis), `.wav` (16, 24 o 32 bits) o `.flac`. También gritos de combate (`SE/SE_BATTLEVOICE_NN/<n>.ogg`) | Sí |
 | `text/` | Archivos de texto del juego (`.BIN`), enteros | Sí. Uno más grande que el original puede no entrar en la memoria del juego: probalo |
@@ -42,8 +44,7 @@ Todo esto vale igual para `saintseiya.exe` (AVX2) y `saintseiya_sse41.exe` (SSE4
 | `config/bba_timings.json` | Tiempos de Big Bang Attack | **Se lee y se valida, pero el motor todavía no los usa** |
 | `plugins/` | Programas (DLL) | No se carga nada. Ver [MODS_API_V091.md](MODS_API_V091.md) |
 
-**Siguen necesitando un `.patch` y recompilar:** el daño progresivo y el trasero en Big Bang, la propuesta de rendimiento para HD 630
-(`propuesta_hd630.diff`), el sombreador de brillo y heridas, y cualquier lógica nueva.
+**Siguen necesitando un `.patch` y recompilar:** el daño progresivo y el trasero en Big Bang, el sombreador de brillo y heridas, y cualquier lógica nueva.
 
 ## Si un archivo falta o está dañado
 
@@ -73,7 +74,7 @@ Ejemplo mínimo:
 |---|---|---|
 | `id` | Sí | Único y sin espacios: letras sin tilde, números, `.`, `-` y `_` (hasta 64) |
 | `name`, `version`, `author`, `description` | Sí | Lo que muestra el launcher |
-| `game_version` | Sí | `">=0.9.1"`, o varias condiciones: `">=0.9.1, <1.0"` |
+| `game_version` | Sí | `">=0.9.1"`, o varias condiciones: `">=0.9.1, <2.0"`. Esta versión es la `1.0`: un mod que pida `<1.0` no carga |
 | `category` | Sí | `audio`, `text`, `textures`, `graphics`, `gameplay_visual`, `performance`, `video` o `bundle`. Solo informa |
 | `priority` | No (100) | De 0 a 1000. El más alto entra más arriba en la lista, hasta que el jugador la ordene |
 | `requires_renderer` | No (`["any"]`) | `vulkan`, `d3d12`, `opengl`, `gdi`, `gl1` o `any`. Con el renderizador en Auto carga si están `vulkan` y `d3d12` |
@@ -105,7 +106,7 @@ Los dos admiten las mismas claves. Lo que fija un mod vale mientras esté en uso
 | Clave | Valor |
 |---|---|
 | `brillo_armaduras`, `danio_armaduras`, `sangre` | `true` o `false`. Necesitan Vulkan o Direct3D 12 y dejan la resolución interna en 1x |
-| `brillo_intensidad` | De 0 a 100 |
+| `brillo_intensidad`, `danio_intensidad` | De 0 a 100 |
 | `escala` | `"1x"`, `"1.5x"`, `"2x"`, `"3x"` o `"4x"` |
 | `efectos_ligeros` | Menos polvo y escombros |
 | `audio_hd` | Mezcla de mayor calidad |
@@ -139,7 +140,7 @@ Los dos jugadores necesitan los mismos mods de sonido, texto o archivos, y los m
 | Mod | Qué hacer |
 |---|---|
 | 01 Gráficos (brillo, daño y sangre) | Ya viene en el programa. Para compartir una configuración: `mods_ejemplos/preset_armaduras` |
-| 02 HD 630 | El `.diff` sigue siendo un parche. Lo que sí se puede soltar: `mods_ejemplos/rendimiento_basico` |
+| 02 HD 630 | Es un parche del código. Lo que sí se puede soltar: `mods_ejemplos/rendimiento_basico` |
 | 03 Audio latino | Ver abajo |
 | 04 Big Bang progresivo o trasero | `mods_ejemplos/bba_tiempos` deja lista la tabla. Hace falta un motor que la use |
 

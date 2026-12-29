@@ -11,7 +11,8 @@
 namespace online {
 namespace {
 
-constexpr std::uint32_t kPlaque = 97, kStage = 70, kDueling = 0, kStageTitle = 4;  // en CHARSELPARTS: "1P vs 2P", "Random" y dos titulos
+// MOD-HOOK: de que imagenes de CHARSELPARTS salen el marco, el fondo y las letras de las placas.
+constexpr std::uint32_t kPlaque = 97,kStage = 70, kDueling = 0, kStageTitle = 4;  // en CHARSELPARTS: "1P vs 2P", "Random" y dos titulos
 
 std::uint32_t u16(std::span<const std::uint8_t> b, std::size_t at) {
     if (at + 2 > b.size()) throw std::runtime_error("imagen del menu cortada");
@@ -149,6 +150,7 @@ std::vector<std::uint8_t> Art::online() const {
         int left, width;
     };
     // O y N de "STAGE SELECTION"; L, I, N y E de "DUELING": cada una con su sombra.
+    // MOD-HOOK: la palabra ONLINE se arma con estos recortes {imagen, columna inicial, ancho} en pixeles.
     const std::array<Piece, 6> word{{{letters_, 258, 21}, {letters_, 279, 22}, {title_, 160, 18}, {title_, 178, 10}, {title_, 187, 22}, {title_, 141, 19}}};
     int width = 0;
     for (const Piece &p : word) width += p.width + 2;
@@ -230,6 +232,7 @@ void Art::write(Image &out, const Label &label) const {
             float v = row(int(ylow), sx, lit);
             if (ypart > 0.0f) v = v * (1.0f - ypart) + row(int(ylow) + 1, sx, below) * ypart;
             // El degrade de las letras del menu: blanco lila arriba, dorado abajo.
+            // MOD-HOOK: colores del texto (degrade, atenuado, caracter en edicion y su subrayado).
             const float fall = std::clamp((sy - 2.0f) / 17.0f, 0.0f, 1.0f);
             Color top{236, 226, 226, 1}, middle{232, 196, 160, 1}, low_color{190, 112, 52, 1};
             const float k = fall < 0.5f ? fall * 2.0f : fall * 2.0f - 1.0f;

@@ -52,7 +52,7 @@ bool pair_zero_ffff_001677B0(Cpu &c) {
     return return_self(c);
 }
 
-// FUN_00167100 (tabla 0x4BAD20 en +4) y FUN_001B8B50 (tabla 0x4BF478 en +68): constructores; ponen la direccion de la tabla de
+// stage_scenery_entry_construct_00167100 (tabla 0x4BAD20 en +4) y construct_vtable_at_68_clear_word_0_001B8B50 (tabla 0x4BF478 en +68): constructores; ponen la direccion de la tabla de
 // metodos en a0+offset, borran la palabra a0+0 y devuelven a0. Confianza: alta en lo que hace; que sean tablas virtuales, media.
 bool construct_with_table(Cpu &c, std::uint32_t table, std::uint32_t offset) {
     const std::uint32_t object = argument(c, 0);
@@ -65,11 +65,11 @@ bool construct_with_table(Cpu &c, std::uint32_t table, std::uint32_t offset) {
 // FUN_00334FD0: guarda los bytes bajos de a1, a2, a3 y t0 en a0+0..+3 y devuelve a0. Confianza: alta en lo que hace.
 bool set_four_bytes_00334FD0(Cpu &c) {
     const std::uint32_t object = argument(c, 0);
-    st8(object, static_cast<std::uint8_t>(argument(c, 1)));
-    st8(object + 1u, static_cast<std::uint8_t>(argument(c, 2)));
-    st8(object + 2u, static_cast<std::uint8_t>(argument(c, 3)));
+    st8(object, u8(argument(c, 1)));
+    st8(object + 1u, u8(argument(c, 2)));
+    st8(object + 2u, u8(argument(c, 3)));
     cost(c, 6);
-    st8(object + 3u, static_cast<std::uint8_t>(argument(c, 4)));  // t0, el quinto argumento
+    st8(object + 3u, u8(argument(c, 4)));  // t0, el quinto argumento
     return return_self(c);
 }
 
@@ -93,10 +93,10 @@ bool clear_three_words_flag_001F32B0(Cpu &c) {
 bool clear_with_one_at_12(Cpu &c) {
     const std::uint32_t object = argument(c, 0);
     st32(object, 0u);
-    li(c, v1, 0x3F800000u);
+    li(c, v1, f32(1.0f));
     st32(object + 4u, 0u);
     st32(object + 8u, 0u);
-    st32(object + 12u, 0x3F800000u);
+    st32(object + 12u, f32(1.0f));
     cost(c, 7);
     st32(object + 16u, 0u);
     return return_nothing(c);
@@ -123,7 +123,7 @@ bool pointed_flag2(Cpu &c, bool on) {
     if (target != 0u) {
         const std::uint64_t value = on ? (ld16(target) | 2u) : (ld16(target) & 0xFFFDu);
         c.r[v1].d[0] = value;
-        st16(target, static_cast<std::uint16_t>(value));
+        st16(target, u16(value));
         cost(c, 3);
     }
     cost(c, 2);
@@ -141,7 +141,7 @@ bool clear_record_25(Cpu &c) {
     return return_self(c);
 }
 
-// FUN_0021FD00 (byte en +56) y FUN_0021FD20 (palabra en +80): la tabla de entradas de 128 bytes apuntada por a0+452, si existe;
+// set_byte_56_in_indexed_128b_record_0021FD00 (byte en +56) y set_word_in_indexed_record_at_452_0021FD20 (palabra en +80): la tabla de entradas de 128 bytes apuntada por a0+452, si existe;
 // guarda a1 en el campo de la entrada a2. v1 queda en la direccion de la entrada solo si se escribio. Confianza: alta en lo que
 // hace; que son las entradas, desconocido.
 bool set_entry_field(Cpu &c, std::uint32_t field, bool byte) {
@@ -154,7 +154,7 @@ bool set_entry_field(Cpu &c, std::uint32_t field, bool byte) {
         const std::uint32_t entry = table + (index << 7);
         li(c, v1, entry);
         if (byte) {
-            st8(entry + field, static_cast<std::uint8_t>(value));
+            st8(entry + field, u8(value));
         } else {
             st32(entry + field, value);
         }
@@ -174,7 +174,7 @@ bool push_word_418_001B9E50(Cpu &c) {
     const std::uint32_t grown = ld16(object + 418u) + 1u;
     li(c, v1, grown);
     cost(c, 9);
-    st16(object + 418u, static_cast<std::uint16_t>(grown));
+    st16(object + 418u, u16(grown));
     return return_nothing(c);
 }
 
@@ -230,7 +230,7 @@ bool set_slot_412_if_changed_00330980(Cpu &c) {
     li(c, v1, ld32(slot));
     cost(c, 7);
     if (c.r[v1].d[0] != value) {
-        st32(slot, static_cast<std::uint32_t>(value));
+        st32(slot, u32(value));
         cost(c, 1);
     }
     cost(c, 2);
@@ -269,7 +269,7 @@ bool flags_in_three_records(Cpu &c, bool on) {
     for (std::uint32_t offset = 1024u; offset <= 2208u; offset += 592u) {
         const std::uint64_t value = on ? (ld16(object + offset) | mask) : (ld16(object + offset) & mask);
         c.r[v1].d[0] = value;
-        st16(object + offset, static_cast<std::uint16_t>(value));
+        st16(object + offset, u16(value));
     }
     cost(c, on ? 11 : 12);
     return return_nothing(c);
@@ -282,7 +282,7 @@ bool init_from_table_479940(Cpu &c) {
     const std::uint32_t object = argument(c, 0);
     st32(object, argument(c, 1));
     st32(object + 4u, 0u);
-    st32(object + 12u, 0x3F800000u);
+    st32(object + 12u, f32(1.0f));
     st32(object + 16u, 0u);
     const std::uint32_t entry = 0x00479940u + (ld32(object + 16u) << 2);
     li(c, v1, entry);
@@ -358,7 +358,7 @@ bool pointed_flag4_by_a1_001B7980(Cpu &c) {
         cost(c, 2);
         const std::uint64_t value = on ? (ld16(target) | 4u) : (ld16(target) & 0xFFFBu);
         c.r[v1].d[0] = value;
-        st16(target, static_cast<std::uint16_t>(value));
+        st16(target, u16(value));
         cost(c, on ? 4 : 3);
     }
     cost(c, 2);
@@ -369,12 +369,12 @@ bool pointed_flag4_by_a1_001B7980(Cpu &c) {
 // y 1.0 en cuatro palabras globales seguidas (inicializadores de datos estaticos, por la direccion). v1 queda en 0x480000.
 // Confianza: alta en lo que hace.
 bool store_vec4_constants(Cpu &c, std::uint32_t address) {
-    st32(address, 0xC3C30000u);
+    st32(address, f32(-390.0f));
     st32(address + 4u, 0xC47B0F4Cu);
-    st32(address + 8u, 0xC3960000u);
+    st32(address + 8u, f32(-300.0f));
     li(c, v1, 0x00480000u);
     cost(c, 14);
-    st32(address + 12u, 0x3F800000u);
+    st32(address + 12u, f32(1.0f));
     return return_nothing(c);
 }
 
@@ -424,7 +424,7 @@ bool to_gray_bt601_0015EC00(Cpu &c) {
     const std::uint32_t red = ld32(color);
     const std::uint32_t green = ld32(color + 4u);
     const std::uint32_t blue = ld32(color + 8u);
-    li(c, v1, 0x3F1645A2u);
+    li(c, v1, f32(0.587f));
     c.facc = fp::ee::mul(c.fcr31, 0x3F1645A2u, green);              // 0.587 g
     c.facc = fp::ee::madd(c.fcr31, c.facc, 0x3E991687u, red);       // + 0.299 r
     c.f[0] = fp::ee::madd(c.fcr31, c.facc, 0x3DE978D5u, blue);      // + 0.114 b
@@ -443,7 +443,7 @@ bool init_with_four_colors_001677D0(Cpu &c) {
     st32(object, 0u);
     st32(object + 4u, 0u);
     st32(object + 8u, 0u);
-    st32(object + 12u, 0x3F800000u);
+    st32(object + 12u, f32(1.0f));
     st32(object + 16u, 0x80808080u);
     st32(object + 20u, 0xDDD0DDD0u);
     st32(object + 24u, 0xCC0CCC0Cu);
@@ -548,15 +548,15 @@ bool unpack_color_to_floats_0015ED20(Cpu &c) {
     const auto divide = [&c](std::uint32_t x, std::uint32_t divisor) { return fp::ee::div(c.fcr31, x, divisor); };
     const std::uint32_t alpha = to_float((ld32(packed) >> 24) & 255u);
     const std::uint32_t blue = to_float((ld32(packed) >> 16) & 255u);
-    st32(out + 12u, divide(alpha, 0x43000000u));
+    st32(out + 12u, divide(alpha, f32(128.0f)));
     const std::uint32_t green = to_float((ld32(packed) >> 8) & 255u);
-    st32(out + 8u, divide(blue, 0x437F0000u));
+    st32(out + 8u, divide(blue, f32(255.0f)));
     const std::uint32_t red = to_float(ld8(packed));
-    st32(out + 4u, divide(green, 0x437F0000u));
+    st32(out + 4u, divide(green, f32(255.0f)));
     const std::uint32_t red_value = divide(red, 0x437F0000u);
     st32(out, red_value);
     c.f[0] = red_value;
-    li(c, v1, 0x437F0000u);
+    li(c, v1, f32(255.0f));
     cost(c, 52);
     return return_nothing(c);
 }
@@ -621,7 +621,7 @@ bool point_to_grid_cell_00165490(Cpu &c) {
     const auto store_cell = [&c, grid](std::uint32_t difference, bool negative, std::uint32_t out) {
         std::uint32_t cell = fp::ee::div(c.fcr31, difference, ld32(grid + 256u));
         if (negative) {
-            li(c, v1, 0x3F800000u);
+            li(c, v1, f32(1.0f));
             cell = fp::ee::sub(c.fcr31, cell, 0x3F800000u);
             cost(c, 10);
         } else {
@@ -678,13 +678,13 @@ bool find_in_table_45c1a0(Cpu &c) {
 // queda en la mitad guardada. Confianza: alta en lo que hace.
 bool set_276_and_payload_001694A0(Cpu &c) {
     const std::uint32_t object = argument(c, 0);
-    st16(object + 276u, static_cast<std::uint16_t>(argument(c, 3)));
+    st16(object + 276u, u16(argument(c, 3)));
     c.r[v1].d[0] = ld16(object + 276u);
     cost(c, 4);
     if (c.r[v1].d[0] != 0u) {
         st32(object + 280u, argument(c, 1));
         cost(c, 3);
-        st16(object + 284u, static_cast<std::uint16_t>(argument(c, 2)));
+        st16(object + 284u, u16(argument(c, 2)));
         if (cut_point(c, 0x001694B0u)) return true;
     }
     cost(c, 4);
@@ -693,7 +693,7 @@ bool set_276_and_payload_001694A0(Cpu &c) {
 
 // FUN_0021FD70: en la tabla de a0+452 (registros de 128 bytes), en el registro a2 guarda a1 en +60 y en +96 la palabra a1+16
 // (0 si a1 es 0, con un punto de corte). Si no hay tabla no hace nada. a0 queda en el registro y v1 en lo ultimo cargado.
-// Confianza: alta en lo que hace; va con 0021FD00 y 0021FD20 (set_entry_field).
+// Confianza: alta en lo que hace; va con set_byte_56_in_indexed_128b_record_0021FD00 y set_word_in_indexed_record_at_452_0021FD20 (set_entry_field).
 bool set_entry_60_96(Cpu &c) {
     lw(c, a0, a0, 452u);
     cost(c, 3);
@@ -750,7 +750,7 @@ bool clear_block_4_to_64(Cpu &c) {
 // hace.
 bool find_nth_with_886_001B8170(Cpu &c) {
     c.r[v0].d[0] = c.r[a1].d[0] & 0xFFFFu;
-    li(c, v0, static_cast<std::uint32_t>(static_cast<std::int32_t>(c.r[v0].w[0]) >> 8));
+    li(c, v0, u32(i32(c.r[v0].w[0]) >> 8));
     c.r[a1].d[0] &= 0xFFu;
     c.r[a2].d[0] = c.r[v0].d[0] & 0xFFu;
     c.r[v0].d[0] = 0u;
@@ -790,7 +790,7 @@ bool find_nth_with_886_001B8170(Cpu &c) {
 // Devuelven a0; v1 y a1 quedan como en el original. Confianza: alta en lo que hace.
 bool init_identity_and_bytes(Cpu &c, std::uint32_t resume) {
     const std::uint32_t object = argument(c, 0);
-    li(c, v0, 0x3F800000u);
+    li(c, v0, f32(1.0f));
     c.r[a1].d[0] = 0u;
     for (std::uint32_t i = 0u; i < 16u; ++i) st32(object + 4u * i, i % 5u == 0u ? 0x3F800000u : 0u);
     st16(object + 96u, 0u);
@@ -812,10 +812,10 @@ bool init_identity_and_bytes(Cpu &c, std::uint32_t resume) {
 
 // FUN_001B917C: copia el byte a1 a los tres registros de a0 que lo usan: +1618 si la mitad +1458 no es 0, +2210 si la mitad
 // +2050 no es 0 (cada uno con un punto de corte) y siempre al objeto de a0+256 (+8). v1 queda en ese puntero. La entrada
-// 001B9170 (que antes mira +866 y +1026) sigue en la traduccion porque salta a esta. Confianza: alta en lo que hace.
+// store_byte_1026_if_866_set_001B9170 (que antes mira +866 y +1026) sigue en la traduccion porque salta a esta. Confianza: alta en lo que hace.
 bool copy_byte_to_records_001B917C(Cpu &c) {
     const std::uint32_t object = argument(c, 0);
-    const std::uint8_t value = static_cast<std::uint8_t>(argument(c, 1));
+    const std::uint8_t value = u8(argument(c, 1));
     c.r[v1].d[0] = ld16(object + 1458u);
     cost(c, 3);
     if (c.r[v1].d[0] != 0u) {

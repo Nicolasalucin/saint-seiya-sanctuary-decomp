@@ -55,6 +55,10 @@ namespace {
 
 namespace fs = std::filesystem;
 
+constexpr double kPalFps = 50.0;        // cuadros por segundo del juego en PAL
+constexpr int kDefaultDiscRamMb = 256;  // PS2_DISC_RAM=1
+constexpr int kMostDiscRamMb = 1024;
+
 struct Args {
     fs::path assets, saves;
     app::SetupOptions setup;
@@ -93,7 +97,7 @@ int usage(int code) {
                  "  --scale 1x|1.5x|2x|3x|4x  resolución interna (por omisión, 1x); 2x pide una placa de video con cuatro veces más capacidad\n"
                  "  --look nitida|pixeles|suave   cómo se agranda la imagen hasta la ventana (por omisión, nitida: bordes y letras nítidos). Jugando, F6\n"
                  "  --brillo on|off|0..100    brillo metálico de las armaduras, y con qué intensidad (por omisión, off)\n"
-                 "  --danio on|off            grietas, marcas de los golpes y pedazos de armadura (por omisión, off)\n"
+                 "  --danio on|off|0..100     desgaste, grietas, marcas de los golpes y pedazos de armadura, y cuánto se notan (por omisión, off)\n"
                  "  --sangre on|off           sangre de los ataques que hacen sangrar (por omisión, off)\n"
                  "  --mods <nombre,nombre>    carpetas de mods/ en uso, la de más prioridad primero; \"\" es ninguna\n"
                  "  --export-mod-base [carpeta]    escribir los sonidos en WAV y las imágenes en PNG (por omisión, en mod_templates) y salir\n"
@@ -142,6 +146,7 @@ struct Watcher {
 
 // El contador de FPS (contador_fps = si): "60 FPS" con una letra de 3x5 agrandada, en un recuadro oscuro arriba a la izquierda.
 void show_fps(double fps) {
+    // MOD-HOOK: la letra del contador (3x5, fila por fila, 1 = pixel encendido), su tamanio, colores (0xAABBGGRR) y posicion.
     static const std::pair<char, const char *> kGlyphs[] = {
         {'0', "111101101101111"}, {'1', "010110010010111"}, {'2', "111001111100111"}, {'3', "111001111001111"}, {'4', "101101111001001"},
         {'5', "111100111001111"}, {'6', "111100111101111"}, {'7', "111001001001001"}, {'8', "111101111101111"}, {'9', "111101111001111"},
@@ -166,9 +171,10 @@ void show_fps(double fps) {
 class Pace {
 public:
     void wait(const platform::Audio &audio) {
+        // MOD-HOOK: cuanto sonido se busca tener en cola; mas cola aguanta mejor los tirones y atrasa el sonido.
         constexpr double kQueueMs = 60;
         const double steer = audio.ok() ? std::clamp((audio.queued_ms() - kQueueMs) / kQueueMs * 0.02, -0.01, 0.01) : 0.0;
-        const double period = (ps2::g_options.pal ? 1 / 50.0 : 1001 / 60000.0) * (1 + steer), now = platform::seconds();
+        const double period = (ps2::g_options.pal ? 1 / kPalFps :1001 / 60000.0) * (1 + steer), now = platform::seconds();
         if (next_ && now < next_ + 2 * period) platform::sleep_until(next_ += period);
         else next_ = now;  // más de dos cuadros tarde (una carga): se cuenta desde acá en vez de correr para alcanzar
     }
@@ -220,7 +226,7 @@ int run_headless(Watcher *watcher) {
     ps2::g_options.on_vblank = [watcher] {
         ps2::post_present();
         app::vu1_bench::vblank();
-        if (watcher) watcher->frame(static_cast<double>(ps2::frames_run()) / 50.0);
+        if (watcher) watcher->frame(static_cast<double>(ps2::frames_run()) / kPalFps);
     };
     const std::string folder = std::exchange(ps2::g_options.frames_dir, {});  // las capturas las guarda este hilo, no el del juego
     ps2::g_options.sync_pictures = true;
@@ -284,6 +290,7 @@ void give_pads(platform::Window &window) {
         for (int axis = 0; axis < 4; ++axis) ps2::set_pad_axis(axis, p.axes[static_cast<std::size_t>(axis)], port);
         ps2::set_pad_pressure(8, p.l2, port);
         ps2::set_pad_pressure(9, p.r2, port);
+        // Byte alto: motor grande (0 a 255, por debajo de 16 no vibra); bit 0: motor chico, solo encendido o apagado.
         const std::uint16_t motors = ps2::pad_rumble(port);
         window.rumble(port, (motors >> 8) < 16 ? 0.0 : std::sqrt((motors >> 8) / 255.0), motors & 1u ? 0.6 : 0.0);
     }
@@ -525,7 +532,7 @@ int platform_main(int argc, char **argv) {
     std::optional<app::Scale> scale;
     std::optional<app::Look> look;
     std::optional<bool> sheen, damage, blood;
-    std::optional<std::uint32_t> sheen_percent;
+    std::optional<std::uint32_t> sheen_percent, damage_percent;
     std::optional<std::uint16_t> online_port;
     std::optional<std::optional<std::uint32_t>> online_delay;
     std::string online_address;
@@ -577,15 +584,16 @@ int platform_main(int argc, char **argv) {
         } else if (a == "--look" && more) {
             look = app::parse_look(argv[++i]);
             if (!look) return usage(2);
-        } else if (a == "--brillo" && more) {
+        } else if ((a == "--brillo" || a == "--danio") && more) {
             const std::string v = argv[++i];
-            sheen_percent = app::parse_percent(v);
-            if (!sheen_percent && v != "on" && v != "off") return usage(2);
-            sheen = v != "off" && sheen_percent != 0u;
-        } else if ((a == "--danio" || a == "--sangre") && more) {
+            const auto percent = app::parse_percent(v);
+            if (!percent && v != "on" && v != "off") return usage(2);
+            (a == "--brillo" ? sheen_percent : damage_percent) = percent;
+            (a == "--brillo" ? sheen : damage) = v != "off" && percent != 0u;
+        } else if (a == "--sangre" && more) {
             const std::string v = argv[++i];
             if (v != "on" && v != "off") return usage(2);
-            (a == "--danio" ? damage : blood) = v == "on";
+            blood = v == "on";
         } else if (a == "--backend" && more) {
             backend = platform::parse_backend(argv[++i]);
             if (!backend) return usage(2);
@@ -656,6 +664,7 @@ int platform_main(int argc, char **argv) {
     if (sheen) args.settings.armor_sheen = *sheen;
     if (sheen_percent) args.settings.armor_sheen_percent = *sheen_percent;
     if (damage) args.settings.armor_damage = *damage;
+    if (damage_percent) args.settings.armor_damage_percent = *damage_percent;
     if (blood) args.settings.blood = *blood;
     if (mod_names) args.settings.mods = *mod_names;
     if (online_port) args.settings.online_port = *online_port;
@@ -702,10 +711,12 @@ int platform_main(int argc, char **argv) {
         for (const std::string &name : extras.online_unsafe) args.online_off += (args.online_off.empty() ? "" : ", ") + name;
         // Los presets de los mods, solo por esta vez y debajo de lo pedido en la linea de ordenes: el ini conserva lo que eligio el jugador.
         app::Settings shown = args.settings;
+        // MOD-HOOK: que opciones puede fijar un preset de mod y quien gana frente a la linea de ordenes y a las variables de entorno.
         if (const mods::Preset &p = extras.preset; !helper) {
             if (p.sheen && !sheen) shown.armor_sheen = *p.sheen;
             if (p.sheen_percent && !sheen_percent) shown.armor_sheen_percent = *p.sheen_percent;
             if (p.damage && !damage) shown.armor_damage = *p.damage;
+            if (p.damage_percent && !damage_percent) shown.armor_damage_percent = *p.damage_percent;
             if (p.blood && !blood) shown.blood = *p.blood;
             if (p.light_particles) shown.light_particles = *p.light_particles;
             if (p.audio_hd) shown.audio_hd = *p.audio_hd;
@@ -724,11 +735,12 @@ int platform_main(int argc, char **argv) {
         for (const std::string &note : disc->notes()) std::fprintf(stderr, "[mods] %s\n", note.c_str());
         // PS2_DISC_RAM=1 (256 MB) o =<MB>: los archivos del combate quedan en memoria para los relevos y las revanchas.
         if (const int mb = std::atoi(ps2::os::env("PS2_DISC_RAM").c_str()); mb > 0) {
-            disc->keep(mb == 1 ? 256 : static_cast<std::size_t>(std::min(mb, 1024)));
+            disc->keep(mb == 1 ? kDefaultDiscRamMb : static_cast<std::size_t>(std::min(mb, kMostDiscRamMb)));
             static assets::AssetDisc *kept = disc.get();
             ps2online::g_expect_fighter = [](unsigned id) { kept->expect(id); };
         }
         // mods/characters: que hace cada golpe en la armadura (docs/MODDING_PERSONAJES.md). ONLINE exige los mismos en las dos PC.
+        // MOD-HOOK: orden de carga de personajes: config/characters de los mods activos y al final mods/characters.
         std::vector<fs::path> character_folders = extras.characters;
         character_folders.push_back(args.mods / "characters");
         const mods::Characters characters = mods::read_characters(character_folders);
@@ -758,7 +770,7 @@ int platform_main(int argc, char **argv) {
         // Vulkan o Direct3D 12 elegidos en el launcher: se le pasan a WebGPU (PS2_GPU_BACKEND se respeta si ya viene puesto).
         if ((args.setup.backend == platform::Backend::vulkan || args.setup.backend == platform::Backend::dx12) && ps2::os::env("PS2_GPU_BACKEND").empty())
             ps2::os::set_env("PS2_GPU_BACKEND", platform::backend_name(args.setup.backend));
-        // Mod de graficos: solo con la placa dibujando. Una variable que ya viene puesta manda, como en las demas opciones.
+        // Graficos mejorados: solo con la placa dibujando. Una variable que ya viene puesta manda, como en las demas opciones.
         if (const auto switches = app::armor_switches(shown); !switches.empty()) {
             const std::string gs = ps2::os::env("PS2_GS");
             const bool by_card = !opengl_asked(args.setup.backend) && !gdi_asked(args.setup.backend) && !gl1_asked(args.setup.backend) && (gs.empty() || gs == "gpu");
@@ -766,8 +778,8 @@ int platform_main(int argc, char **argv) {
             for (const auto &[name, value] : switches)
                 if (by_card && ps2::os::env(name.c_str()).empty()) ps2::os::set_env(name.c_str(), value);
             if (by_card)
-                std::fprintf(stderr, "[graficos] brillo %s (%u), daño %s, sangre %s; la resolución interna queda en 1x\n", shown.armor_sheen ? "si" : "no", shown.armor_sheen_percent,
-                             shown.armor_damage ? "si" : "no", shown.blood ? "si" : "no");
+                std::fprintf(stderr, "[graficos] brillo %s (%u), daño %s (%u), sangre %s; la resolución interna queda en 1x\n", shown.armor_sheen ? "si" : "no", shown.armor_sheen_percent,
+                             shown.armor_damage ? "si" : "no", shown.armor_damage_percent, shown.blood ? "si" : "no");
         }
         // shaders/ de los mods: solo con la placa por WebGPU, y ya probados. El de la ventana no hace falta sin ventana.
         if (const std::string gs = ps2::os::env("PS2_GS"); !helper && (gs.empty() || gs == "gpu") && !opengl_asked(args.setup.backend) && !gdi_asked(args.setup.backend) && !gl1_asked(args.setup.backend)) {

@@ -23,7 +23,7 @@ struct Image {
 // Todas las del archivo ya descomprimido, en orden. Las que estan cortadas o tienen otro formato no salen.
 std::vector<Image> images(const std::vector<std::uint8_t> &file);
 
-// Un PNG RGBA de 8 bits.
+// Un PNG RGBA de 8 bits. rgba: width * height * 4 bytes, por filas.
 std::vector<std::uint8_t> png(const std::vector<std::uint8_t> &rgba, std::uint32_t width, std::uint32_t height);
 bool png_size(const std::vector<std::uint8_t> &head, std::uint32_t &width, std::uint32_t &height);  // con los primeros 24 bytes
 

@@ -56,6 +56,7 @@ bool good_name(const std::string &name);
 std::vector<std::string> split_names(const std::string &list, std::vector<std::string> *bad = nullptr);
 
 // names: los mods activos, el de mas prioridad primero. Lo que ninguno trae queda como esta.
+// Solo decide: no escribe nada; lo que no se usa queda explicado en Plan::notes.
 Plan plan(const std::vector<GameFile> &game, const std::filesystem::path &folder, const std::vector<std::string> &names);
 
 std::string picture_name(const std::string &key, std::size_t index);  // la ruta del PNG de una imagen del juego

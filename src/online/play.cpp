@@ -30,14 +30,20 @@ namespace {
 constexpr std::uint64_t kProtocol = 2;              // sube cuando cambia algo que hace distinta la pelea: el estado comun, los paquetes, el runtime
 constexpr std::uint64_t kClock = 1104537600;        // 2005-01-01: la hora que ve el juego
 constexpr std::uint64_t kStartFrame = 3900;         // ya en la seleccion de personaje
-constexpr double kFarewell = 2.0;
-constexpr std::uint32_t kDigestEvery = 10;
+constexpr double kFarewell = 2.0;                   // segundos que se sigue contestando tras la pelea
+constexpr std::uint32_t kDigestEvery = 10;          // cuadros entre sumas de control
 constexpr std::uint32_t kFramesPerSecond = 50;  // la pelea corre a 50 cuadros por segundo
+// MOD-HOOK: limites de tiempo elegibles en la sala, en minutos (0: sin limite).
 constexpr std::uint8_t kMinutes[] = {0, 5, 10, 15, 30};  // los limites de tiempo para elegir
 constexpr double kSeekLeast = 1.5, kSeekMost = 4.0;      // QUICK MATCH: cuanto buscar antes de abrir una sala
-constexpr double kCopied = 2.0;
+constexpr double kCopied = 2.0;                          // segundos que se muestra COPIED
 constexpr std::size_t kLongestTyped = 21;  // "255.255.255.255:65535"
 constexpr const char *kCursor = "\xE2\x80\x94";  // la raya de la fuente del juego
+constexpr std::uint32_t kLoopback = 0x7F000001u;  // 127.0.0.1
+constexpr int kDuelMode = 11;                     // pantalla "Batalla de los 1000 Dias" (F-0154)
+constexpr int kNoPick = 255;                      // eleccion de luchador vacia
+// Banderas de desbloqueo del juego en RAM (direcciones de PS2): las listas y su indicador.
+constexpr std::uint32_t kUnlockLists = 0x527BFC, kUnlockListsBytes = 0x17C, kUnlockFlag = 0x527BF4;
 
 // Las de la red local: ahi no hace falta STUN.
 bool private_ip(std::uint32_t ip) {
@@ -45,6 +51,7 @@ bool private_ip(std::uint32_t ip) {
 }
 
 // Del encendido a "1P vs 2P", con la memory card vacia: idioma ingles, crear la partida, titulo, menu principal, Batalla de los 1000 Dias.
+// MOD-HOOK: entrada programada "cuadro:boton[:cuadros]" del estado comun; si cambia, subir kProtocol y revisar kStartFrame.
 constexpr const char *kRoad[] = {"300:start",    "600:cross:8",  "900:cross:8",  "1000:up:6",     "1060:cross:8",  "1200:up:6",     "1260:cross:8",  "1500:cross:8",
                                  "1800:cross:8", "2100:start:12", "2700:right:10", "2900:cross:10", "3150:cross:10", "3400:cross:10", "3650:cross:10"};
 
@@ -142,9 +149,10 @@ bool Prepare::pads(const netplay::Pad &local, netplay::Pad (&pads)[2]) {
     const std::uint64_t frame = ps2::frames_run();
     // Todos los personajes y escenarios, para los dos: las seis listas de banderas del juego y su indicador.
     if (frame >= 1400 && frame < 1634) {
-        for (std::uint32_t at = 0x527BFC; at < 0x527BFC + 0x17C; at += 4) std::memset(ps2::g_ram + at, 3, 4);
+        // MOD-HOOK: que esta desbloqueado en las peleas online.
+        for (std::uint32_t at = kUnlockLists; at < kUnlockLists + kUnlockListsBytes; at += 4) std::memset(ps2::g_ram + at, 3, 4);
         constexpr std::uint32_t on = 1;
-        std::memcpy(ps2::g_ram + 0x527BF4, &on, 4);
+        std::memcpy(ps2::g_ram + kUnlockFlag, &on, 4);
     }
     if (frame % 100 == 0) {
         const std::string percent = std::to_string(std::min<std::uint64_t>(99, frame * 100 / kStartFrame));
@@ -248,7 +256,7 @@ std::string Play::own_code() const {
     if (!lobby_->hosting() && lobby_->rival()) return net::room_code(lobby_->peer());
     if (const auto p = lobby_->public_address()) return net::room_code(*p);
     const std::uint32_t ip = net::local_ip();
-    return net::room_code({ip ? ip : 0x7F000001u, socket_->port()});
+    return net::room_code({ip ? ip : kLoopback, socket_->port()});
 }
 
 ps2online::View Play::view() {
@@ -551,7 +559,7 @@ void Play::begin() {
         return stop("NO NETWORK");
     }
     seeker_ = std::make_unique<net::Seeker>(*socket_, options_.build, options_.port, now);
-    seeker_->also({0x7F000001u, options_.port});  // otra copia del juego en esta misma PC
+    seeker_->also({kLoopback, options_.port});  // otra copia del juego en esta misma PC
     // Un rato al azar: si dos buscan a la vez, el que termina primero abre la sala y el otro la encuentra.
     std::random_device device;
     seek_until_ = now + std::uniform_real_distribution<double>(kSeekLeast, kSeekMost)(device);
@@ -732,7 +740,7 @@ bool Play::pads(const netplay::Pad &local, netplay::Pad (&pads)[2]) {
     case Stage::playing: break;
     }
 
-    if (mode() != 11) {  // el juego dejo la Batalla de los 1000 Dias
+    if (mode() != kDuelMode) {  // el juego dejo la Batalla de los 1000 Dias
         finish("MATCH FINISHED");
         return true;
     }
@@ -797,7 +805,7 @@ void Play::enter() {
     ps2online::g_plain = true;
     ps2online::g_team = match_rules_.team, ps2online::g_revives = match_rules_.revives;
     for (auto &side : ps2online::g_picks)
-        for (auto &pick : side) pick = 255;
+        for (auto &pick : side) pick = kNoPick;
     if (!netplay::put(start_, true)) return;
     const std::uint64_t digest = netplay::digest();
     frame_ = 0, longest_ = 0, waited_ = 0;
@@ -821,7 +829,7 @@ void Play::leave() {
     ps2online::g_plain = false;
     ps2online::g_team = 1, ps2online::g_revives = 0;
     for (auto &side : ps2online::g_picks)
-        for (auto &pick : side) pick = 255;
+        for (auto &pick : side) pick = kNoPick;
     netplay::lend_card(nullptr);
     ps2::g_options.rtc_epoch = own_epoch_;
     ps2::g_picture_aspect = own_aspect_, ps2::g_picture_fill = own_fill_;

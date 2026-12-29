@@ -13,8 +13,10 @@
 
 namespace mods {
 
-inline constexpr const char *kModsVersion = "0.9.1";  // con esta se compara game_version
+// MOD-HOOK: la version que ven los mods en game_version; subirla deja afuera a los que piden otro rango.
+inline constexpr const char *kModsVersion = "1.0";  // con esta se compara game_version
 inline constexpr const char *kManifest = "mod.json";
+// Topes en bytes: mod.json y los archivos de config/ de un mod (64 KiB); mods_config.json (1 MiB).
 inline constexpr std::size_t kMostManifest = 64u << 10, kMostConfig = 1u << 20;
 
 // ---- JSON, el minimo para leer estos archivos: estricto, con tope de profundidad y sin claves repetidas ----

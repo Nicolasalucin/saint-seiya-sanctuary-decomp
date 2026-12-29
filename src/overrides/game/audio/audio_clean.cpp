@@ -13,7 +13,7 @@ bool clear_36_and_byte_42(Cpu &c) {
     return return_nothing(c);
 }
 
-// Palabra global en high+low (lui + sw/lw con desplazamiento menor que 0x8000). FUN_002BC478 guarda a0 en 0x3E0D7C
+// Palabra global en high+low (lui + sw/lw con desplazamiento menor que 0x8000). audio_player_set_global_word_002BC478 guarda a0 en 0x3E0D7C
 // (v0 queda con la parte alta) y FUN_002BC488 la lee (v1 queda con la parte alta). Confianza: alta.
 bool set_static_word(Cpu &c, std::uint32_t high, std::uint32_t low) {
     li(c, v0, high);
@@ -29,7 +29,7 @@ bool get_static_word(Cpu &c, std::uint32_t high, std::uint32_t low) {
 
 // FUN_002BC1F0: suma 1 al contador global 0x3E0D5C (v1 queda con el valor nuevo) y devuelve 0. Confianza: alta.
 bool count_global_3e0d5c(Cpu &c) {
-    constexpr std::uint32_t counter = 0x003E0D5Cu;
+    constexpr std::uint32_t counter = dato::contador_sonido;
     c.r[v0].d[0] = 0;
     set32(c.r[v1], ld32(counter) + 1u);
     cost(c, 7);
@@ -88,7 +88,7 @@ bool reset_pair_minus_one_0021F8D0(Cpu &c) {
 // FUN_001CCE80: u16 a0+26 = a1, u16 a0+24 = 0, palabras a0+32 a a0+60 en 0 y byte a0+64 = 0. Confianza: alta.
 bool reset_channel_26(Cpu &c) {
     const std::uint32_t object = argument(c, 0);
-    st16(object + 26u, static_cast<std::uint16_t>(argument(c, 1)));
+    st16(object + 26u, u16(argument(c, 1)));
     st16(object + 24u, 0u);
     for (std::uint32_t offset = 32u; offset <= 60u; offset += 4u) st32(object + offset, 0u);
     cost(c, 12);
@@ -110,10 +110,10 @@ bool sound_bank_construct(Cpu &c) {
     st32(bank + 12u, 0u);
     st16(bank + 20u, 0u);
     st8(bank + 65u, 0u);
-    st16(bank + 22u, static_cast<std::uint16_t>(static_cast<std::uint32_t>(ld16(counter)) << 8));
-    li(c, v1, static_cast<std::uint32_t>(ld16(counter)) + 1u);
+    st16(bank + 22u, u16(u32(ld16(counter)) << 8));
+    li(c, v1, u32(ld16(counter)) + 1u);
     cost(c, 18);
-    st16(counter, static_cast<std::uint16_t>(c.r[v1].w[0]));
+    st16(counter, u16(c.r[v1].w[0]));
     return return_self(c);
 }
 
@@ -182,11 +182,11 @@ bool query_status_3e0280(Cpu &c) {
     if ((flags & 8u) != 0u) {
         result = (flags & 32u) != 0u ? -1 : -2;
         cycles += 4;
-    } else if (static_cast<std::int16_t>(ld16(kState + 1024u)) < 0) {
+    } else if (i16(ld16(kState + 1024u)) < 0) {
         result = -3;
         cycles += 3;
     } else {
-        result = static_cast<std::int32_t>(((flags >> 5) ^ 1u) & 1u);
+        result = i32(((flags >> 5) ^ 1u) & 1u);
         cycles += 7;
         const std::uint32_t out = argument(c, 0);
         if (c.r[a0].d[0] != 0u) {
@@ -194,7 +194,7 @@ bool query_status_3e0280(Cpu &c) {
             cycles += 2;
         }
     }
-    li(c, v1, static_cast<std::uint32_t>(result));
+    li(c, v1, u32(result));
     cost(c, cycles + 2);
     return return_unsigned(c, c.r[v1].d[0]);
 }
@@ -301,7 +301,7 @@ bool mark_matching_keys_byte_64(Cpu &c) {
                 c.r[a1].d[0] = (1u << (c.r[t1].w[0] & 31u)) & 0xFFu;
                 c.r[v1].d[0] = ld8(self + 64u) | c.r[a1].d[0];
                 cost(c, 6);
-                st8(self + 64u, static_cast<std::uint8_t>(c.r[v1].w[0]));
+                st8(self + 64u, u8(c.r[v1].w[0]));
                 if (cut_point(c, 0x001CC478u)) return true;
             } else {
                 cost(c, 1);
@@ -347,7 +347,7 @@ bool attach_entries_mark_bits_40(Cpu &c) {
                 li(c, t0, c.r[t0].w[0] + 4u);
                 c.r[a1].d[0] = (1u << bit) & 0xFFFFu;
                 c.r[v1].d[0] |= c.r[a1].d[0];
-                st16(self + 40u, static_cast<std::uint16_t>(c.r[v1].w[0]));
+                st16(self + 40u, u16(c.r[v1].w[0]));
                 lw(c, v1, a0, 32);
                 lw(c, a1, a3, 8);
                 lw(c, v1, v1, 4);
@@ -377,7 +377,7 @@ bool read_status_entry_3e0280(Cpu &c) {
     if ((status & 8u) != 0u) {
         result = (status & 32u) != 0u ? 0xFFFFFFFFu : 0xFFFFFFFEu;
         cost(c, 4);
-    } else if (static_cast<std::int16_t>(ld16(kEntry)) < 0) {
+    } else if (i16(ld16(kEntry)) < 0) {
         result = 0xFFFFFFFDu;
         cost(c, 3);
     } else {
@@ -391,7 +391,7 @@ bool read_status_entry_3e0280(Cpu &c) {
             sdl(c.r[kScratch[i]], to + i * 8u + 7u);
             sdr(c.r[kScratch[i]], to + i * 8u);
         }
-        result = ((static_cast<std::uint32_t>(static_cast<std::int32_t>(status) >> 5)) ^ 1u) & 1u;
+        result = ((u32(i32(status) >> 5)) ^ 1u) & 1u;
         cost(c, 3 + 19);
     }
     li(c, v0, result);
@@ -448,7 +448,7 @@ bool has_pair_11_119_002BAC40(Cpu &c) {
 // FUN_002B9258: pone en cero a1 bytes desde a0: bloques de 32 bytes, luego uno de 16 si el bit 4 esta prendido y luego los
 // bytes que quedan (a1 & 15). a0 avanza y v0 termina en 0, como el original. Confianza: alta en lo que hace.
 bool clear_bytes_002B9258(Cpu &c) {
-    li(c, v0, static_cast<std::uint32_t>(static_cast<std::int32_t>(c.r[a1].w[0]) >> 5));
+    li(c, v0, u32(i32(c.r[a1].w[0]) >> 5));
     cost(c, 3);
     if (c.r[v0].d[0] != 0u) {
         cost(c, 1);
@@ -462,7 +462,7 @@ bool clear_bytes_002B9258(Cpu &c) {
         }
         cost(c, 1);
     }
-    li(c, v0, static_cast<std::uint32_t>(static_cast<std::int32_t>(c.r[a1].w[0]) >> 4));
+    li(c, v0, u32(i32(c.r[a1].w[0]) >> 4));
     c.r[v0].d[0] &= 1u;
     cost(c, 3);
     if (c.r[v0].d[0] != 0u) {

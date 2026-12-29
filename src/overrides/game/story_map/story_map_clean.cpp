@@ -10,15 +10,15 @@ bool address_of(Cpu &c, std::uint32_t offset) {
     return return_word(c, argument(c, 0) + offset);
 }
 
-// Palabra +offset del objeto apuntado por a0+child (v0 guarda primero el puntero): FUN_00379AF0 (+80),
-// FUN_00379B00 (+124), FUN_00379B10 (+60) y FUN_00379B40 (+144), todas con child = 60. Confianza: alta.
+// Palabra +offset del objeto apuntado por a0+child (v0 guarda primero el puntero): effect_get_nested_word_60_80_00379AF0 (+80),
+// get_word_124_via_pointer_60_00379B00 (+124), get_child_60_word_60_00379B10 (+60) y get_child_60_word_144_00379B40 (+144), todas con child = 60. Confianza: alta.
 bool child_word(Cpu &c, std::uint32_t child, std::uint32_t offset) {
     set32(c.r[v0], ld32(argument(c, 0) + child));
     cost(c, 3);
     return return_word(c, ld32(c.r[v0].w[0] + offset));
 }
 
-// Byte +offset del objeto apuntado por la palabra a0+0: FUN_003B9EC0 (+108). Confianza: alta.
+// Byte +offset del objeto apuntado por la palabra a0+0: get_byte_108_of_pointer_at_0_003B9EC0 (+108). Confianza: alta.
 bool pointed_byte(Cpu &c, std::uint32_t offset) {
     set32(c.r[v0], ld32(argument(c, 0)));
     cost(c, 3);
@@ -29,7 +29,7 @@ bool pointed_byte(Cpu &c, std::uint32_t offset) {
 bool copy_u16_16818(Cpu &c) {
     c.r[v1].d[0] = ld16(argument(c, 1) + 16818u);
     cost(c, 3);
-    st16(argument(c, 0), static_cast<std::uint16_t>(c.r[v1].w[0]));
+    st16(argument(c, 0), u16(c.r[v1].w[0]));
     return return_nothing(c);
 }
 
@@ -41,7 +41,7 @@ bool u16_not_100_0037BE00(Cpu &c) {
 }
 
 
-// Compara los u16 apuntados por a0 y a1 (v1 queda con el de a1): FUN_00376FB0 da 1 si son iguales y FUN_00376FE0 da 1
+// Compara los u16 apuntados por a0 y a1 (v1 queda con el de a1): are_halfwords_at_0_equal_00376FB0 da 1 si son iguales y are_first_halfwords_different_00376FE0 da 1
 // si son distintos. Confianza: alta.
 bool u16_pointed_equal(Cpu &c, bool equal) {
     c.r[v1].d[0] = ld16(argument(c, 1));
@@ -51,7 +51,7 @@ bool u16_pointed_equal(Cpu &c, bool equal) {
     return return_unsigned(c, same == equal ? 1u : 0u);
 }
 
-// Pone en 0 los bytes a0+0, +1 y +2 y devuelve a0: FUN_00379780 y FUN_003797A0. Confianza: alta.
+// Pone en 0 los bytes a0+0, +1 y +2 y devuelve a0: clear_three_bytes_return_self_alt_00379780 y clear_three_bytes_return_self_003797A0. Confianza: alta.
 bool clear_three_bytes_return_self(Cpu &c) {
     const std::uint32_t at = argument(c, 0);
     st8(at, 0u);
@@ -61,18 +61,18 @@ bool clear_three_bytes_return_self(Cpu &c) {
     return return_self(c);
 }
 
-// Copia los bytes a1+0, +1 y +2 a a0 y devuelve a0 (v1 queda con el tercero): FUN_00379540 y FUN_00379560. Se leen los
+// Copia los bytes a1+0, +1 y +2 a a0 y devuelve a0 (v1 queda con el tercero): story_map_copy_three_bytes_secondary_00379540 y story_map_copy_three_bytes_primary_00379560. Se leen los
 // tres antes de escribir, como el original. Confianza: alta.
 bool copy_three_bytes_return_self(Cpu &c) {
     const std::uint32_t from = argument(c, 1);
     const std::uint32_t to = argument(c, 0);
-    const std::uint8_t first = static_cast<std::uint8_t>(ld8(from));
-    const std::uint8_t second = static_cast<std::uint8_t>(ld8(from + 1u));
+    const std::uint8_t first = u8(ld8(from));
+    const std::uint8_t second = u8(ld8(from + 1u));
     c.r[v1].d[0] = ld8(from + 2u);
     st8(to, first);
     st8(to + 1u, second);
     cost(c, 8);
-    st8(to + 2u, static_cast<std::uint8_t>(c.r[v1].w[0]));
+    st8(to + 2u, u8(c.r[v1].w[0]));
     return return_self(c);
 }
 
@@ -94,7 +94,7 @@ bool set_340_336_and_200_0037BE10(Cpu &c) {
     const std::uint32_t object = argument(c, 0);
     st32(object + 340u, c.f[12]);
     set32(c.r[v1], 200u);
-    st16(object + 336u, static_cast<std::uint16_t>(argument(c, 1)));
+    st16(object + 336u, u16(argument(c, 1)));
     cost(c, 5);
     st16(object, 200u);
     return return_nothing(c);
@@ -115,7 +115,7 @@ bool u16_table_47a82e(Cpu &c) {
 }
 
 // Reinicia una pantalla: u16 +0, paso (+60) y u16 +66 en 0, byte +65 en 0 y byte +64 en 1 (v1 queda en 1).
-// FUN_0039D6E0 (story_map) y FUN_00222A10 (mode_select, que ademas pone en 0 el byte +124). Confianza: alta.
+// reset_state_fields_and_set_byte_64_0039D6E0 (story_map) y thousand_day_war_reset_fields_00222A10 (mode_select, que ademas pone en 0 el byte +124). Confianza: alta.
 bool screen_reset_step(Cpu &c, bool clear_124) {
     const std::uint32_t screen = argument(c, 0);
     st16(screen, 0u);
@@ -143,7 +143,7 @@ bool child_60_entry_272_00379B20(Cpu &c) {
 bool set_float_92_at_most_200_00376F40(Cpu &c) {
     constexpr std::uint32_t kLimit = 0x43480000u;  // 200.0
     std::uint32_t value = c.f[12];
-    c.r[v1].sd[0] = static_cast<std::int32_t>(kLimit);
+    c.r[v1].sd[0] = i32(kLimit);
     c.f[0] = kLimit;
     fpu_compare(c, fp::key(value) <= fp::key(c.f[0]));
     cost(c, 6);
@@ -169,7 +169,7 @@ bool reset_99_255_record_00334350(Cpu &c) {
     return return_nothing(c);
 }
 
-// FUN_00379C10 (field 128), 00379C40 (112), 00379C70 (108): con t = la palabra `field` del hijo a0+60, devuelve palabra t+24
+// get_relative_table_entry_via_128_00379C10 (field 128), get_relative_table_entry_via_112_00379C40 (112), get_nested_offset_table_entry_00379C70 (108): con t = la palabra `field` del hijo a0+60, devuelve palabra t+24
 // + la palabra de la tabla t+20 en el indice (a1 & 0xFFFF) (v1 queda con esa palabra). Confianza: alta.
 bool child_60_table_offset(Cpu &c, std::uint32_t field) {
     const std::uint32_t child = ld32(argument(c, 0) + 60u);
@@ -184,7 +184,7 @@ bool child_60_table_offset(Cpu &c, std::uint32_t field) {
 // ---- lote pc2-l10 ----
 
 // FUN_0037AE10: reinicia el registro de 20 bytes de a0: mitad +0 = 0xFFFF, mitad +2 = 0, palabras +4 y +8 = 0, mitad +12 = 0
-// y bytes +14 a +19 = 0 (v1 queda en -1). Es el mismo registro que copian 003794E0 y limpian 00379760. Confianza: alta.
+// y bytes +14 a +19 = 0 (v1 queda en -1). Es el mismo registro que copian story_record_copy_20_return_self_003794E0 y limpian clear_bytes_14_to_19_return_self_00379760. Confianza: alta.
 bool reset_record_20(Cpu &c) {
     const std::uint32_t record = argument(c, 0);
     set32(c.r[v1], 0u - 1u);
@@ -203,20 +203,20 @@ bool reset_record_20(Cpu &c) {
 bool copy_record_20_return_self_003794E0(Cpu &c) {
     const std::uint32_t from = argument(c, 1);
     const std::uint32_t to = argument(c, 0);
-    const std::uint16_t id = static_cast<std::uint16_t>(ld16(from));
+    const std::uint16_t id = u16(ld16(from));
     const std::uint32_t word4 = ld32(from + 4u);
-    const std::uint16_t half2 = static_cast<std::uint16_t>(ld16(from + 2u));
+    const std::uint16_t half2 = u16(ld16(from + 2u));
     c.f[0] = ld32(from + 8u);
-    const std::uint16_t half12 = static_cast<std::uint16_t>(ld16(from + 12u));
-    const std::uint8_t byte14 = static_cast<std::uint8_t>(ld8(from + 14u));
-    const std::uint8_t byte15 = static_cast<std::uint8_t>(ld8(from + 15u));
-    const std::uint8_t byte16 = static_cast<std::uint8_t>(ld8(from + 16u));
+    const std::uint16_t half12 = u16(ld16(from + 12u));
+    const std::uint8_t byte14 = u8(ld8(from + 14u));
+    const std::uint8_t byte15 = u8(ld8(from + 15u));
+    const std::uint8_t byte16 = u8(ld8(from + 16u));
     st16(to, id);
     st16(to + 2u, half2);
     st32(to + 4u, word4);
-    const std::uint8_t byte17 = static_cast<std::uint8_t>(ld8(from + 17u));
+    const std::uint8_t byte17 = u8(ld8(from + 17u));
     st32(to + 8u, c.f[0]);
-    const std::uint8_t byte18 = static_cast<std::uint8_t>(ld8(from + 18u));
+    const std::uint8_t byte18 = u8(ld8(from + 18u));
     st16(to + 12u, half12);
     st8(to + 14u, byte14);
     st8(to + 15u, byte15);
@@ -225,7 +225,7 @@ bool copy_record_20_return_self_003794E0(Cpu &c) {
     st8(to + 18u, byte18);
     c.r[v1].d[0] = ld8(from + 19u);
     cost(c, 24);
-    st8(to + 19u, static_cast<std::uint8_t>(c.r[v1].w[0]));
+    st8(to + 19u, u8(c.r[v1].w[0]));
     return return_self(c);
 }
 
@@ -237,13 +237,13 @@ bool set_pointer_from_half_table_0038FDD0(Cpu &c) {
     const std::uint32_t slot = (argument(c, 1) & 0xFFFFu) << 2;
     const std::uint32_t entry = (argument(c, 2) & 0xFFFFu) << 1;
     set32(c.r[v1], ld32(object + 80u) + slot);
-    const std::uint32_t value = halves + (static_cast<std::uint32_t>(ld16(halves + entry + 2u)) << 1);
+    const std::uint32_t value = halves + (u32(ld16(halves + entry + 2u)) << 1);
     cost(c, 13);
     st32(c.r[v1].w[0], value);
     return return_nothing(c);
 }
 
-// Tabla de 50 umbrales en 0x47A760 (palabras): 00379920 devuelve el umbral n y 003798D0 el primer n con valor < umbral n+1.
+// Tabla de 50 umbrales en 0x47A760 (palabras): lookup_word_table_or_99999_for_50_00379920 devuelve el umbral n y find_first_threshold_above_value_003798D0 el primer n con valor < umbral n+1.
 constexpr std::uint32_t kThresholds47a760 = 0x00480000u - 22688u;
 
 // FUN_00379920: devuelve la palabra n = (a0 & 0xFFFF) de la tabla 0x47A760, o 99999 si n es 50 (v1 queda en n, o en 4*n).
@@ -302,7 +302,7 @@ bool set_bitmap_bit_u16_00379210(Cpu &c) {
     const std::uint32_t at = argument(c, 0) + (bit >> 3);
     c.r[v1].d[0] = ld8(at) | ((1u << (bit & 7u)) & 0xFFu);
     cost(c, 13);
-    st8(at, static_cast<std::uint8_t>(c.r[v1].w[0]));
+    st8(at, u8(c.r[v1].w[0]));
     return return_nothing(c);
 }
 
@@ -333,19 +333,19 @@ bool cap_record_float_at_100_003797C0(Cpu &c) {
 // las palabras +144 +152 +100 +104 y las mitades +258 +96, y +108 = 1.0 (v1 queda en 1.0). Confianza: alta en lo que hace.
 bool screen_reset_256_0039C490(Cpu &c) {
     const std::uint32_t object = argument(c, 0);
-    st16(object + 256u, static_cast<std::uint16_t>(argument(c, 1)));
+    st16(object + 256u, u16(argument(c, 1)));
     const bool zero = ld16(object + 256u) == 0u;
     cost(c, zero ? 8 : 7);
-    st32(object + 64u, ld32(reg(c, gp) - 28600u) + (zero ? 120u : 140u));
+    st32(object + 64u, ld32(reg(c, gp) - gp_::puntero_estado_mapa_historia) + (zero ? 120u : 140u));
     st32(object + 144u, 0u);
-    li(c, v1, 0x3F800000u);
+    li(c, v1, f32(1.0f));
     st32(object + 152u, 0u);
     st16(object + 258u, 0u);
     st16(object + 96u, 0u);
     st32(object + 100u, 0u);
     st32(object + 104u, 0u);
     cost(c, 9);
-    st32(object + 108u, 0x3F800000u);
+    st32(object + 108u, f32(1.0f));
     return return_nothing(c);
 }
 
@@ -400,7 +400,7 @@ bool scale_from_flag_bits_003AACE0(Cpu &c) {
 // original, que la recalcula antes de cada guardado).
 template <std::size_t N>
 bool store_float_table(Cpu &c, std::uint32_t at, const std::uint32_t (&values)[N], std::uint32_t high, int total) {
-    for (std::size_t i = 0; i < N; ++i) st32(at + static_cast<std::uint32_t>(4u * i), values[i]);
+    for (std::size_t i = 0; i < N; ++i) st32(at + u32(4u * i), values[i]);
     li(c, v1, high);
     cost(c, total);
     return return_nothing(c);
@@ -533,9 +533,9 @@ bool flag_scale_byte_1_2(Cpu &c) {
 // en lo que hace.
 bool clear_buffer_80_17_words_0038FF30(Cpu &c) {
     const std::uint32_t self = argument(c, 0);
-    st16(self + 76u, static_cast<std::uint16_t>(c.r[a1].w[0]));
+    st16(self + 76u, u16(c.r[a1].w[0]));
     c.r[a3].d[0] = 0u;
-    st16(self + 86u, static_cast<std::uint16_t>(c.r[a2].w[0]));
+    st16(self + 86u, u16(c.r[a2].w[0]));
     c.r[a2].d[0] = 0u;
     cost(c, 4);
     for (;;) {
@@ -607,9 +607,9 @@ bool copy_points_480160(Cpu &c) {
 bool twelve_marked_ids_47a748(Cpu &c) {
     constexpr std::uint32_t kList = 0x00480000u - 22712u;
     constexpr std::uint32_t kAlwaysCounted = 24u;
-    const auto next_id = [&c]() { c.r[v0].sd[0] = static_cast<std::int8_t>(ld8(c.r[t1].w[0])); };
+    const auto next_id = [&c]() { c.r[v0].sd[0] = i8(ld8(c.r[t1].w[0])); };
     li(c, t0, 0xFFFFFFFFu);
-    c.r[v0].sd[0] = static_cast<std::int8_t>(ld8(kList));
+    c.r[v0].sd[0] = i8(ld8(kList));
     c.r[t2].d[0] = 0u;
     cost(c, 5);
     if (c.r[v0].sd[0] != -1) {
@@ -635,7 +635,7 @@ bool twelve_marked_ids_47a748(Cpu &c) {
             cost(c, 2);
             if (c.r[v0].d[0] != 0u) {
                 li(c, v0, c.r[t2].w[0] + 1u);
-                c.r[t2].sd[0] = static_cast<std::int8_t>(c.r[v0].w[0]);
+                c.r[t2].sd[0] = i8(c.r[v0].w[0]);
                 cost(c, 3);
             }
             li(c, t1, c.r[t1].w[0] + 1u);
@@ -645,7 +645,7 @@ bool twelve_marked_ids_47a748(Cpu &c) {
             if (cut_point(c, 0x00379990u)) return true;
         }
     }
-    c.r[v0].d[0] = static_cast<std::int8_t>(c.r[t2].w[0]) < 12 ? 0u : 1u;
+    c.r[v0].d[0] = i8(c.r[t2].w[0]) < 12 ? 0u : 1u;
     cost(c, 5);
     return return_nothing(c);
 }
@@ -661,10 +661,10 @@ bool scale_pair_by_flags_00379800(Cpu &c) {
     c.r[a1].d[0] = flags & 0xFFu;
     c.r[a3].d[0] = (flags >> 8) & 0xFFu;
     c.r[a2].d[0] = (flags >> 16) & 0xFFu;
-    st8(self + 14u, static_cast<std::uint8_t>(c.r[a1].w[0]));
-    st8(self + 15u, static_cast<std::uint8_t>(c.r[a3].w[0]));
-    st8(self + 16u, static_cast<std::uint8_t>(c.r[a2].w[0]));
-    c.f[1] = 0x3F800000u;
+    st8(self + 14u, u8(c.r[a1].w[0]));
+    st8(self + 15u, u8(c.r[a3].w[0]));
+    st8(self + 16u, u8(c.r[a2].w[0]));
+    c.f[1] = f32(1.0f);
     constexpr std::uint32_t kScales[3][2] = {{1u, 0x3FA00000u}, {2u, 0x3FC00000u}, {4u, 0x40000000u}};
     std::int32_t test_cost = 13;
     for (const auto &scale : kScales) {
@@ -705,7 +705,7 @@ bool entry_in_range_3780d0(Cpu &c) {
         cost(c, cycles);
         return return_nothing(c);
     };
-    c.r[v1].sd[0] = static_cast<std::int16_t>(ld16(entry));
+    c.r[v1].sd[0] = i16(ld16(entry));
     c.r[v0].d[0] = c.r[v1].sd[0] < -1 ? 1u : 0u;
     cost(c, 4);
     if (c.r[v1].sd[0] < -1) return reject(4);
@@ -802,8 +802,8 @@ static void apply_variant_flag_3783d0(Cpu &c, std::uint32_t n) {
 // Confianza: alta en lo que hace.
 bool table_value_003783D0(Cpu &c) {
     constexpr std::uint32_t kTable = 0x00480000u - 22256u;
-    const std::int16_t index = static_cast<std::int16_t>(ld16(c.r[a0].w[0]));
-    li(c, v1, static_cast<std::uint32_t>(static_cast<std::int32_t>(index)) << 1);
+    const std::int16_t index = i16(ld16(c.r[a0].w[0]));
+    li(c, v1, u32(i32(index)) << 1);
     c.r[v0].d[0] = ld16(kTable + c.r[v1].w[0]);
     cost(c, 7);
     if (c.r[a1].d[0] != 0u) {
@@ -832,7 +832,7 @@ static void sequence_entry_3c28f0(Cpu &c) {
 static void advance_sequence_index_3c28f0(Cpu &c) {
     li(c, v1, ld16(c.r[a0].w[0]) + 1u);
     cost(c, 4);
-    st16(c.r[a0].w[0], static_cast<std::uint16_t>(c.r[v1].w[0]));
+    st16(c.r[a0].w[0], u16(c.r[v1].w[0]));
 }
 
 // FUN_003C28F0: compara a1 y a2 (u16) con la secuencia de pares u16 en [a0 + 4]

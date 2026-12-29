@@ -16,7 +16,7 @@ namespace {
 using interp::Vec3;
 using platform::Vertex;
 
-constexpr double kVideoFrame = 0.02;  // PAL
+constexpr double kVideoFrame = 0.02;  // segundos por cuadro, PAL (50 Hz)
 constexpr double kLongestGap = 0.5;   // las pausas de la grabación se acortan a esto
 
 struct Color {
@@ -38,6 +38,7 @@ void box(std::vector<Vertex> &out, const interp::Mat4 &world, Vec3 low, Vec3 hig
 
 // La proyección del juego es 1 / (2 tan) en vertical (F-0142); acá se usa la mitad del campo visual con la proporción de la ventana.
 platform::Matrix projection(float half_fov, float aspect) {
+    // MOD-HOOK: planos de recorte cercano y lejano del visor, en unidades del juego; half_fov en radianes.
     const float y = 1 / std::tan(half_fov), near = 2, far = 4000;
     return {{{y / aspect, 0, 0, 0}, {0, -y, 0, 0}, {0, 0, far / (far - near), 1}, {0, 0, -near * far / (far - near), 0}}};
 }
@@ -128,13 +129,15 @@ int platform_main(int argc, char **argv) {
                     solid.clear();
                     const Vec3 middle = (interp::row(f.state.fighters[0].world, 3) + interp::row(f.state.fighters[1].world, 3)) * 0.5f;
                     const float cx = std::round(middle.x / 10) * 10, cz = std::round(middle.z / 10) * 10;
+                    // Piso: lineas cada 10 unidades hasta 200 a cada lado, una de cada cinco mas clara.
                     for (int i = -20; i <= 20; ++i) {
                         const Color c = i % 5 ? Color{46, 54, 92} : Color{80, 92, 150};
                         const float d = static_cast<float>(i) * 10;
                         lines.push_back(at({cx + d, 0, cz - 200}, c)), lines.push_back(at({cx + d, 0, cz + 200}, c));
                         lines.push_back(at({cx - 200, 0, cz + d}, c)), lines.push_back(at({cx + 200, 0, cz + d}, c));
                     }
-                    constexpr Color tones[2] = {{232, 96, 96}, {92, 180, 240}};
+                    // MOD-HOOK: color y cajas de cada luchador (cuerpo, cabeza y nariz) en el visor.
+                    constexpr Color tones[2] ={{232, 96, 96}, {92, 180, 240}};
                     for (std::size_t i = 0; i < 2; ++i) {
                         if (!f.state.fighters[i].address) continue;
                         const interp::Mat4 &world = f.state.fighters[i].world;

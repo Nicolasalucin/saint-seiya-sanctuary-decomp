@@ -9,7 +9,11 @@ namespace net {
 namespace {
 
 constexpr std::uint32_t kMagic = 0x424C5353;  // "SSLB": nunca se confunde con Session ("SSON") ni con STUN
+// MOD-HOOK: subir kVersion al cambiar cualquier paquete; kAuto es el byte de "retraso segun el ping".
 constexpr std::uint8_t kVersion = 3, kAuto = 0xFF;  // 2: room y go llevan tambien team y revives
+constexpr int kMostPackets = 256;                   // lecturas por poll(): una inundacion no traba el cuadro
+constexpr int kByes = 3;                            // copias de la despedida, por si alguna se pierde
+constexpr int kMostRtt = 5;                         // segundos; una medida mayor se descarta
 
 // seek: busqueda por difusion. offer: la sala la contesta. join: quien se une, cada kEvery. room: el anfitrion, cada kEvery.
 // punch: para abrir el NAT del anfitrion hacia el otro, no se contesta. go: empieza la pelea. leave: se fue.
@@ -87,7 +91,7 @@ void Lobby::send_bye(const Address &to, std::uint32_t nonce, End why) {
 void Lobby::leave() {
     if (stage_ == Stage::ended) return;
     if (hosting_ ? rival() : true)
-        for (int i = 0; i < 3; ++i) send_bye(peer_, nonce_, End::left);  // sin respuesta: si se pierden, el otro corta por tiempo
+        for (int i = 0; i < kByes; ++i) send_bye(peer_, nonce_, End::left);  // sin respuesta: si se pierden, el otro corta por tiempo
     stage_ = Stage::ended, end_ = End::none;
 }
 
@@ -103,7 +107,8 @@ void Lobby::heard(std::uint32_t time, std::uint32_t echo, double now) {
     their_time_ = time, their_time_at_ = now;
     if (!echo) return;
     const double rtt = static_cast<double>(stamp(now) - echo) * 1e-6;
-    if (rtt >= 0 && rtt < 5) rtt_ = rtt_ ? rtt_ * 0.8 + rtt * 0.2 : rtt;
+    // Promedio suavizado: cada medida nueva pesa 1/5.
+    if (rtt >= 0 && rtt < kMostRtt) rtt_ =rtt_ ? rtt_ * 0.8 + rtt * 0.2 : rtt;
 }
 
 void Lobby::send_join(double now) {
@@ -143,7 +148,7 @@ void Lobby::poll(double now) {
     if (stage_ == Stage::ended || stage_ == Stage::started) return;  // empezada, el puerto es de la Session
     Address from;
     std::vector<std::uint8_t> data;
-    for (int i = 0; i < 256 && stage_ != Stage::ended && stage_ != Stage::started && link_.receive(from, data); ++i)
+    for (int i = 0; i < kMostPackets && stage_ != Stage::ended &&stage_ != Stage::started && link_.receive(from, data); ++i)
         receive(from, data, now);
     if (stage_ == Stage::ended || stage_ == Stage::started) return;
 
@@ -280,7 +285,7 @@ Seeker::Seeker(Link &link, std::uint64_t build, std::uint16_t port, double now)
 void Seeker::poll(double now) {
     Address from;
     std::vector<std::uint8_t> data;
-    for (int i = 0; i < 256 && link_.receive(from, data); ++i) {
+    for (int i = 0; i < kMostPackets && link_.receive(from, data); ++i) {
         ByteReader r(data);
         if (r.u32() != kMagic || r.u8() != kVersion || r.u8() != k_offer) continue;
         const std::uint32_t nonce = r.u32();

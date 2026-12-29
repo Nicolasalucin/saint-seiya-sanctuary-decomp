@@ -39,7 +39,7 @@ bool return_nothing(Cpu &c) { return leave(c); }
 // Devuelve a0 tal cual (los 64 bits): asi terminan los constructores y los inicializadores.
 bool return_self(Cpu &c) { return return_unsigned(c, c.r[a0].d[0]); }
 // El combate en curso: puntero global en gp-28968 (la traduccion lo lee asi en las funciones de combate).
-std::uint32_t current_combat(const Cpu &c) { return ld32(reg(c, gp) - 28968u); }
+std::uint32_t current_combat(const Cpu &c) { return ld32(reg(c, gp) - gp_::puntero_combate); }
 
 // Accesores de dos instrucciones (lote 3): muchos metodos del juego solo leen o escriben un campo de a0. El desplazamiento va
 // como parametro; el nombre del campo, en el comentario del case cuando se sabe.
@@ -67,7 +67,7 @@ bool set_word(Cpu &c, std::uint32_t offset) {
     return return_nothing(c);
 }
 bool set_u16(Cpu &c, std::uint32_t offset) {
-    st16(argument(c, 0) + offset, static_cast<std::uint16_t>(argument(c, 1)));
+    st16(argument(c, 0) + offset, u16(argument(c, 1)));
     cost(c, 2);
     return return_nothing(c);
 }
@@ -104,8 +104,8 @@ bool set_two_words_0_4(Cpu &c) {  // [a0] = a1, [a0+4] = a2
     return return_nothing(c);
 }
 bool clear_globals_004EE02C(Cpu &c) {  // media palabra en gp-29124 y palabra en gp-29120
-    st16(reg(c, gp) - 29124u, 0u);
-    st32(reg(c, gp) - 29120u, 0u);
+    st16(reg(c, gp) - gp_::contador_usos_recurso_texto, 0u);
+    st32(reg(c, gp) - gp_::puntero_texturas_ventana_texto, 0u);
     cost(c, 3);
     return return_nothing(c);
 }
@@ -124,7 +124,7 @@ bool get_global_004068B8(Cpu &c) {  // deja 0x00400000 en v1
 }
 bool get_global_gp_28652(Cpu &c) {
     cost(c, 2);
-    return return_word(c, ld32(reg(c, gp) - 28652u));
+    return return_word(c, ld32(reg(c, gp) - gp_::puntero_raiz_nodos_corrutina));
 }
 bool is_equal_14072(Cpu &c) {  // a1 == 14072, comparando los 64 bits
     const std::uint64_t value = c.r[a1].d[0];
@@ -200,7 +200,7 @@ bool is_word_not_zero(Cpu &c) {
     return return_unsigned(c, value != 0u ? 1u : 0u);
 }
 bool is_at_least_6175(Cpu &c) {
-    const bool below = static_cast<std::int64_t>(c.r[a0].d[0]) < 6175;
+    const bool below = i64(c.r[a0].d[0]) < 6175;
     cost(c, 3);
     return return_unsigned(c, below ? 0u : 1u);
 }
@@ -222,8 +222,8 @@ bool set_global_double_00407068(Cpu &c) {
 }
 bool set_two_bytes_36_37(Cpu &c) {
     const std::uint32_t object = argument(c, 0);
-    st8(object + 36u, static_cast<std::uint8_t>(argument(c, 1)));
-    st8(object + 37u, static_cast<std::uint8_t>(argument(c, 2)));
+    st8(object + 36u, u8(argument(c, 1)));
+    st8(object + 37u, u8(argument(c, 2)));
     cost(c, 3);
     return return_nothing(c);
 }
@@ -341,9 +341,9 @@ bool set_pair_at_96(Cpu &c) {  // a0 += 96; [a0+4] = a2; [a0] = a1
 }
 bool or_into_word_140(Cpu &c) {  // v1 = [a0+140] | a1; [a0+140] = v1
     const std::uint32_t object = argument(c, 0);
-    const std::uint64_t value = static_cast<std::uint64_t>(static_cast<std::int64_t>(static_cast<std::int32_t>(ld32(object + 140u)))) | c.r[a1].d[0];
+    const std::uint64_t value = u64(i64(i32(ld32(object + 140u)))) | c.r[a1].d[0];
     c.r[v1].d[0] = value;
-    st32(object + 140u, static_cast<std::uint32_t>(value));
+    st32(object + 140u, u32(value));
     cost(c, 4);
     return return_nothing(c);
 }
@@ -356,7 +356,7 @@ bool invert_word_16(Cpu &c) {  // v1 = ~[a0+16]; [a0+16] = v1
     return return_nothing(c);
 }
 bool store_sign_extended_80(Cpu &c) {  // v1 = (int32)a1; [a0+80] = v1 (64 bits)
-    const std::uint64_t value = static_cast<std::uint64_t>(static_cast<std::int64_t>(static_cast<std::int32_t>(argument(c, 1))));
+    const std::uint64_t value = u64(i64(i32(argument(c, 1))));
     c.r[v1].d[0] = value;
     st64(argument(c, 0) + 80u, value);
     cost(c, 4);
@@ -401,7 +401,7 @@ bool copy_two_doublewords(Cpu &c, std::uint32_t first, std::uint32_t second) {
 }
 bool set_four_words_0_4_8_12(Cpu &c) {  // [a0+12] = t0; [a0] = a1; [a0+4] = a2; [a0+8] = a3
     const std::uint32_t object = argument(c, 0);
-    st32(object + 12u, static_cast<std::uint32_t>(c.r[t0].d[0]));
+    st32(object + 12u, u32(c.r[t0].d[0]));
     st32(object, argument(c, 1));
     st32(object + 4u, argument(c, 2));
     st32(object + 8u, argument(c, 3));
@@ -428,9 +428,9 @@ bool set_one_and_two_words(Cpu &c) {  // v0 = 1; [a0+8] = a2; [a0] = 1; [a0+4] =
 bool set_three_bytes_at_20(Cpu &c) {  // a0 += 20; [a0+2] = a3; [a0] = a1; [a0+1] = a2
     const std::uint32_t object = argument(c, 0) + 20u;
     li(c, a0, object);
-    st8(object + 2u, static_cast<std::uint8_t>(argument(c, 3)));
-    st8(object, static_cast<std::uint8_t>(argument(c, 1)));
-    st8(object + 1u, static_cast<std::uint8_t>(argument(c, 2)));
+    st8(object + 2u, u8(argument(c, 3)));
+    st8(object, u8(argument(c, 1)));
+    st8(object + 1u, u8(argument(c, 2)));
     cost(c, 5);
     return return_nothing(c);
 }
@@ -496,8 +496,8 @@ bool combine_words_16_shifted_12(Cpu &c) {  // v1 = [a0+16] << 8; v0 = v1 | [a0+
     const std::uint32_t high = ld32(object + 16u) << 8;
     const std::uint32_t low = ld32(object + 12u);
     li(c, v1, high);
-    const std::uint64_t value = static_cast<std::uint64_t>(static_cast<std::int64_t>(static_cast<std::int32_t>(high))) |
-                                static_cast<std::uint64_t>(static_cast<std::int64_t>(static_cast<std::int32_t>(low)));
+    const std::uint64_t value = u64(i64(i32(high))) |
+                                u64(i64(i32(low)));
     cost(c, 5);
     return return_unsigned(c, value);
 }
@@ -535,8 +535,8 @@ bool init_vector_zero_zero_zero_one(Cpu &c) {  // [a0] = [a0+4] = [a0+8] = 0; [a
     st32(object, 0u);
     st32(object + 4u, 0u);
     st32(object + 8u, 0u);
-    st32(object + 12u, 0x3F800000u);
-    li(c, v1, 0x3F800000u);
+    st32(object + 12u, f32(1.0f));
+    li(c, v1, f32(1.0f));
     cost(c, 7);
     move(c, v0, a0);
     return return_nothing(c);
@@ -574,7 +574,7 @@ bool clear_four_halfwords(Cpu &c) {  // [a0], [a0+2], [a0+4], [a0+6] = 0 (halfwo
 }
 bool or_signed_into_doubleword_32(Cpu &c) {  // v1 = [a0+32] | sign-extended a1; [a0+32] = v1
     const std::uint32_t object = argument(c, 0);
-    const std::uint64_t extended = static_cast<std::uint64_t>(static_cast<std::int64_t>(static_cast<std::int32_t>(argument(c, 1))));
+    const std::uint64_t extended = u64(i64(i32(argument(c, 1))));
     const std::uint64_t value = ld64(object + 32u) | extended;
     c.r[v1].d[0] = value;
     st64(object + 32u, value);
@@ -595,8 +595,8 @@ bool copy_word_and_halfwords_6(Cpu &c) {  // [a0] = [a1]; [a0+4] = h[a1+4]; [a0+
     const std::uint32_t high = ld16(source + 6u);
     li(c, v1, high);
     st32(destination, word);
-    st16(destination + 4u, static_cast<std::uint16_t>(low));
-    st16(destination + 6u, static_cast<std::uint16_t>(high));
+    st16(destination + 4u, u16(low));
+    st16(destination + 6u, u16(high));
     cost(c, 8);
     move(c, v0, a0);
     return return_nothing(c);
@@ -675,7 +675,7 @@ bool extract_field_53_indirect_36(Cpu &c) {  // v0 = ((doubleword [[a0+36]] << 6
 }
 bool or_signed_into_indirect_16(Cpu &c) {  // v1 = [[a0+36]+16] | sign-extended a1; [[a0+36]+16] = v1
     const std::uint32_t target = ld32(argument(c, 0) + 36u);
-    const std::uint64_t extended = static_cast<std::uint64_t>(static_cast<std::int64_t>(static_cast<std::int32_t>(argument(c, 1))));
+    const std::uint64_t extended = u64(i64(i32(argument(c, 1))));
     const std::uint64_t value = ld64(target + 16u) | extended;
     c.r[v1].d[0] = value;
     st64(target + 16u, value);
@@ -684,7 +684,7 @@ bool or_signed_into_indirect_16(Cpu &c) {  // v1 = [[a0+36]+16] | sign-extended 
 }
 bool and_not_signed_into_doubleword_32(Cpu &c) {  // v1 = [a0+32] & sign-extended ~a1; [a0+32] = v1
     const std::uint32_t object = argument(c, 0);
-    const std::uint64_t mask = static_cast<std::uint64_t>(static_cast<std::int64_t>(static_cast<std::int32_t>(~argument(c, 1))));
+    const std::uint64_t mask = u64(i64(i32(~argument(c, 1))));
     const std::uint64_t value = ld64(object + 32u) & mask;
     c.r[v1].d[0] = value;
     st64(object + 32u, value);
@@ -724,11 +724,11 @@ bool init_minus_three_one(Cpu &c) {  // [a0+8] = -3; [a0+12] = 1; [a0] = [a0+4] 
 bool init_four_ones_and_zero_16(Cpu &c) {  // [a0+16] = 0; [a0..a0+12] = 1.0f; v1 = 1.0f; v0 = a0
     const std::uint32_t object = argument(c, 0);
     st32(object + 16u, 0u);
-    st32(object, 0x3F800000u);
-    st32(object + 4u, 0x3F800000u);
-    st32(object + 8u, 0x3F800000u);
-    st32(object + 12u, 0x3F800000u);
-    li(c, v1, 0x3F800000u);
+    st32(object, f32(1.0f));
+    st32(object + 4u, f32(1.0f));
+    st32(object + 8u, f32(1.0f));
+    st32(object + 12u, f32(1.0f));
+    li(c, v1, f32(1.0f));
     cost(c, 8);
     move(c, v0, a0);
     return return_nothing(c);
@@ -745,7 +745,7 @@ bool init_three_zero_vtable_4CBF78(Cpu &c) {  // [a0] = [a0+4] = [a0+8] = 0; [a0
 }
 bool and_not_signed_into_indirect_16(Cpu &c) {  // v1 = [[a0+36]+16] & sign-extended ~a1; [[a0+36]+16] = v1
     const std::uint32_t target = ld32(argument(c, 0) + 36u);
-    const std::uint64_t mask = static_cast<std::uint64_t>(static_cast<std::int64_t>(static_cast<std::int32_t>(~argument(c, 1))));
+    const std::uint64_t mask = u64(i64(i32(~argument(c, 1))));
     const std::uint64_t value = ld64(target + 16u) & mask;
     c.r[v1].d[0] = value;
     st64(target + 16u, value);
@@ -754,7 +754,7 @@ bool and_not_signed_into_indirect_16(Cpu &c) {  // v1 = [[a0+36]+16] & sign-exte
 }
 bool init_vtable_4B99F0_and_zeros(Cpu &c) {  // [a0+16] = 0x4B99F0; [a0] = [a0+4] = [a0+12] = 0; [a0+8] = 0 (byte); v0 = a0
     const std::uint32_t object = argument(c, 0);
-    st32(object + 16u, 0x004B99F0u);
+    st32(object + 16u, dato::tv_objeto_base_desmontable);
     st32(object, 0u);
     st32(object + 4u, 0u);
     st8(object + 8u, 0u);
@@ -776,8 +776,8 @@ bool copy_three_words_156_to_2352(Cpu &c) {  // [a0+2352..2360] = [a0+156..164];
     return return_word(c, third);
 }
 bool pack_doubleword_32_28_32(Cpu &c) {  // [a0] = (a1 << 32) | ((a2 << 32) >> 4) | (a3 & 0xFFFFFFFF)
-    const std::uint64_t high = static_cast<std::uint64_t>(argument(c, 1)) << 32;
-    const std::uint64_t middle = (static_cast<std::uint64_t>(argument(c, 2)) << 32) >> 4;
+    const std::uint64_t high = u64(argument(c, 1)) << 32;
+    const std::uint64_t middle = (u64(argument(c, 2)) << 32) >> 4;
     const std::uint64_t low = argument(c, 3);
     st64(argument(c, 0), high | middle | low);
     cost(c, 9);
@@ -793,7 +793,7 @@ bool leap_to(Cpu &c, std::uint32_t target, std::uint32_t count, std::uint32_t de
     cost(c, count);
     return tail(c, target, depth);
 }
-bool send_packet_after_header(Cpu &c, std::uint32_t bytes, std::uint32_t tag, std::uint32_t depth) {  // FUN_00325650(a1, objeto + 16, bytes, ...)
+bool send_packet_after_header(Cpu &c, std::uint32_t bytes, std::uint32_t tag, std::uint32_t depth) {  // packet_append_block_00325650(a1, objeto + 16, bytes, ...)
     move(c, v0, a0);
     li(c, a2, bytes);
     move(c, a0, a1);
@@ -803,7 +803,7 @@ bool send_packet_after_header(Cpu &c, std::uint32_t bytes, std::uint32_t tag, st
     c.r[t0].d[0] = c.r[v0].d[0] | (tag & 0xFu);
     return leave_to(c, 0x00325650u, 8, depth);
 }
-bool send_fixed_packet_479100(Cpu &c, std::uint32_t depth) {  // FUN_003255F0(a1, 0x479100, 32, ...)
+bool send_fixed_packet_479100(Cpu &c, std::uint32_t depth) {  // packet_append_dma_reference_tag_003255F0(a1, 0x479100, 32, ...)
     move(c, a0, a1);
     li(c, v0, 0x50000000u);
     li(c, a1, 0x00479100u);
@@ -895,8 +895,8 @@ bool address_by_byte(Cpu &c, std::uint32_t pointer_at, std::uint32_t byte_at, un
         return return_word(c, 0u);
     }
     li(c, v0, ld8(object + byte_at));
-    mmi::mult(c, 0, c.r[v0].w[0], static_cast<std::uint32_t>(argument(c, 1)));
-    set32(c.r[v0], static_cast<std::uint32_t>(c.lo.d[0]) << shift);
+    mmi::mult(c, 0, c.r[v0].w[0], u32(argument(c, 1)));
+    set32(c.r[v0], u32(c.lo.d[0]) << shift);
     set32(c.r[v0], base + c.r[v0].w[0]);
     cost(c, 9);
     return return_word(c, c.r[v0].w[0]);
@@ -992,7 +992,7 @@ bool clear_words_0_to_30(Cpu &c) {  // [a0..a0+27] = 0; [a0+28] = [a0+30] = 0 (m
     return return_nothing(c);
 }
 bool outside_minus_one_to_one(Cpu &c) {  // v0 = [a0] fuera de [-1, 1]; v1 = [a0] < -1
-    const std::int32_t value = static_cast<std::int32_t>(ld32(argument(c, 0)));
+    const std::int32_t value = i32(ld32(argument(c, 0)));
     const bool below = value < -1;
     li(c, v1, below ? 1u : 0u);
     if (value >= 2) {
@@ -1029,7 +1029,7 @@ bool take_from_run(Cpu &c) {  // [a0+8] -= a1; [a0] += [a0+4] * a1 + a2
     const std::uint32_t stride = ld32(object + 4u);
     const std::uint32_t base = ld32(object);
     mmi::mult(c, 0, argument(c, 1), stride);
-    set32(c.r[a3], static_cast<std::uint32_t>(c.lo.d[0]));
+    set32(c.r[a3], u32(c.lo.d[0]));
     const std::uint32_t left = ld32(object + 8u) - argument(c, 1);
     st32(object + 8u, left);
     set32(c.r[v1], base + c.r[a3].w[0] + argument(c, 2));
@@ -1059,7 +1059,7 @@ bool clear_three_quads(Cpu &c) {  // 48 bytes a cero desde a0, de a 16; bucle qu
         st32(at + 12u, 0u);
         set32(c.r[a0], at + 16u);
         cost(c, 7);
-        if (static_cast<std::int32_t>(c.r[v0].w[0]) < 0) break;
+        if (i32(c.r[v0].w[0]) < 0) break;
         if (cut_point(c, 0x002FB430u)) return true;
     }
     cost(c, 2);
@@ -1081,7 +1081,7 @@ bool thunk_this_minus(Cpu &c, std::uint32_t back, std::uint32_t target, std::uin
     set32(c.r[a0], argument(c, 0) - back);
     return leave_to(c, target, 2, depth);
 }
-bool thunk_adjusted_this_331010(Cpu &c, std::uint32_t depth) {  // FUN_00331010 con a0 - 704 + [a0+416]
+bool thunk_adjusted_this_331010(Cpu &c, std::uint32_t depth) {  // call_0014BAE0_unless_flag_00331010 con a0 - 704 + [a0+416]
     set32(c.r[t9], ld32(argument(c, 0) + 416u));
     set32(c.r[a0], argument(c, 0) - 704u + c.r[t9].w[0]);
     return leave_to(c, 0x00331010u, 4, depth);
@@ -1114,13 +1114,13 @@ bool read_slot_entry_68(Cpu &c) {  // [a2] = [[a0 + a1 * 68 + 7984]], o 0 si no 
 }
 bool init_identity_2x4(Cpu &c) {  // ceros con 1.0f en +12 y +28; v0 = a0
     const std::uint32_t object = argument(c, 0);
-    li(c, v1, 0x3F800000u);
+    li(c, v1, f32(1.0f));
     st32(object, 0u);
     st32(object + 4u, 0u);
     move(c, v0, a0);
     st32(object + 8u, 0u);
-    st32(object + 12u, 0x3F800000u);
-    st32(object + 28u, 0x3F800000u);
+    st32(object + 12u, f32(1.0f));
+    st32(object + 28u, f32(1.0f));
     st32(object + 16u, 0u);
     st32(object + 20u, 0u);
     st32(object + 24u, 0u);
@@ -1298,7 +1298,7 @@ bool fill_record_if_free(Cpu &c) {  // si [a0+8] == 0: guarda a1, a2, a3 y el by
     li(c, v0, 1);
     st32(argument(c, 0) + 4u, argument(c, 2));
     st32(argument(c, 0) + 8u, argument(c, 3));
-    st8(argument(c, 0) + 12u, static_cast<std::uint8_t>(c.r[t0].w[0]));
+    st8(argument(c, 0) + 12u, u8(c.r[t0].w[0]));
     cost(c, 10);
     return return_nothing(c);
 }
@@ -1334,7 +1334,7 @@ bool advance_counter_of_116_byte_record(Cpu &c) {  // r = a0 + 116 * a1 + 4888: 
 bool add_carry_into_high_word(Cpu &c) {  // v0 = (lo(a0) + (a1 < lo(a0))) << 32 | lo(a1)
     move(c, v0, a0);
     set32(c.r[v1], c.r[v0].w[0]);
-    c.r[v0].d[0] = static_cast<std::uint64_t>(c.r[v0].sd[0] >> 32);
+    c.r[v0].d[0] = u64(c.r[v0].sd[0] >> 32);
     c.r[v1].d[0] = c.r[a1].d[0] < c.r[v1].d[0] ? 1u : 0u;
     c.r[a1].d[0] = c.r[a1].w[0];
     c.r[v0].d[0] += c.r[v1].d[0];
@@ -1529,37 +1529,37 @@ bool texture_construct_0014D5C0(Cpu &c) {  // tabla 0x004BA228 en +60, palabras 
 }
 bool clamp_to_window(Cpu &c) {  // FUN_0030BCF8: con a1 < [a0+660] + [a0+664] devuelve esa suma; si no, a1 acotado o 0x7FFFFFFF
     const std::uint32_t object = argument(c, 0);
-    const std::int64_t value = static_cast<std::int64_t>(c.r[a1].d[0]);
+    const std::int64_t value = i64(c.r[a1].d[0]);
     move(c, a2, a1);
     const std::uint32_t start = ld32(object + 660u);
     const std::uint32_t first = start + ld32(object + 664u);
     const std::uint32_t second = start + ld32(object + 668u);
     set32(c.r[a1], second);
-    if (value < static_cast<std::int32_t>(first)) {
+    if (value < i32(first)) {
         set32(c.r[v1], first);
         set32(c.r[v0], first);
         cost(c, 11);
         return return_nothing(c);
     }
-    set32(c.r[v1], value < static_cast<std::int32_t>(second) ? second : 0x7FFFFFFFu);
+    set32(c.r[v1], value < i32(second) ? second : 0x7FFFFFFFu);
     move(c, v0, v1);
     cost(c, 15);
     return return_nothing(c);
 }
 bool accumulate_range_sample(Cpu &c) {  // FUN_0030D568: suma a1 en +0, minimo en +8, maximo en +16 y cuenta en +24
     const std::uint32_t object = argument(c, 0);
-    const std::int64_t value = static_cast<std::int64_t>(c.r[a1].d[0]);
-    std::int64_t low = static_cast<std::int64_t>(ld64(object + 8u));
-    std::int64_t high = static_cast<std::int64_t>(ld64(object + 16u));
-    const std::uint64_t sum = ld64(object) + static_cast<std::uint64_t>(value);
+    const std::int64_t value = i64(c.r[a1].d[0]);
+    std::int64_t low = i64(ld64(object + 8u));
+    std::int64_t high = i64(ld64(object + 16u));
+    const std::uint64_t sum = ld64(object) + u64(value);
     set32(c.r[v1], ld32(object + 24u) + 1u);
     c.r[v0].d[0] = high < value ? 1u : 0u;
     if (high < value) high = value;
     if (value < low) low = value;
     st32(object + 24u, c.r[v1].w[0]);
     st64(object, sum);
-    st64(object + 8u, static_cast<std::uint64_t>(low));
-    st64(object + 16u, static_cast<std::uint64_t>(high));
+    st64(object + 8u, u64(low));
+    st64(object + 16u, u64(high));
     cost(c, 15);
     return return_nothing(c);
 }
@@ -1624,7 +1624,7 @@ bool tile_is_opaque(Cpu &c) {  // FUN_0032F2C0: 1 si el bit 15 de la media palab
     const std::uint32_t paged = (ld16(object + 10u) >> 3) & 1u;
     const std::uint32_t width = ld16(object + 2u);
     mmi::mult(c, 0, paged, width);
-    set32(c.r[a2], static_cast<std::uint32_t>(c.lo.d[0]));
+    set32(c.r[a2], u32(c.lo.d[0]));
     set32(c.r[v1], ld32(object + 24u) + (c.r[a2].w[0] << 3));
     const std::uint32_t cell = ld16(c.r[v1].w[0] + (column << 3) + 6u);
     c.r[v0].d[0] = (cell & 0x8000u) != 0u ? 0u : 1u;
@@ -1639,7 +1639,7 @@ bool clear_entry_flags_001483E0(Cpu &c) {  // recorre los *(u16*)a0 elementos de
         cost(c, 5);
         return return_nothing(c);
     }
-    li(c, v1, static_cast<std::uint32_t>(ld16(list)));
+    li(c, v1, u32(ld16(list)));
     c.r[at].d[0] = c.r[v1].d[0] != 0u ? 1u : 0u;
     if (c.r[at].d[0] == 0u) {
         li(c, a1, 0u);
@@ -1652,7 +1652,7 @@ bool clear_entry_flags_001483E0(Cpu &c) {  // recorre los *(u16*)a0 elementos de
         set32(c.r[v1], c.r[a1].w[0] + 1u);
         st16(c.r[a2].w[0] + 70u, 0);
         li(c, a1, c.r[v1].w[0] & 0xFFFFu);
-        li(c, v1, static_cast<std::uint32_t>(ld16(list)));
+        li(c, v1, u32(ld16(list)));
         c.r[v1].d[0] = c.r[a1].sd[0] < c.r[v1].sd[0] ? 1u : 0u;
         const bool again = c.r[v1].d[0] != 0u;
         set32(c.r[a2], c.r[a2].w[0] + 96u);
@@ -1667,7 +1667,7 @@ bool find_terminator_002FF0D0(Cpu &c) {  // v0 = 1 si no hay byte distinto de ce
     li(c, a2, 0u);
     cost(c, 2);
     if (c.r[a1].sd[0] > 0) {
-        li(c, v1, static_cast<std::uint32_t>(ld8(c.r[a0].w[0])));
+        li(c, v1, u32(ld8(c.r[a0].w[0])));
         cost(c, 2);
         for (;;) {
             set32(c.r[a0], c.r[a0].w[0] + 1u);
@@ -1682,7 +1682,7 @@ bool find_terminator_002FF0D0(Cpu &c) {  // v0 = 1 si no hay byte distinto de ce
             c.r[v0].d[0] = c.r[a2].sd[0] < c.r[a1].sd[0] ? 1u : 0u;
             cost(c, 6);
             if (c.r[v0].d[0] == 0u) break;
-            li(c, v1, static_cast<std::uint32_t>(ld8(c.r[a0].w[0])));
+            li(c, v1, u32(ld8(c.r[a0].w[0])));
             if (cut_point(c, 0x002FF0E0u)) return true;
         }
     }
@@ -1731,13 +1731,13 @@ bool record_is_idle_0030A490(Cpu &c) {  // registro a1 de 116 bytes en a0+4928: 
     return return_word(c, result);
 }
 bool pack_record_doubleword(Cpu &c, unsigned third_shift, unsigned fourth_shift) {  // sd v1, 32(a0)
-    const std::uint64_t low = static_cast<std::uint64_t>(c.r[a1].w[0]);
-    const std::int64_t second = static_cast<std::int32_t>(c.r[a2].w[0]);
-    const std::int64_t third = static_cast<std::int32_t>(c.r[a3].w[0]);
-    c.r[t1].d[0] = static_cast<std::uint64_t>(static_cast<std::int64_t>(static_cast<std::int32_t>(low)));
-    c.r[a2].d[0] = c.r[t1].d[0] | (static_cast<std::uint64_t>(second) << 16);
-    c.r[a1].d[0] = (static_cast<std::uint64_t>(third) << third_shift) | c.r[a2].d[0];
-    c.r[v1].d[0] = (static_cast<std::uint64_t>(c.r[t0].w[0]) << fourth_shift) | c.r[a1].d[0];
+    const std::uint64_t low = u64(c.r[a1].w[0]);
+    const std::int64_t second = i32(c.r[a2].w[0]);
+    const std::int64_t third = i32(c.r[a3].w[0]);
+    c.r[t1].d[0] = u64(i64(i32(low)));
+    c.r[a2].d[0] = c.r[t1].d[0] | (u64(second) << 16);
+    c.r[a1].d[0] = (u64(third) << third_shift) | c.r[a2].d[0];
+    c.r[v1].d[0] = (u64(c.r[t0].w[0]) << fourth_shift) | c.r[a1].d[0];
     st64(argument(c, 0) + 32u, c.r[v1].d[0]);
     cost(c, 16);
     return return_nothing(c);
@@ -1745,12 +1745,12 @@ bool pack_record_doubleword(Cpu &c, unsigned third_shift, unsigned fourth_shift)
 // lote 47
 bool apply_to_current_entry_00150660(Cpu &c) {  // si +266 != 0: la entrada (u16 +264)-1 de la tabla en +272 recibe a1 en +128 y a1[4] en +96
     const std::uint32_t object = argument(c, 0);
-    li(c, v1, static_cast<std::uint32_t>(ld8(object + 266u)));
+    li(c, v1, u32(ld8(object + 266u)));
     if (c.r[v1].d[0] == 0u) {
         cost(c, 5);
         return return_nothing(c);
     }
-    li(c, a2, static_cast<std::uint32_t>(ld16(object + 264u)));
+    li(c, a2, u32(ld16(object + 264u)));
     set32(c.r[v1], ld32(object + 272u));
     li(c, a0, ((c.r[a2].w[0] - 1u) & 0xFFFFu) << 2);
     set32(c.r[v1], c.r[v1].w[0] + c.r[a0].w[0]);
@@ -1794,7 +1794,7 @@ bool classify_record_002FB500(Cpu &c) {  // -1 o 0 segun las palabras 4, 0, 8, 1
 bool find_slot_by_tag_0030F5C0(Cpu &c) {  // direccion de la ranura (64 bytes, desde +384) cuyo u8 en +24 es a1, o 0
     set32(c.r[v1], c.r[a0].w[0] + 384u);
     li(c, a3, 0u);
-    li(c, v0, static_cast<std::uint32_t>(ld8(c.r[v1].w[0] + 24u)));
+    li(c, v0, u32(ld8(c.r[v1].w[0] + 24u)));
     li(c, a2, 0u);
     cost(c, 5);
     for (;;) {
@@ -1814,7 +1814,7 @@ bool find_slot_by_tag_0030F5C0(Cpu &c) {  // direccion de la ranura (64 bytes, d
         cost(c, 4);
         if (end) break;
         set32(c.r[v1], c.r[v0].w[0] + 384u);
-        li(c, v0, static_cast<std::uint32_t>(ld8(c.r[v1].w[0] + 24u)));
+        li(c, v0, u32(ld8(c.r[v1].w[0] + 24u)));
         cost(c, 2);
     }
     c.r[v0].d[0] = c.r[a3].d[0];
@@ -2087,9 +2087,9 @@ bool word_at_index_003219E0(Cpu &c) {  // palabra a1 de la lista (a1 negativo cu
 }
 bool queue_dma_tag_003254B0(Cpu &c) {  // agrega 16 bytes a la lista en a0+32: etiqueta (direccion a1, a2/16 qwords) y 0x13000000
     const std::uint32_t object = argument(c, 0);
-    c.r[v1].d[0] = static_cast<std::uint64_t>(c.r[a1].w[0]);
+    c.r[v1].d[0] = u64(c.r[a1].w[0]);
     c.r[a3].d[0] = c.r[v1].d[0] << 32;
-    set32(c.r[v1], static_cast<std::uint32_t>(static_cast<std::int32_t>(c.r[a2].w[0]) >> 4));
+    set32(c.r[v1], u32(i32(c.r[a2].w[0]) >> 4));
     set32(c.r[a1], c.r[v1].w[0]);
     c.r[a2].d[0] = c.r[a3].d[0] | 0x50000000u | c.r[a1].d[0];
     set32(c.r[v1], ld32(object + 32u));
@@ -2105,17 +2105,17 @@ bool queue_dma_tag_003254B0(Cpu &c) {  // agrega 16 bytes a la lista en a0+32: e
 }
 bool construct_0013F640(Cpu &c) {  // tabla en +12, escala 1.0 en +20 y el resto a cero; devuelve a0
     const std::uint32_t object = argument(c, 0);
-    li(c, v0, 0x004B9A20u);
-    li(c, a1, 0x004B9A40u);
-    st32(object + 12u, 0x004B9A20u);
-    li(c, v1, 0x3F800000u);
+    li(c, v0, dato::tv_base_subobjeto_con_matriz);
+    li(c, a1, dato::tv_objeto_con_partes);
+    st32(object + 12u, dato::tv_base_subobjeto_con_matriz);
+    li(c, v1, f32(1.0f));
     st32(object, 0);
     c.r[v0].d[0] = c.r[a0].d[0];
     st32(object + 4u, 0);
     st32(object + 8u, 0);
-    st32(object + 12u, 0x004B9A40u);
+    st32(object + 12u, dato::tv_objeto_con_partes);
     st32(object + 16u, 0);
-    st32(object + 20u, 0x3F800000u);
+    st32(object + 20u, f32(1.0f));
     st32(object + 24u, 0);
     st32(object + 28u, 0);
     st32(object + 40u, 0);
@@ -2154,7 +2154,7 @@ bool sector_of_003064F0(Cpu &c) {  // sector de a1 dentro del bloque que describ
     set32(c.r[a0], c.r[v0].w[0] + 2047u);
     li(c, v1, c.r[v0].sd[0] < 0 ? 1u : 0u);
     if (c.r[v1].d[0] != 0u) c.r[v0].d[0] = c.r[a0].d[0];
-    set32(c.r[v0], static_cast<std::uint32_t>(static_cast<std::int32_t>(c.r[v0].w[0]) >> 11));
+    set32(c.r[v0], u32(i32(c.r[v0].w[0]) >> 11));
     cost(c, 19);
     return return_nothing(c);
 }
@@ -2187,7 +2187,7 @@ bool average_0030E4D0(Cpu &c) {  // promedio entero de las a0[16] palabras que e
 // lote 50
 bool merge_field_0031D610(Cpu &c) {  // copia al campo de bits 47..57 de la palabra doble +16 sus bits 47..57 OR a1
     const std::uint32_t object = c.r[a0].w[0];
-    c.r[a3].d[0] = static_cast<std::uint64_t>(static_cast<std::int64_t>(c.r[a1].sw[0]));
+    c.r[a3].d[0] = u64(i64(c.r[a1].sw[0]));
     c.r[a2].d[0] = ld64(object + 16u);
     c.r[v1].d[0] = 0xFC007FFFFFFFFFFFull;
     c.r[v1].d[0] &= c.r[a2].d[0];
@@ -2273,8 +2273,8 @@ bool copy_settings_00303710(Cpu &c) {  // vuelca a la estructura de a1 los campo
     st32(to + 24u, c.r[a2].w[0]);
     li(c, v0, ld8(from + 84u));
     st16(to + 30u, 0u);
-    set32(c.r[v0], static_cast<std::uint32_t>(static_cast<std::int8_t>(c.r[v0].w[0])));
-    st16(to + 28u, static_cast<std::uint16_t>(c.r[v0].w[0]));
+    set32(c.r[v0], u32(i8(c.r[v0].w[0])));
+    st16(to + 28u, u16(c.r[v0].w[0]));
     cost(c, 20);
     return return_nothing(c);
 }
@@ -2298,23 +2298,23 @@ bool direction_code_0030C5F8(Cpu &c) {  // 1 si +72 es 4, -4, 6 o -6; si no, dej
     return return_nothing(c);
 }
 // lote 51
-static std::uint64_t sext_word(std::uint64_t value) { return static_cast<std::uint64_t>(static_cast<std::int64_t>(static_cast<std::int32_t>(value))); }
+static std::uint64_t sext_word(std::uint64_t value) { return u64(i64(i32(value))); }
 bool construct_00316D30(Cpu &c) {  // tabla en +64, a1 en +48, ceros y 1.0 en +12, +28 y +44; devuelve el objeto
     const std::uint32_t object = c.r[a0].w[0];
     li(c, v0, 0x004CBE70u);
-    li(c, v1, 0x3F800000u);
+    li(c, v1, f32(1.0f));
     st32(object + 48u, c.r[a1].w[0]);
     st32(object + 64u, 0x004CBE70u);
     st32(object, 0u);
     c.r[v0].d[0] = c.r[a0].d[0];
     st32(object + 4u, 0u);
     st32(object + 8u, 0u);
-    st32(object + 12u, 0x3F800000u);
+    st32(object + 12u, f32(1.0f));
     st32(object + 16u, 0u);
     st32(object + 20u, 0u);
     st32(object + 24u, 0u);
-    st32(object + 28u, 0x3F800000u);
-    st32(object + 44u, 0x3F800000u);
+    st32(object + 28u, f32(1.0f));
+    st32(object + 44u, f32(1.0f));
     st32(object + 32u, 0u);
     st32(object + 36u, 0u);
     st32(object + 40u, 0u);
@@ -2462,7 +2462,7 @@ bool build_quad_0031D7D0(Cpu &c) {  // cuatro coordenadas (x,y,ancho,alto de a1)
     const std::uint32_t s = shift & 31u;
     const std::uint64_t left = wide(x << s), top = wide(y << s), right = wide((x + width) << s), bottom = wide((y + height) << s);
     const std::uint64_t high = top << 16, low = bottom << 16;
-    li(c, t0, static_cast<std::uint32_t>(right));
+    li(c, t0, u32(right));
     c.r[a2].d[0] = high;
     c.r[a3].d[0] = bottom;
     c.r[a1].d[0] = left | low;
@@ -2494,7 +2494,7 @@ bool compatible_00303CA8(Cpu &c) {  // segun el modo de *(a0+8120)+116: igualdad
         if (c.r[a1].d[0] != 2u) {
             c.r[v0].d[0] = c.r[a2].d[0];
             cost(c, 14);
-        } else if (static_cast<std::uint32_t>(c.r[a0].w[0] - 2u) < 2u) {
+        } else if (u32(c.r[a0].w[0] - 2u) < 2u) {
             li(c, a2, 1u);
             c.r[v0].d[0] = c.r[a2].d[0];
             cost(c, 19);
@@ -2507,11 +2507,11 @@ bool compatible_00303CA8(Cpu &c) {  // segun el modo de *(a0+8120)+116: igualdad
 }
 bool write_quadword_003255F0(Cpu &c) {  // escribe dos palabras dobles armadas con a1..a3 y t0 en *(a0+32) y avanza 16
     const std::uint32_t object = c.r[a0].w[0];
-    const std::uint64_t low = static_cast<std::uint32_t>(c.r[a1].w[0]);
+    const std::uint64_t low = u32(c.r[a1].w[0]);
     c.r[t1].d[0] = low << 32;
-    c.r[a2].d[0] = sext_word(static_cast<std::uint32_t>(static_cast<std::int32_t>(c.r[a2].w[0]) >> 4));
-    c.r[a1].d[0] = (static_cast<std::uint64_t>(static_cast<std::uint32_t>(c.r[t0].w[0])) << 32) |
-                   static_cast<std::uint32_t>(c.r[a3].w[0]);
+    c.r[a2].d[0] = sext_word(u32(i32(c.r[a2].w[0]) >> 4));
+    c.r[a1].d[0] = (u64(u32(c.r[t0].w[0])) << 32) |
+                   u32(c.r[a3].w[0]);
     c.r[a3].d[0] = c.r[t1].d[0] | 0x30000000ull;
     c.r[a2].d[0] |= c.r[a3].d[0];
     st64(ld32(object + 32u), c.r[a2].d[0]);
@@ -2608,7 +2608,7 @@ bool set_window_003168E0(Cpu &c) {  // guarda a1-a3 y t0-t1 y arma las tres etiq
     st32(object + 88u, small ? 0u : c.r[t1].w[0]);
     li(c, v1, 0x00480000u);
     li(c, a2, ld32(object + 72u));
-    li(c, a1, ld32(0x00478CF0u));
+    li(c, a1, ld32(dato::color_cero_por_defecto));
     li(c, a3, 0x14000000u);
     st32(object + 108u, 0u);
     c.r[a2].d[0] |= c.r[a3].d[0];
@@ -3041,9 +3041,26 @@ bool cut_point(Cpu &c, std::uint32_t resume) {
 
 }  // namespace clean
 
-#include "game/ai_cpu/ai_cpu_clean.cpp"
 #include "game/combat/combat_clean.cpp"
 #include "game/fighter/fighter_clean.cpp"
+#include "game/ai_cpu/ai_cpu_clean.cpp"
+#include "game/combat/combat_event_clean.cpp"
+#include "game/combat/combat_round_clean.cpp"
+#include "game/combat/combat_scene_clean.cpp"
+#include "game/combat/combat_stage_clean.cpp"
+#include "game/fighter/fighter_hit_clean.cpp"
+#include "game/fighter/fighter_contact_clean.cpp"
+#include "game/fighter/fighter_stagger_airborne_clean.cpp"
+#include "game/fighter/fighter_update_clean.cpp"
+#include "game/fighter/fighter_command_clean.cpp"
+#include "game/fighter/fighter_ground_clean.cpp"
+#include "game/fighter/fighter_setup_clean.cpp"
+#include "game/fighter/fighter_control_clean.cpp"
+#include "game/fighter/fighter_movement_clean.cpp"
+#include "game/fighter/fighter_script_clean.cpp"
+#include "game/fighter/fighter_push_clean.cpp"
+#include "game/fighter/fighter_effects_clean.cpp"
+#include "game/fighter/fighter_sound_clean.cpp"
 #include "game/stage/stage_clean.cpp"
 #include "game/ui_menu/ui_menu_clean.cpp"
 #include "game/core_engine/core_engine_clean.cpp"
@@ -3053,6 +3070,7 @@ bool cut_point(Cpu &c, std::uint32_t resume) {
 #include "game/audio/audio_clean.cpp"
 #include "game/formats_io/formats_io_clean.cpp"
 #include "game/math3d/math3d_clean.cpp"
+#include "game/camera/camera_fight_clean.cpp"
 #include "game/camera/camera_clean.cpp"
 #include "game/hud/hud_clean.cpp"
 
@@ -3062,9 +3080,9 @@ bool run_clean(Cpu *c, std::uint32_t pc, [[maybe_unused]] std::uint32_t depth = 
 #define CLEAN(call) return c ? (call) : true
     switch (pc) {
     // ai_cpu: copias de 56 bytes (lote 12)
-    case 0x0033F640u: CLEAN(clean::copy_56_bytes_from_a1(*c));
-    case 0x0033F980u: CLEAN(clean::copy_56_bytes_from_a1(*c));
-    case 0x0033AAD0u: CLEAN(clean::pack_14_floats_0033AAD0(*c));
+    case 0x0033F640u: CLEAN(clean::ai_parameters_copy_row(*c));
+    case 0x0033F980u: CLEAN(clean::ai_parameters_copy_row(*c));
+    case 0x0033AAD0u: CLEAN(clean::ai_parameters_pack_14_floats_0033AAD0(*c));
     // ai_cpu: valores de una fila de 14 parametros de la maquina (F-0149)
     case 0x0033AC20u: CLEAN(clean::ai_parameter_row_value(*c, 0));
     case 0x0033ABF0u: CLEAN(clean::ai_parameter_row_value(*c, 1));
@@ -3096,11 +3114,10 @@ bool run_clean(Cpu *c, std::uint32_t pc, [[maybe_unused]] std::uint32_t depth = 
     case 0x0027B930u: CLEAN(clean::combat_clear_words_2216_0027B930(*c));
     case 0x0027FE20u: CLEAN(clean::combat_count_2244_0027FE20(*c));
     case 0x0027A850u: CLEAN(clean::match_set_bytes_422_0027A850(*c));
-    case 0x00277CB0u: CLEAN(clean::combat_value_420_is_20(*c));
+    case 0x00277CB0u: CLEAN(clean::match_is_paused_00277CB0(*c));
     case 0x002A1730u: CLEAN(clean::combat_has_entrance_002A1730(*c));
     case 0x00292D00u: CLEAN(clean::fighter_big_bang_requested_00292D00(*c));
     case 0x002B0C30u: CLEAN(clean::object_if_84_clear(*c));
-    case 0x002B0A90u: CLEAN(clean::fighter_reset_rival_002B0A90(*c));
     case 0x00295660u: CLEAN(clean::record_reset_16(*c));
     case 0x0029E7B0u: CLEAN(clean::clear_three_bytes(*c));
     case 0x002B3D20u: CLEAN(clean::fighter_status_set_pair_118_002B3D20(*c));
@@ -3155,9 +3172,6 @@ bool run_clean(Cpu *c, std::uint32_t pc, [[maybe_unused]] std::uint32_t depth = 
     case 0x003BC850u: CLEAN(clean::clear_16_bytes_003BC850(*c));
     case 0x00292FD0u: CLEAN(clean::record_clear_4_to_16(*c));
     case 0x002B0BE0u: CLEAN(clean::index_92_plus_16_times_002B0BE0(*c));
-    case 0x002B3710u: CLEAN(clean::float_table_by_level(*c, 0x00470000u - 1456u));  // defense_factor_by_cosmo_level_002B3710
-    case 0x002B3730u: CLEAN(clean::float_table_by_level(*c, 0x00470000u - 1488u));  // attack_factor_by_cosmo_level_002B3730
-    case 0x002B3750u: CLEAN(clean::float_table_by_level(*c, 0x00470000u - 1520u));
     case 0x002A93F0u: CLEAN(clean::two_unit_w_vectors(*c, 0u, 16u));
     case 0x002A94C0u: CLEAN(clean::two_unit_w_vectors(*c, 32u, 64u));
     case 0x002A6950u: CLEAN(clean::fighter_is_alive_002A6950(*c));
@@ -3181,44 +3195,30 @@ bool run_clean(Cpu *c, std::uint32_t pc, [[maybe_unused]] std::uint32_t depth = 
     case 0x002B4520u: CLEAN(clean::cosmo_or_200(*c, estado_luchador::medidor, estado_luchador::cosmo));  // fighter_status_effective_cosmo_002B4520
     case 0x002B4550u: CLEAN(clean::cosmo_or_200(*c, estado_luchador::medidor, estado_luchador::cosmo));  // copia de la anterior
     case 0x002B36D0u: CLEAN(clean::thirty_times_capped_300_002B36D0(*c));
-    case 0x002B3770u: CLEAN(clean::float_table_46f9b0_or_one(*c));
     case 0x00296FA0u: CLEAN(clean::fighter_flags_and_action_200_00296FA0(*c));
     case 0x002B4810u: CLEAN(clean::fighter_status_tick_dead_time(*c));  // fighter_status_tick_dead_time_002B4810
     case 0x0033AC00u: CLEAN(clean::ai_lerp_0033AC00(*c));
     // lote 6
-    case 0x003B5340u: CLEAN(clean::active_record_add_to_8(*c));
     case 0x003B5370u: CLEAN(clean::record_reset_72(*c));
     case 0x0028A690u: CLEAN(clean::combat_opposite_team_0028A690(*c));
     case 0x001D7950u: CLEAN(clean::construct_4bfa10(*c));
-    case 0x0027B780u: CLEAN(clean::phase_one_and_772_is_4_or_3(*c));
-    case 0x00277CC0u: CLEAN(clean::phase_six_advance_420_00277CC0(*c));
-    case 0x0027F930u: CLEAN(clean::combat_scene_value_negative_0027F930(*c));
     case 0x002AAC90u: CLEAN(clean::unlocked_table_512e82(*c, 6u));
     case 0x002AACD0u: CLEAN(clean::unlocked_table_512e82(*c, 4u));
     case 0x002AAD10u: CLEAN(clean::unlocked_table_512e82(*c, 2u));
     case 0x002AAD50u: CLEAN(clean::unlocked_table_512e82(*c, 0u));
-    case 0x003B4FB0u: CLEAN(clean::active_record_add_float(*c, 60u, 64u));
-    case 0x003B5050u: CLEAN(clean::active_record_add_float(*c, 48u, 52u));
-    case 0x003B52A0u: CLEAN(clean::active_record_raise_20(*c));
     case 0x002B4740u: CLEAN(clean::fighter_status_hp_fraction_002B4740(*c));  // fighter_status_hp_fraction_002B4740
     case 0x002B47C0u: CLEAN(clean::fighter_status_dead_time_below_limit(*c));  // fighter_status_dead_time_below_limit_002B47C0
     case 0x002B3670u: CLEAN(clean::four_x_times_one_plus_ratio_50(*c));
-    case 0x002B3810u: CLEAN(clean::table_46fef0_row(*c));
-    case 0x00292F80u: CLEAN(clean::record_update_flag_12(*c));
+    case 0x00292F80u: CLEAN(clean::bba_charge_set_held_00292F80(*c));
     case 0x002B0A40u: CLEAN(clean::fighter_is_active_in_team_002B0A40(*c));
-    case 0x002B3860u: CLEAN(clean::gp_30272_halfword(*c));
     case 0x0033EF60u: CLEAN(clean::ai_choose_parameter_row_0033EF60(*c));
     // lote 7
     case 0x00289BF0u: CLEAN(clean::lerp_clamped_00289BF0(*c));
     case 0x002A9550u: CLEAN(clean::approach_zero_002A9550(*c));
-    case 0x002B37B0u: CLEAN(clean::character_u16_as_float_002B37B0(*c));
     case 0x002B4340u: CLEAN(clean::fighter_status_cosmo_level_reaches_470050(*c));
     case 0x002950D0u: CLEAN(clean::fighter_action_time_reaches_46fa68(*c));
     case 0x002B4220u: CLEAN(clean::fighter_status_gauge_will_fill(*c));  // fighter_status_gauge_will_fill_002B4220
-    case 0x003B4FF0u: CLEAN(clean::active_record_count(*c, 56u, 58u));
-    case 0x003B52D0u: CLEAN(clean::active_record_count(*c, 16u, 18u));
-    case 0x003B5150u: CLEAN(clean::active_record_count_kind_003B5150(*c));
-    case 0x0029C2C0u: CLEAN(clean::fighter_action_time_above_and_action_0029C2C0(*c));
+    case 0x0029C2C0u: CLEAN(clean::fighter_dash_can_become_run_0029C2C0(*c));
     // lote 8
     case 0x0033F6C0u: CLEAN(clean::copy_three_blocks_of_14_words_0033F6C0(*c));
     case 0x0033F820u: CLEAN(clean::lerp_14_floats_0033F820(*c));
@@ -3228,8 +3228,23 @@ bool run_clean(Cpu *c, std::uint32_t pc, [[maybe_unused]] std::uint32_t depth = 
     case 0x002B4670u: CLEAN(clean::fighter_status_compare_score_002B4670(*c));
     case 0x0028F1F0u: CLEAN(clean::store_in_slot_for_kind_0028F1F0(*c));
     // lote 9 (sesion b2): funciones con un punto de corte (clean::cut_point)
-    case 0x0033ACF0u: CLEAN(clean::store_clamped_unit_184_0033ACF0(*c));
-    case 0x00281DC0u: CLEAN(clean::words_1992_1996_both_zero_00281DC0(*c));
+    case 0x0033ACF0u: CLEAN(clean::ai_control_store_clamped_unit_184_0033ACF0(*c));
+    case 0x0033E9D0u: CLEAN(clean::ai_control_distance_to_0033E9D0(*c, depth));
+    case 0x0033F240u: CLEAN(clean::ai_classify_code_into_three_classes_0033F240(*c));
+    case 0x0033B880u: CLEAN(clean::ai_control_try_special_0033B880(*c, depth));
+    case 0x0033C310u: CLEAN(clean::ai_normalize_eight_weights_to_one_0033C310(*c, depth));
+    case 0x0033D720u: CLEAN(clean::ai_control_try_dash_0033D720(*c, depth));
+    case 0x0033E630u: CLEAN(clean::ai_control_try_walk_0033E630(*c, depth));
+    case 0x0033DA80u: CLEAN(clean::ai_control_try_sidestep_0033DA80(*c, depth));
+    case 0x0049B460u: CLEAN(clean::ai_parameters_build_default_tables_0049B460(*c, depth));
+    case 0x0033CFA0u: CLEAN(clean::ai_control_try_guard_0033CFA0(*c, depth));
+    case 0x00338D60u: CLEAN(clean::ai_score_danger_00338D60(*c, depth));
+    case 0x00338890u: CLEAN(clean::ai_score_opening_00338890(*c, depth));
+    case 0x0033BE90u: CLEAN(clean::ai_control_pick_attack_0033BE90(*c, depth));
+    case 0x0033AE50u: CLEAN(clean::ai_control_try_big_bang_attack_0033AE50(*c, depth));
+    case 0x0033A6E0u: CLEAN(clean::ai_control_load_parameters_0033A6E0(*c, depth));
+    case 0x0033EA50u: CLEAN(clean::ai_control_face_target_0033EA50(*c, depth));
+    case 0x00339240u: CLEAN(clean::ai_threat_evaluate_00339240(*c, depth));
     case 0x003B2DB0u: CLEAN(clean::record_setup_64_to_72(*c));
     case 0x003B50C0u: CLEAN(clean::active_record_set_u16(*c, 42u, 0x003B50C0u));
     case 0x003B50F0u: CLEAN(clean::active_record_set_u16(*c, 40u, 0x003B50F0u));
@@ -3238,25 +3253,12 @@ bool run_clean(Cpu *c, std::uint32_t pc, [[maybe_unused]] std::uint32_t depth = 
     case 0x003B5090u: CLEAN(clean::active_record_add_float_44(*c));
     case 0x003B5120u: CLEAN(clean::active_record_increment_38(*c));
     case 0x0028FBF0u: CLEAN(clean::history_push_u16_0028FBF0(*c));
-    case 0x0028A4C0u: CLEAN(clean::team_find_fighter_slot_0028A4C0(*c));
-    case 0x003B53E0u: CLEAN(clean::count_leading_floats(*c, false, 0x003B53E8u));
-    case 0x003B5480u: CLEAN(clean::count_leading_floats(*c, true, 0x003B5488u));
-    case 0x003B5430u: CLEAN(clean::count_leading_u16_below_003B5430(*c));
     case 0x0027C610u: CLEAN(clean::battle_start_run_intro_phase_0027C610(*c));
-    case 0x002A4B50u: CLEAN(clean::fighter_raise_invulnerable_time_002A4B50(*c));
-    case 0x0028BCA0u: CLEAN(clean::clear_half_508_of_202_objects_0028BCA0(*c));
     case 0x002B3CE0u: CLEAN(clean::fighter_status_set_effect_002B3CE0(*c));  // fighter_status_set_effect_002B3CE0
-    case 0x0028FC40u: CLEAN(clean::clear_60_halves_and_count(*c, 0x0028FC44u));
-    case 0x003BC7F0u: CLEAN(clean::load_value_by_id_from_table_003BC7F0(*c));
     case 0x002B3C70u: CLEAN(clean::step_effect_timers(*c));
-    case 0x0028D1E0u: CLEAN(clean::write_14_entry_bytes_0028D1E0(*c));
-    case 0x0028CC50u: CLEAN(clean::any_entry_half_is_1_or_2_0028CC50(*c));
     case 0x00292140u: CLEAN(clean::set_flag_32_in_children_00292140(*c));
     case 0x002921C0u: CLEAN(clean::set_flag_16_in_children_002921C0(*c));
     case 0x0028BCE0u: CLEAN(clean::remove_object_from_202_table_0028BCE0(*c));
-    case 0x0028BE40u: CLEAN(clean::clear_202_words_and_count_0028BE40(*c));
-    case 0x0028BEA0u: CLEAN(clean::clear_202_words_and_count_return_self_0028BEA0(*c));
-    case 0x0028FB70u: CLEAN(clean::clear_60_halves_and_count(*c, 0x0028FB74u));
     case 0x002B4270u: CLEAN(clean::step_timer_288(*c));
     // lote pc2-1 (stage): metodos de dos instrucciones; a0 sin tipo conocido
     case 0x00164710u: CLEAN(clean::get_u8(*c, 378u));
@@ -3400,7 +3402,7 @@ bool run_clean(Cpu *c, std::uint32_t pc, [[maybe_unused]] std::uint32_t depth = 
     case 0x00261DA0u: CLEAN(clean::return_zero_float(*c));
     case 0x00261DE0u: CLEAN(clean::return_zero_float(*c));
     case 0x0025D620u: CLEAN(clean::static_address(*c, 0x0046EDC0u));
-    case 0x00359190u: CLEAN(clean::static_address(*c, 0x00527B90u));
+    case 0x00359190u: CLEAN(clean::static_address(*c, dato::datos_desbloqueos_guardado));
     case 0x003AEA00u: CLEAN(clean::static_address(*c, 0x00480250u));
     case 0x002B5770u: CLEAN(clean::static_word(*c, 0x003E0238u));
     case 0x002B5780u: CLEAN(clean::static_word(*c, 0x003E0228u));
@@ -3685,11 +3687,48 @@ bool run_clean(Cpu *c, std::uint32_t pc, [[maybe_unused]] std::uint32_t depth = 
     case 0x00322D30u: CLEAN(clean::set_matrix_16(*c));
     case 0x0015ECB0u: CLEAN(clean::lerp_vec4_0015ECB0(*c));
     case 0x00289940u: CLEAN(clean::empty_method(*c));
+    case 0x00289550u: CLEAN(clean::fight_camera_dispatch_mode_00289550(*c, depth));
+    case 0x00288C00u: CLEAN(clean::fight_camera_commit_00288C00(*c, depth));
+    case 0x002897B0u: CLEAN(clean::fight_camera_commit_still_002897B0(*c, depth));
+    case 0x002750C0u: CLEAN(clean::object_resolve_via_table_and_build_matrices_002750C0(*c, depth));
+    case 0x00274EF0u: CLEAN(clean::camera_build_projection_and_copy_matrix_00274EF0(*c, depth));
+    case 0x0031A480u: CLEAN(clean::mat4_from_six_floats_0031A480(*c, depth));
+    case 0x0031A3D0u: CLEAN(clean::camera_build_view_0031A3D0(*c, depth));
+    case 0x0015E4C0u: CLEAN(clean::camera_view_set_display_rectangle_0015E4C0(*c, depth));
+    case 0x0015E340u: CLEAN(clean::camera_apply_fov_via_method_0015E340(*c, depth));
+    case 0x0015E260u: CLEAN(clean::camera_build_projection_matrix_from_fov_0015E260(*c, depth));
+    case 0x001597F0u: CLEAN(clean::camera_rig_look_at_001597F0(*c, depth));
+    case 0x00158CA0u: CLEAN(clean::camera_rig_sample_animation_00158CA0(*c, depth));
+    case 0x00159460u: CLEAN(clean::object_interpolate_vec3_between_entries_00159460(*c));
+    case 0x003C1150u: CLEAN(clean::object_fill_and_copy_64_bytes_by_kind_003C1150(*c, depth));
+    case 0x00288F70u: CLEAN(clean::fight_camera_fade_blockers_00288F70(*c, depth));
+    case 0x00285470u: CLEAN(clean::fight_camera_mode_06_bba_00285470(*c, depth));
+    case 0x00289400u: CLEAN(clean::object_dispatch_by_state_value_00289400(*c, depth));
+    case 0x003C0A30u: CLEAN(clean::fight_camera_mode_09_closeup_003C0A30(*c, depth));
+    case 0x003C1280u: CLEAN(clean::fight_camera_start_closeup_003C1280(*c, depth));
+    case 0x00284BA0u: CLEAN(clean::fight_camera_mode_10_00284BA0(*c, depth));
+    case 0x002860B0u: CLEAN(clean::fight_camera_mode_05_002860B0(*c, depth));
+    case 0x00285340u: CLEAN(clean::fight_camera_start_gauge_full_00285340(*c, depth));
+    case 0x00284EF0u: CLEAN(clean::fight_camera_mode_08_gauge_full_00284EF0(*c, depth));
+    case 0x002888E0u: CLEAN(clean::fight_camera_place_on_entrance_curve_002888E0(*c, depth));
+    case 0x002886C0u: CLEAN(clean::fight_camera_update_rising_entrance_shot_002886C0(*c, depth));
+    case 0x002884B0u: CLEAN(clean::fight_camera_mode_02_002884B0(*c, depth));
+    case 0x002868F0u: CLEAN(clean::fight_camera_mode_04_pair_002868F0(*c, depth));
+    case 0x00285F60u: CLEAN(clean::add_vec3_set_w_one_00285F60(*c));
+    case 0x00285FA0u: CLEAN(clean::subtract_vec3_set_w_one_00285FA0(*c));
+    case 0x00286490u: CLEAN(clean::object_check_pair_and_update_state_00286490(*c, depth));
+    case 0x00286680u: CLEAN(clean::fight_camera_set_team_fighter_codes_00286680(*c, depth));
+    case 0x00288D40u: CLEAN(clean::fight_camera_avoid_stage_00288D40(*c, depth));
+    case 0x00289870u: CLEAN(clean::object_reset_state_and_notify_00289870(*c, depth));
+    case 0x002896C0u: CLEAN(clean::fight_camera_update_002896C0(*c, depth));
+    case 0x002873A0u: CLEAN(clean::fight_camera_compute_eye_target_pair_002873A0(*c, depth));
+    case 0x00288000u: CLEAN(clean::fight_camera_compute_single_eye_target_00288000(*c, depth));
+    case 0x00287CF0u: CLEAN(clean::fight_camera_snap_to_single_fighter_00287CF0(*c, depth));
+    case 0x00287B50u: CLEAN(clean::fight_camera_follow_pair_00287B50(*c, depth));
+    case 0x002883E0u: CLEAN(clean::fight_camera_follow_single_002883E0(*c, depth));
     case 0x00288D20u: CLEAN(clean::fight_camera_stop_shake_00288D20(*c));
     case 0x00288D30u: CLEAN(clean::fight_camera_shake_00288D30(*c));
     case 0x00287B40u: CLEAN(clean::float_constant(*c, 0x42200000u));
-    case 0x00285F60u: CLEAN(clean::point_add_or_sub(*c, false));
-    case 0x00285FA0u: CLEAN(clean::point_add_or_sub(*c, true));
     case 0x001C5F40u: CLEAN(clean::get_word(*c, 36));
     case 0x001C7690u: CLEAN(clean::word_nonzero_001C7690(*c, 88));
     case 0x001C7880u: CLEAN(clean::clear_three_words_return_self_001C7880(*c));
@@ -3779,7 +3818,7 @@ bool run_clean(Cpu *c, std::uint32_t pc, [[maybe_unused]] std::uint32_t depth = 
     case 0x003AF340u: CLEAN(clean::construct_4ce700(*c));
     case 0x00492750u: CLEAN(clean::load_hud_float_tables_00492750(*c));
     case 0x00159270u: CLEAN(clean::sample_keyed_float_00159270(*c));
-    case 0x00289950u: CLEAN(clean::construct_4caf38(*c));
+    case 0x00289950u: CLEAN(clean::construct_4caf38_00289950(*c));
     case 0x0013AD20u: CLEAN(clean::slot_float_208_0013AD20(*c));
     case 0x0013AD80u: CLEAN(clean::slot_float_204(*c));
     case 0x0013ADE0u: CLEAN(clean::slot_float_200(*c));
@@ -3843,26 +3882,228 @@ bool run_clean(Cpu *c, std::uint32_t pc, [[maybe_unused]] std::uint32_t depth = 
     case 0x0025AC20u: CLEAN(clean::unlink_entry_0025AC20(*c));
     case 0x003593A0u: CLEAN(clean::reset_entries_003593A0(*c));
     case 0x0025D480u: CLEAN(clean::has_entry_type_5_0025D480(*c));
-    case 0x002B0AB0u: CLEAN(clean::unlink_002B0AB0(*c));
-    case 0x00292AA0u: CLEAN(clean::match_halves_00292AA0(*c));
-    case 0x0028CE70u: CLEAN(clean::clear_entries_0028CE70(*c));
-    case 0x002A9420u: CLEAN(clean::init_records_002A9420(*c));
-    case 0x002B0B40u: CLEAN(clean::append_002B0B40(*c));
-    case 0x0028F760u: CLEAN(clean::fill_free_record_0028F760(*c));
+    case 0x00292AA0u: CLEAN(clean::fighter_is_not_being_hit_00292AA0(*c));
+    case 0x002A9420u: CLEAN(clean::foot_supports_construct_002A9420(*c));
+    case 0x002AC340u: CLEAN(clean::pad_apply_shortcut_button_combos_002AC340(*c, depth));
+    case 0x002AFA30u: CLEAN(clean::stage_get_fighter_start_position_002AFA30(*c, depth));
     case 0x0028F800u: CLEAN(clean::reset_records_0028F800(*c));
     case 0x0028F6B0u: CLEAN(clean::reset_records_0028F6B0(*c));
-    case 0x002A2CF0u: CLEAN(clean::set_half_164_002A2CF0(*c));
-    case 0x0028B1F0u: CLEAN(clean::scan_max_half_436_0028B1F0(*c));
-    case 0x0029CE40u: CLEAN(clean::pick_limit_0029CE40(*c));
-    case 0x0029C120u: CLEAN(clean::at_least_half_0029C120(*c));
-    case 0x0029C1F0u: CLEAN(clean::below_half_0029C1F0(*c));
-    case 0x0028D260u: CLEAN(clean::clear_blocks_0028D260(*c));
-    case 0x0028E700u: CLEAN(clean::init_slots_0028E700(*c));
-    case 0x002B4580u: CLEAN(clean::func_002B4580(*c));
-    case 0x002B38A0u: CLEAN(clean::func_002B38A0(*c, depth));
-    case 0x002A4E20u: CLEAN(clean::func_002A4E20(*c));
-    case 0x002B40B0u: CLEAN(clean::func_002B40B0(*c));
-    case 0x002B3AB0u: CLEAN(clean::func_002B3AB0(*c));
+    case 0x0029CE40u: CLEAN(clean::fighter_may_dash_again_0029CE40(*c));
+    case 0x0029C120u: CLEAN(clean::fighter_action_past_first_frames_0029C120(*c));
+    case 0x0029C1F0u: CLEAN(clean::fighter_action_is_early_0029C1F0(*c));
+    case 0x002A4200u: CLEAN(clean::fighter_receive_contact_002A4200(*c, depth));
+    case 0x002A5C80u: CLEAN(clean::fighter_start_hit_reaction_002A5C80(*c, depth));
+    case 0x0029A7B0u: CLEAN(clean::fighter_dispatch_heavy_hit_reaction_0029A7B0(*c, depth));
+    case 0x0029AE20u: CLEAN(clean::fighter_update_guard_hit_0110_0029AE20(*c, depth));
+    case 0x0029ACB0u: CLEAN(clean::fighter_update_just_guard_0111_0029ACB0(*c, depth));
+    case 0x00299AA0u: CLEAN(clean::fighter_enter_stagger_0308_00299AA0(*c, depth));
+    case 0x002989C0u: CLEAN(clean::fighter_airborne_fall_002989C0(*c, depth));
+    case 0x0027C5A0u: CLEAN(clean::battle_start_run_end_phase_0027C5A0(*c));
+    case 0x0027D250u: CLEAN(clean::battle_set_winner_and_loser_0027D250(*c, depth));
+    case 0x00280420u: CLEAN(clean::combat_reset_fighters_for_round_00280420(*c, depth));
+    case 0x00281200u: CLEAN(clean::battle_update_00281200(*c, depth));
+    case 0x0027C640u: CLEAN(clean::battle_phase_win_lose_scene_0027C640(*c, depth));
+    case 0x0027E360u: CLEAN(clean::battle_phase_bba_scene_0027E360(*c, depth));
+    case 0x001D9A50u: CLEAN(clean::combat_loading_screen_task_update_001D9A50(*c, depth));
+    case 0x002791C0u: CLEAN(clean::match_state_01_load_002791C0(*c, depth));
+    case 0x0028B2A0u: CLEAN(clean::combat_resolve_hit_objects_vs_fighters_0028B2A0(*c, depth));
+    case 0x0027D300u: CLEAN(clean::battle_phase_reborn_scene_0027D300(*c, depth));
+    case 0x002B4DB0u: CLEAN(clean::fighter_solve_two_joint_ccd_ik_002B4DB0(*c, depth));
+    case 0x001D7190u: CLEAN(clean::scene_build_sprites_and_fades_001D7190(*c, depth));
+    case 0x00283FA0u: CLEAN(clean::stage_break_matching_pieces_random_motion_00283FA0(*c, depth));
+    case 0x002A8C00u: CLEAN(clean::fighter_construct_002A8C00(*c, depth));
+    case 0x0027C070u: CLEAN(clean::battle_phase_event_script_0027C070(*c, depth));
+    case 0x00279C50u: CLEAN(clean::match_update_00279C50(*c, depth));
+    case 0x00278730u: CLEAN(clean::match_state_03_presentation_00278730(*c, depth));
+    case 0x0028DF30u: CLEAN(clean::hit_object_construct_matrices_and_fields_0028DF30(*c, depth));
+    case 0x0028ABE0u: CLEAN(clean::collision_set_midpoint_contact_if_parallel_motion_0028ABE0(*c, depth));
+    case 0x0028AE40u: CLEAN(clean::collision_resolve_object_clash_by_level_0028AE40(*c, depth));
+    case 0x0028B1F0u: CLEAN(clean::effect_table_find_max_half_436_0028B1F0(*c));
+    case 0x0028BCA0u: CLEAN(clean::effect_table_clear_half_508_0028BCA0(*c));
+    case 0x0028BE40u: CLEAN(clean::effect_table_clear_all_and_count_0028BE40(*c));
+    case 0x0028BEA0u: CLEAN(clean::effect_table_construct_clear_return_self_0028BEA0(*c));
+    case 0x0028BF00u: CLEAN(clean::collision_test_sphere_against_oriented_quad_0028BF00(*c, depth));
+    case 0x0028C0F0u: CLEAN(clean::collision_test_swept_point_against_oriented_quad_0028C0F0(*c, depth));
+    case 0x0028C310u: CLEAN(clean::collision_build_oriented_quad_from_matrix_0028C310(*c, depth));
+    case 0x0028C540u: CLEAN(clean::collision_test_swept_sphere_against_sphere_0028C540(*c, depth));
+    case 0x0028C6C0u: CLEAN(clean::collision_test_sphere_against_capsule_0028C6C0(*c, depth));
+    case 0x0028C7E0u: CLEAN(clean::collision_sphere_check_first_divides_vec4_0028C7E0(*c, depth));
+    case 0x0028C910u: CLEAN(clean::collision_sphere_check_then_divide_vec4_0028C910(*c, depth));
+    case 0x0028CC50u: CLEAN(clean::effect_entries_any_half_is_1_or_2_0028CC50(*c));
+    case 0x0028CE70u: CLEAN(clean::effect_entries_release_ten_from_table_0028CE70(*c));
+    case 0x0028D1E0u: CLEAN(clean::effect_entries_write_14_enable_bytes_0028D1E0(*c));
+    case 0x0028D260u: CLEAN(clean::effect_entries_reset_14_blocks_0028D260(*c));
+    case 0x0028D450u: CLEAN(clean::object_setup_entry_with_offset_0028D450(*c, depth));
+    case 0x0028D570u: CLEAN(clean::object_adjust_vec3_for_kind_0028D570(*c, depth));
+    case 0x0028D730u: CLEAN(clean::effect_entry_setup_with_scaled_offset_0028D730(*c, depth));
+    case 0x0028E3B0u: CLEAN(clean::attack_state_set_fields_from_arguments_0028E3B0(*c));
+    case 0x0028E480u: CLEAN(clean::motion_read_nth_hit_event_parameters_0028E480(*c));
+    case 0x0028E700u: CLEAN(clean::effect_slots_init_12_records_0028E700(*c));
+    case 0x0028F450u: CLEAN(clean::motion_tracks_reset_others_matching_code_0028F450(*c));
+    case 0x0028F760u: CLEAN(clean::effect_slots_fill_free_record_0028F760(*c));
+    case 0x0028F8A0u: CLEAN(clean::motion_tracks_construct_and_clear_0028F8A0(*c));
+    case 0x0028FB70u: CLEAN(clean::clear_halfword_buffer_and_half_120_0028FB70(*c));
+    case 0x0028FC40u: CLEAN(clean::fighter_dash_input_history_clear_0028FC40(*c));
+    case 0x003BC7F0u: CLEAN(clean::fighter_action_lookup_value_by_id_003BC7F0(*c));
+    case 0x0027B780u: CLEAN(clean::check_type_and_state_match_0027B780(*c));
+    case 0x0027B7C0u: CLEAN(clean::fighter_reset_vectors_and_play_motion_0027B7C0(*c, depth));
+    case 0x0027B8A0u: CLEAN(clean::object_snapshot_mat4_and_flags_0027B8A0(*c));
+    case 0x0027B9C0u: CLEAN(clean::object_reset_child_and_notify_0027B9C0(*c, depth));
+    case 0x0027BA70u: CLEAN(clean::combat_apply_area_hit_to_team_fighters_0027BA70(*c, depth));
+    case 0x0027DBF0u: CLEAN(clean::object_copy_fields_and_call_children_0027DBF0(*c, depth));
+    case 0x0027F5B0u: CLEAN(clean::combat_update_cutscene_and_play_events_0027F5B0(*c, depth));
+    case 0x0027F930u: CLEAN(clean::combat_scene_value_is_negative_0027F930(*c));
+    case 0x0027FF80u: CLEAN(clean::team_collect_fighters_nearest_to_point_0027FF80(*c, depth));
+    case 0x00388AB0u: CLEAN(clean::camera_fight_aim_at_team_fighter_00388AB0(*c, depth));
+    case 0x00388BF0u: CLEAN(clean::camera_request_store_vec4_and_enable_flag_00388BF0(*c));
+    case 0x00388C20u: CLEAN(clean::camera_fight_set_eye_target_and_commit_00388C20(*c, depth));
+    case 0x00388DE0u: CLEAN(clean::rival_director_assign_levels_00388DE0(*c, depth));
+    case 0x00389120u: CLEAN(clean::sort_ai_entries_by_distance_to_point_00389120(*c, depth));
+    case 0x003892D0u: CLEAN(clean::collect_ai_controls_from_second_team_003892D0(*c, depth));
+    case 0x00389410u: CLEAN(clean::rival_director_fade_rivals_in_view_00389410(*c, depth));
+    case 0x00389790u: CLEAN(clean::rival_director_construct_00389790(*c));
+    case 0x003B4FB0u: CLEAN(clean::add_to_timer_60_or_64_003B4FB0(*c));
+    case 0x003B4FF0u: CLEAN(clean::fighter_count_dash_in_field_56_or_58_003B4FF0(*c));
+    case 0x003B5050u: CLEAN(clean::combat_stats_accumulate_side_float_003B5050(*c));
+    case 0x003B5150u: CLEAN(clean::fighter_hit_record_count_by_kind_003B5150(*c));
+    case 0x003B52A0u: CLEAN(clean::raise_half_20_if_active_003B52A0(*c));
+    case 0x003B52D0u: CLEAN(clean::combat_stats_increment_side_counter_003B52D0(*c));
+    case 0x003B5340u: CLEAN(clean::combat_stats_add_to_valid_total_003B5340(*c));
+    case 0x003B53E0u: CLEAN(clean::count_leading_thresholds_below_value_003B53E0(*c));
+    case 0x003B5430u: CLEAN(clean::count_leading_u16_below_value_003B5430(*c));
+    case 0x003B5480u: CLEAN(clean::count_leading_thresholds_above_value_003B5480(*c));
+    case 0x003B54D0u: CLEAN(clean::count_leading_thresholds_above_value_003B54D0(*c));
+    case 0x00278B00u: CLEAN(clean::match_build_combat_and_add_fighters_00278B00(*c, depth));
+    case 0x00280CF0u: CLEAN(clean::object_find_flagged_entry_and_call_00280CF0(*c, depth));
+    case 0x00280E30u: CLEAN(clean::object_call_virtual_with_vec4_or_default_00280E30(*c, depth));
+    case 0x00280F90u: CLEAN(clean::copy_node_matrix_from_object_00280F90(*c, depth));
+    case 0x00281DC0u: CLEAN(clean::combat_attacker_and_victim_scenes_are_null_00281DC0(*c));
+    case 0x00283680u: CLEAN(clean::broken_piece_emit_periodic_random_effect_00283680(*c, depth));
+    case 0x00283F30u: CLEAN(clean::mat4_copy_from_indexed_table_00283F30(*c, depth));
+    case 0x00284780u: CLEAN(clean::object_store_vec4_table_entry_and_set_flag_00284780(*c, depth));
+    case 0x001D1880u: CLEAN(clean::object_init_children_and_allocate_block_001D1880(*c, depth));
+    case 0x001D5EB0u: CLEAN(clean::duel_show_001D5EB0(*c, depth));
+    case 0x001D8620u: CLEAN(clean::bba_variant_count_001D8620(*c, depth));
+    case 0x001DABA0u: CLEAN(clean::file_load_and_decompress_two_requests_001DABA0(*c, depth));
+    case 0x00277CC0u: CLEAN(clean::match_leave_pause_00277CC0(*c));
+    case 0x0027A860u: CLEAN(clean::record_reset_with_leading_flag_one_0027A860(*c));
+    case 0x00284940u: CLEAN(clean::stage_broken_piece_init_from_node_00284940(*c, depth));
+    case 0x0028A210u: CLEAN(clean::store_node_position_minus_offset_0028A210(*c));
+    case 0x0028A2F0u: CLEAN(clean::object_copy_vec4_from_80_48_to_112_0028A2F0(*c));
+    case 0x0028A4C0u: CLEAN(clean::team_find_fighter_slot_0028A4C0(*c));
+    case 0x00330FB0u: CLEAN(clean::object_get_drawing_color_00330FB0(*c));
+    case 0x00330FE0u: CLEAN(clean::sprite_set_vec4_192_and_update_alpha_rect_00330FE0(*c, depth));
+    case 0x00338160u: CLEAN(clean::team_slot_list_unlink_entry_by_loop_00338160(*c));
+    case 0x003381C0u: CLEAN(clean::team_slot_list_link_entry_by_loop_003381C0(*c));
+    case 0x003385A0u: CLEAN(clean::record_list_pop_earliest_due_entry_003385A0(*c));
+    case 0x00338740u: CLEAN(clean::record_list_add_to_free_slot_00338740(*c));
+    case 0x00281640u: CLEAN(clean::battle_dispatch_phase_00281640(*c, depth));
+    case 0x00333520u: CLEAN(clean::hud_clock_update_for_fighter_00333520(*c, depth));
+    case 0x003B4390u: CLEAN(clean::combat_compute_round_result_scores_003B4390(*c, depth));
+    case 0x00276E20u: CLEAN(clean::match_state_09_win_or_lose_00276E20(*c, depth));
+    case 0x0027A340u: CLEAN(clean::match_active_fighters_settled_for_finish_0027A340(*c, depth));
+    case 0x0027B290u: CLEAN(clean::copy_status_gauge_fields_between_structs_0027B290(*c));
+    case 0x002A80B0u: CLEAN(clean::fighter_initialize_state_and_gauges_002A80B0(*c, depth));
+    case 0x0029E030u: CLEAN(clean::fighter_enter_gauge_full_0005_0029E030(*c, depth));
+    case 0x0028DD80u: CLEAN(clean::hit_object_init_and_reset_attack_status_0028DD80(*c, depth));
+    case 0x0028DE40u: CLEAN(clean::hit_object_reset_fields_and_attack_status_0028DE40(*c, depth));
+    case 0x00297160u: CLEAN(clean::fighter_update_lying_00297160(*c, depth));
+    case 0x00297640u: CLEAN(clean::fighter_enter_ground_hit_0502_00297640(*c, depth));
+    case 0x00297940u: CLEAN(clean::fighter_apply_bba_hit_reaction_00297940(*c, depth));
+    case 0x002B2030u: CLEAN(clean::fighter_control_check_command_request_002B2030(*c, depth));
+    case 0x00295120u: CLEAN(clean::fighter_enter_aura_0900_00295120(*c, depth));
+    case 0x00294800u: CLEAN(clean::fighter_enter_revive_0901_00294800(*c, depth));
+    case 0x002941E0u: CLEAN(clean::fighter_update_revive_0901_002941E0(*c, depth));
+    case 0x002A14D0u: CLEAN(clean::fighter_update_ground_shadow_transform_002A14D0(*c, depth));
+    case 0x002A1CD0u: CLEAN(clean::fighter_update_foot_ground_ik_002A1CD0(*c, depth));
+    case 0x0029FC50u: CLEAN(clean::fighter_update_0029FC50(*c, depth));
+    case 0x00295710u: CLEAN(clean::fighter_run_script_command_00295710(*c, depth));
+    case 0x001D0700u: CLEAN(clean::scene_reborn_run_sequence_001D0700(*c, depth));
+    case 0x00332530u: CLEAN(clean::event_script_run_00332530(*c, depth));
+    case 0x001D2980u: CLEAN(clean::combat_run_camera_intro_sequence_001D2980(*c, depth));
+    case 0x00283900u: CLEAN(clean::broken_stage_piece_update_fall_and_land_00283900(*c, depth));
+    case 0x002A3120u: CLEAN(clean::fighter_get_ground_normal_or_down_002A3120(*c));
+    case 0x002A3190u: CLEAN(clean::fighter_get_ground_point_or_origin_002A3190(*c));
+    case 0x002A3B70u: CLEAN(clean::fighter_snap_ground_update_matrices_002A3B70(*c, depth));
+    case 0x00293CD0u: CLEAN(clean::fighter_enter_follow_curve_0C00_00293CD0(*c, depth));
+    case 0x002931D0u: CLEAN(clean::fighter_enter_scripted_0D03_002931D0(*c, depth));
+    case 0x00293830u: CLEAN(clean::fighter_enter_scripted_0D02_00293830(*c, depth));
+    case 0x00293980u: CLEAN(clean::fighter_enter_scripted_fall_0D01_00293980(*c, depth));
+    case 0x00293A10u: CLEAN(clean::fighter_enter_scripted_0D00_00293A10(*c, depth));
+    case 0x002B3710u: CLEAN(clean::defense_factor_by_cosmo_level_002B3710(*c));
+    case 0x002B3730u: CLEAN(clean::attack_factor_by_cosmo_level_002B3730(*c));
+    case 0x002B3750u: CLEAN(clean::cosmo_gain_by_gauge_level_002B3750(*c));
+    case 0x002B3770u: CLEAN(clean::gauge_factor_by_character_002B3770(*c));
+    case 0x002B3810u: CLEAN(clean::fighter_get_heavy_hit_reaction_entry_002B3810(*c));
+    case 0x002B3860u: CLEAN(clean::free_revive_gauge_002B3860(*c));
+    case 0x002A6550u: CLEAN(clean::fighter_stop_moving_002A6550(*c));
+    case 0x002A69A0u: CLEAN(clean::fighter_refresh_figure_002A69A0(*c, depth));
+    case 0x002A6CA0u: CLEAN(clean::fighter_play_random_voice_002A6CA0(*c, depth));
+    case 0x002A6F40u: CLEAN(clean::fighter_start_voice_002A6F40(*c, depth));
+    case 0x002A73E0u: CLEAN(clean::fighter_start_common_sound_002A73E0(*c, depth));
+    case 0x002B37B0u: CLEAN(clean::fighter_starting_gauge_002B37B0(*c));
+    case 0x002B38A0u: CLEAN(clean::gauge_factor_by_stage_002B38A0(*c));
+    case 0x002B4580u: CLEAN(clean::fighter_status_set_cosmo_002B4580(*c));
+    case 0x002A66C0u: CLEAN(clean::fighter_place_at_002A66C0(*c, depth));
+    case 0x002A7080u: CLEAN(clean::fighter_play_voice_002A7080(*c, depth));
+    case 0x002A71D0u: CLEAN(clean::fighter_play_own_sound_002A71D0(*c, depth));
+    case 0x002A74B0u: CLEAN(clean::fighter_play_common_sound_002A74B0(*c, depth));
+    case 0x002A77B0u: CLEAN(clean::fighter_enter_fight_002A77B0(*c, depth));
+    case 0x002A2CF0u: CLEAN(clean::fighter_update_push_priority_002A2CF0(*c));
+    case 0x002A3200u: CLEAN(clean::fighter_update_stage_cell_collision_002A3200(*c, depth));
+    case 0x002A36F0u: CLEAN(clean::fighter_collide_stage_cell_triangles_002A36F0(*c, depth));
+    case 0x002A4B50u: CLEAN(clean::fighter_raise_or_clear_invulnerable_time_002A4B50(*c));
+    case 0x002A4E20u: CLEAN(clean::fighter_restore_life_after_revive_002A4E20(*c));
+    case 0x002B0A00u: CLEAN(clean::fighter_set_body_sphere_002B0A00(*c, depth));
+    case 0x002B0A90u: CLEAN(clean::fighter_clear_rival_and_codes_002B0A90(*c));
+    case 0x002B0AB0u: CLEAN(clean::fighter_leave_team_002B0AB0(*c));
+    case 0x002B0B40u: CLEAN(clean::fighter_join_team_002B0B40(*c));
+    case 0x002A0FD0u: CLEAN(clean::fighter_spawn_ground_impact_002A0FD0(*c, depth));
+    case 0x002A1130u: CLEAN(clean::fighter_spawn_effect_left_at_point_002A1130(*c, depth));
+    case 0x002A1320u: CLEAN(clean::fighter_spawn_effect_at_point_002A1320(*c, depth));
+    case 0x002A1750u: CLEAN(clean::fighter_spawn_effect_at_matrix_002A1750(*c, depth));
+    case 0x002A18F0u: CLEAN(clean::fighter_spawn_node_contact_effect_002A18F0(*c, depth));
+    case 0x002A23F0u: CLEAN(clean::foot_forget_ground_002A23F0(*c));
+    case 0x002A24B0u: CLEAN(clean::fighter_update_motion_002A24B0(*c, depth));
+    case 0x0029F010u: CLEAN(clean::fighter_review_rival_0029F010(*c, depth));
+    case 0x0029F140u: CLEAN(clean::fighter_pick_near_rival_0029F140(*c, depth));
+    case 0x0029F2E0u: CLEAN(clean::fighter_set_node_rotation_from_rival_0029F2E0(*c, depth));
+    case 0x0029F410u: CLEAN(clean::fighter_turn_to_rival_0029F410(*c, depth));
+    case 0x00294A50u: CLEAN(clean::fighter_update_aura_0900_00294A50(*c, depth));
+    case 0x00297CB0u: CLEAN(clean::cell_contact_init_point_and_down_normal_00297CB0(*c));
+    case 0x00297D00u: CLEAN(clean::fighter_stage_collision_state_reset_00297D00(*c));
+    case 0x00299570u: CLEAN(clean::fighter_spawn_dust_cloud_00299570(*c, depth));
+    case 0x002928E0u: CLEAN(clean::fighter_take_stage_lights_002928E0(*c, depth));
+    case 0x002929E0u: CLEAN(clean::fighter_prepare_for_scene_002929E0(*c, depth));
+    case 0x00292FF0u: CLEAN(clean::fighter_update_scripted_0D03_00292FF0(*c, depth));
+    case 0x002933E0u: CLEAN(clean::fighter_update_scripted_0D02_002933E0(*c, depth));
+    case 0x00293AA0u: CLEAN(clean::fighter_update_follow_curve_0C00_00293AA0(*c, depth));
+    case 0x0029E250u: CLEAN(clean::fighter_enter_standing_defeat_0602_0029E250(*c, depth));
+    case 0x0029B970u: CLEAN(clean::fighter_enter_landing_010E_0029B970(*c, depth));
+    case 0x0029BA40u: CLEAN(clean::fighter_enter_fall_010D_0029BA40(*c, depth));
+    case 0x002AFD80u: CLEAN(clean::fighter_pair_push_apart_bodies_002AFD80(*c, depth));
+    case 0x002A2DA0u: CLEAN(clean::fighter_limit_rival_distance_002A2DA0(*c, depth));
+    case 0x002A62C0u: CLEAN(clean::fighter_integrate_velocity_002A62C0(*c, depth));
+    case 0x002A61C0u: CLEAN(clean::fighter_velocity_rotate_toward_rival_002A61C0(*c, depth));
+    case 0x0029BC30u: CLEAN(clean::fighter_update_run_010B_0029BC30(*c, depth));
+    case 0x0029BF40u: CLEAN(clean::fighter_enter_run_010B_0029BF40(*c, depth));
+    case 0x0029C820u: CLEAN(clean::fighter_enter_dash_side_up_010A_0029C820(*c, depth));
+    case 0x0029C5E0u: CLEAN(clean::fighter_enter_dash_side_down_0109_0029C5E0(*c, depth));
+    case 0x0029CA60u: CLEAN(clean::fighter_enter_dash_back_0108_0029CA60(*c, depth));
+    case 0x0029CCA0u: CLEAN(clean::fighter_enter_dash_forward_0107_0029CCA0(*c, depth));
+    case 0x0029D0A0u: CLEAN(clean::fighter_update_step_0029D0A0(*c, depth));
+    case 0x0029D6E0u: CLEAN(clean::fighter_update_free_run_0102_0029D6E0(*c, depth));
+    case 0x0029DE50u: CLEAN(clean::fighter_enter_idle_0100_0029DE50(*c, depth));
+    case 0x00298420u: CLEAN(clean::fighter_enter_airborne_040A_00298420(*c, depth));
+    case 0x00298C10u: CLEAN(clean::fighter_enter_airborne_wall_hit_0403_00298C10(*c, depth));
+    case 0x002A4740u: CLEAN(clean::fighter_guard_contact_002A4740(*c, depth));
+    case 0x002A5430u: CLEAN(clean::fighter_take_hit_002A5430(*c, depth));
+    case 0x002B4BD0u: CLEAN(clean::fighter_status_initialize_fields_and_gauges_002B4BD0(*c, depth));
+    case 0x002B4D00u: CLEAN(clean::fighter_status_reset_attack_002B4D00(*c));
+    case 0x002B40B0u: CLEAN(clean::fighter_status_set_gauge_count_levels_002B40B0(*c));
+    case 0x002B3AB0u: CLEAN(clean::fighter_status_set_cosmo_and_levels_002B3AB0(*c));
+    case 0x00290440u: CLEAN(clean::lookup_effect_index_by_id_00290440(*c));
+    case 0x003C38B0u: CLEAN(clean::get_lazy_table_vec4_pair_by_index_003C38B0(*c));
     // lote 26: accesores de dos instrucciones
     case 0x0013D090u: CLEAN(clean::get_word(*c, 8));
     case 0x0013EB80u: CLEAN(clean::set_word(*c, 0));
@@ -3881,7 +4122,6 @@ bool run_clean(Cpu *c, std::uint32_t pc, [[maybe_unused]] std::uint32_t depth = 
     case 0x00153D00u: CLEAN(clean::return_two_cycles_self(*c));
     case 0x00173F40u: CLEAN(clean::empty_method(*c));
     case 0x00184480u: CLEAN(clean::get_u8(*c, 132));
-    case 0x00338740u: CLEAN(clean::add_record_to_free_slot_00338740(*c));  // combat (lote 29)
     // lote 31: accesores y metodos vacios de dos instrucciones (sin_modulo)
     case 0x00276190u: CLEAN(clean::empty_method(*c));
     case 0x002761A0u: CLEAN(clean::empty_method(*c));
@@ -4071,7 +4311,7 @@ bool run_clean(Cpu *c, std::uint32_t pc, [[maybe_unused]] std::uint32_t depth = 
     case 0x00319730u: CLEAN(clean::address_by_byte_41(*c));
     // lote 41
     case 0x00319760u: CLEAN(clean::address_by_byte(*c, 8u, 40u, 4));
-    case 0x003291E0u: CLEAN(clean::init_zeros_vtable_at_16(*c, 0x004CC9E0u));
+    case 0x003291E0u: CLEAN(clean::init_zeros_vtable_at_16(*c, dato::tv_vertices_con_normales));
     case 0x0032FD40u: CLEAN(clean::init_vtable_4CD158_clear_16(*c));
     case 0x002FF170u: CLEAN(clean::address_by_index_116(*c));
     case 0x00302A00u: CLEAN(clean::reset_links_and_16(*c));
