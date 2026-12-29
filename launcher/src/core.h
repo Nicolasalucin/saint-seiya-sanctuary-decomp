@@ -50,6 +50,7 @@ struct Options {
     bool armor_sheen = false, armor_damage = false, blood = false;
     int sheen_percent = 100;  // brillo_intensidad, de 0 a 100
     int damage_percent = 100;  // danio_intensidad, de 0 a 100
+    bool card_mix = false;     // mezcla_en_placa: experimental, solo cuenta con «Mejorado» a 120 FPS
     std::string renderer = "auto";  // auto, vulkan, dx12 u opengl (graficos en el ini)
     std::map<std::string, std::string> keys;  // botón -> tecla de SDL, solo las que no son las de fábrica
     bool operator==(const Options &o) const;

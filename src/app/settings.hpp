@@ -53,6 +53,7 @@ struct Settings {
     bool armor_damage = false;                  // desgaste, grietas, marcas de los golpes y pedazos que se sueltan
     std::uint32_t armor_damage_percent = 100;   // cuanto se nota, de 0 a 100
     bool blood = false;                         // sangre de los ataques que hacen sangrar
+    bool card_mix = false;                      // experimental (F-0270): la placa mezcla los cuadros intermedios; solo con alguno de los tres y mas de 60 FPS
     std::map<std::string, std::string> keys;  // teclas del jugador 1 cambiadas: botón (platform::kKeyButtons) -> nombre de la tecla en SDL
     friend bool operator==(const Settings &, const Settings &) = default;
 };

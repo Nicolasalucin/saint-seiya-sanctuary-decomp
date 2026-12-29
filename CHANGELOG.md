@@ -2,6 +2,17 @@
 
 Versión europea de *Saint Seiya: The Sanctuary* (`SLES-53201`) para Windows x64. Cada versión enlaza sus notas completas.
 
+## v1.1 Nightly (2026-12-29, pre-release)
+
+Notas: [`docs/RELEASE_v1.1-nightly.md`](docs/RELEASE_v1.1-nightly.md).
+
+Versión de prueba; la recomendada sigue siendo la v1.0. Los mods la ven como `1.0`.
+
+- Mejorado a 60 FPS ya no baja a unos 40: el regulador confundía un cuadro tardío con falta de velocidad.
+- **Mezcla en placa (experimental)**, apagada de fábrica: Mejorado a 120 FPS da 112,5 imágenes por segundo en una Radeon integrada (la v1.0 daba 75,5), con hasta 1,8 GB de memoria de video.
+- ONLINE aguanta cortes de hasta 12 segundos con un aviso en pantalla, reconoce al otro si vuelve con otra dirección y dice en español por qué terminó la pelea.
+- En 16:9, los adornos de piedra de la pantalla VS rodean los dos lados enteros, también antes de las peleas de la historia, y el Seiya de las pantallas de carga queda en su esquina.
+
 ## v1.0 (2026-12-28)
 
 Notas: [`docs/RELEASE_v1.0.md`](docs/RELEASE_v1.0.md).

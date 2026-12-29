@@ -1,0 +1,1895 @@
+diff --git a/runtime/src/gs/gpu/gpu.cpp b/runtime/src/gs/gpu/gpu.cpp
+--- a/runtime/src/gs/gpu/gpu.cpp
++++ b/runtime/src/gs/gpu/gpu.cpp
+@@ -541,6 +541,7 @@
+     std::vector<std::uint32_t> setups;
+     std::vector<std::uint32_t> mips;  // kMipWords per setup, the same index as `setups` (make_mip)
+     std::vector<std::uint32_t> normals;  // PS2_ARMOR_SHEEN: two words per shape (hw::LiveBatch)
++    std::vector<std::uint32_t> origins;  // PS2_INTERP_GPU: a word per shape (hw::LiveBatch)
+     bool any_mip = false;             // a setup of the batch has mipmap words that are not zero: the table goes to the chip
+     std::uint32_t setup_serial = 0;  // the cache serial of the setup that is the last one of `setups`; 0: none (see draw)
+     std::uint64_t key = ~0ull;
+@@ -553,6 +554,10 @@
+     Range fb_range, z_range;
+ } g_batch;
+ 
++int g_mix_open = -1;             // PS2_INTERP_GPU: the scene whose picture is being drawn (mix_open), -1 none
++bool g_mix_paused = false;
++constexpr int kMixReach = 161;   // pixels: motion_match.hpp pairs nothing that moved more (Matcher::kFar), so nothing farther away can come in
++std::uint32_t g_mix_origin = 0;  // of the shape draw() gets now; 0: unknown, it stays where the later picture has it
+ struct SetupCache {
+     std::uint32_t generation = ~0u, clut = ~0u, serial = 0;
+     std::uint64_t attr = ~0ull;
+@@ -3651,6 +3656,7 @@
+     b.setups.clear();
+     b.mips.clear();
+     b.normals.clear();
++    b.origins.clear();
+     b.any_mip = false;
+     b.setup_serial = 0;
+     g_batch_reads.clear();
+@@ -3846,6 +3852,7 @@
+         hw::live_position(static_cast<std::uint32_t>(g_commands.size()));
+         const hw::LiveBatch lb{b.prims.data(), prims, b.setups.data(), static_cast<std::uint32_t>(b.setups.size() / kSetupWords), b.fbp, b.fbw, b.fpsm, b.zbp, b.zpsm, b.zte, b.zwrite,
+                                b.minx, b.miny, b.maxx, b.maxy, reinterpret_cast<const std::uint64_t *>(g_batch_reads.data()), static_cast<std::uint32_t>(g_batch_reads.size()), frame_count(),
++                               b.origins.size() == prims ? b.origins.data() : nullptr, b.origins.empty() ? 0 : kMixReach,
+                                b.normals.empty() ? nullptr : b.normals.data()};
+         hw::pal_write(b.fbp, b.fbw, b.fpsm, b.minx, b.miny, b.maxx, b.maxy);  // the palette record sees what this batch overwrites
+         if (b.zwrite) hw::pal_write(b.zbp, b.fbw, b.zpsm, b.minx, b.miny, b.maxx, b.maxy);
+@@ -4571,6 +4578,46 @@
+     g_bench_info.clear();
+ }
+ 
++// ---- PS2_INTERP_GPU=1: the submits of a picture, each with the buffers it was sent with
++struct MixPart {
++    hw::MixSub *card = nullptr;
++    std::vector<Command> commands;
++    WGPUBuffer data = nullptr, params = nullptr;
++    std::uint64_t data_size = 0, params_size = 0;
++    WGPUBindGroup group = nullptr;
++};
++struct MixPicture {
++    std::vector<MixPart> parts;
++    std::size_t used = 0;
++    bool ready = false, filled = false;
++    std::uint32_t clut_slot = 0;
++} g_mix[2];
++MixPart *mix_part() {  // where this submit is kept, or nowhere
++    if (g_mix_open < 0 || g_mix_paused) return nullptr;
++    MixPicture &p = g_mix[g_mix_open];
++    if (p.used == p.parts.size()) p.parts.emplace_back().card = hw::mix_new();
++    return &p.parts[p.used++];
++}
++// The picture between and what puts graphics memory back go to the queue together with the present between them: one hand-over instead of three.
++double g_sent_ms = 0;
++WGPUCommandBuffer g_mix_first[2] = {}, g_mix_last = nullptr;
++void mix_hand_over(WGPUCommandBuffer cmd) {  // cmd: the present's own work, or nullptr
++    WGPUCommandBuffer all[4];
++    std::size_t n = 0;
++    for (const WGPUCommandBuffer c : {g_mix_first[0], g_mix_first[1], cmd, g_mix_last})
++        if (c) all[n++] = c;
++    if (n) wgpuQueueSubmit(g_queue, n, all);
++    for (WGPUCommandBuffer *c : {&g_mix_first[0], &g_mix_first[1], &g_mix_last}) {
++        if (*c) wgpuCommandBufferRelease(*c);
++        *c = nullptr;
++    }
++}
++void mix_keep(MixPart &m) {  // after the submit: its painter's work goes to the part, the part's old buffers serve the next submit
++    m.commands.swap(g_commands);
++    std::swap(m.data, g_data), std::swap(m.params, g_params), std::swap(m.group, g_group);
++    std::swap(m.data_size, g_data_size), std::swap(m.params_size, g_params_size);
++}
++
+ // Browsers copy writes above about 1 MiB through a slower path, so large uploads go in pieces.
+ void submit(WGPUTextureView present_view = nullptr) {
+     const auto write_blit = [] {  // present()'s parameters, when this submit does not hand them to the job
+@@ -4606,6 +4653,8 @@
+     }
+     ensure_capacity();
+     const bool card_work = g_live && hw::live_pending();
++    MixPart *const kept = mix_part();
++    if (kept) hw::mix_take(kept->card);
+     if (card_work) hw::live_prepare();
+     if (ps2::hitch::on()) {
+         for (const Command &c : g_commands) {
+@@ -4758,7 +4807,12 @@
+     const std::uint64_t t_submit = g_live ? hw::live_clock() : 0;
+     {
+         wt::Scope s(wt::kSubmit);
+-        wgpuQueueSubmit(g_queue, 1, &cmd);
++        if (g_mix_first[0]) [[unlikely]] {
++            const auto t0 = std::chrono::steady_clock::now();
++            mix_hand_over(cmd);
++            g_sent_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
++        }
++        else wgpuQueueSubmit(g_queue, 1, &cmd);
+     }
+     if (g_live) hw::live_wgpu_time(card_work, t_finish, t_submit, hw::live_clock());
+     {
+@@ -4786,6 +4840,7 @@
+ #endif
+     }
+     }
++    if (kept) mix_keep(*kept);
+     g_commands.clear();
+     g_command_info.clear();
+     ++g_serial;
+@@ -6304,7 +6359,11 @@
+     miny = std::max(miny, 0);
+     maxx = std::min(maxx, 2047);
+     maxy = std::min(maxy, 2047);
+-    if (minx > maxx || miny > maxy) return;
++    if (minx > maxx || miny > maxy) {
++        // PS2_INTERP_GPU: a shape just outside the picture draws nothing now, but moved part of the way back it may be inside
++        if (g_mix_open < 0 || g_mix_paused || cache.route != 1 || prim > 6 || prim < 3 || minx - maxx > kMixReach || miny - maxy > kMixReach) return;
++        minx = maxx = std::clamp(std::min(minx, maxx), scax0, std::min(scax1, 2047)), miny = maxy = std::clamp(std::min(miny, maxy), scay0, std::min(scay1, 2047));
++    }
+     if (stat::g_on) stat::shape(st, attr, v, count, flags, minx, miny, maxx, maxy, cache.tex.lo, cache.tex.hi);
+     if (g_batch_log_frame > 1 && frame_count() == g_batch_log_frame) {  // PS2_BATCH_LOG=<frame>: every shape of that frame, for working out how the batches could be cut differently offline
+         int r[4] = {0, 0, 0, 0};
+@@ -6451,6 +6510,7 @@
+     rec[3] = static_cast<std::uint32_t>(maxx) | (static_cast<std::uint32_t>(maxy) << 16);
+     const bool fresh_batch = b.prims.empty();
+     b.prims.append(rec, kPrimWords);
++    if (g_mix_open >= 0) [[unlikely]] b.origins.push_back(g_mix_origin | (fst ? 1u << 29 : 0u) | (iip ? 1u << 30 : 0u)), g_mix_origin = 0;
+     if (g_live && gs::armor_sheen()) {  // the corners' normals go beside the records; only a strip's triangles have them (vu_native.cpp)
+         const bool strip = count == 3 && !fst && (v[0].v & v[1].v & v[2].v) >> 31;
+         std::uint32_t words[7] = {strip ? (v[0].v & 0xFFFFu) | v[1].v << 16 : 0u, strip ? v[2].v & 0xFFFFu : 0u};
+@@ -6475,6 +6535,10 @@
+     }
+     if (g_exact.pending_valid || g_exact.state == 1) exact_follow(rec, setup);  // it does nothing else (most shapes: a call saved)
+     if (g_live && b.route == 1) hw::live_shape(cache.look, setup, rec, fresh_batch);  // the card's checks start now
++    if (g_mix_open >= 0 && !g_mix_paused && b.route == 1) [[unlikely]] {  // the box the card takes from memory and gives back has to hold the shape wherever it is between the two pictures
++        minx = std::max(scax0, minx - kMixReach), miny = std::max(scay0, miny - kMixReach);
++        maxx = std::min({scax1, 2047, maxx + kMixReach}), maxy = std::min({scay1, 2047, maxy + kMixReach});
++    }
+     b.minx = std::min(b.minx, minx);
+     b.miny = std::min(b.miny, miny);
+     b.maxx = std::max(b.maxx, maxx);
+@@ -7013,7 +7077,14 @@
+     }
+ }
+ 
++double g_replay_sent_at = 0;
++double replay_left_ms() {  // of the one under way, if it takes as long as the last one did
++    if (replays_under_way() == 0) return 0;
++    const double now = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count();
++    return g_replay_sent_at + g_replay_ms.load() - now;
++}
+ void replay_sent() {
++    g_replay_sent_at = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count();
+     post::drain();
+     struct Sent { std::chrono::steady_clock::time_point at; };
+     WGPUQueueWorkDoneCallbackInfo cb = WGPU_QUEUE_WORK_DONE_CALLBACK_INFO_INIT;
+@@ -7027,6 +7098,170 @@
+     cb.userdata1 = new Sent{std::chrono::steady_clock::now()};
+     g_replays.fetch_add(1);
+     wgpuQueueOnSubmittedWorkDone(g_queue, cb);
++}
++
++// ---- PS2_INTERP_GPU=1
++void mix_acquire();  // below, with present()
++void mix_release();
++namespace {
++std::FILE *g_interp_file = nullptr;
++void mix_encode(WGPUCommandEncoder enc, MixPart &m) {  // as submit() encoded it, without the steps that made a picture for the screen
++    hw::mix_enter(*m.card, kMixReach);
++    WGPUComputePassEncoder pass = nullptr;
++    Pipeline current = kPipelines;
++    bool mip = false, strips = false;
++    std::uint32_t at = 0;
++    for (const Command &c : m.commands) {
++        if (hw::live_before(at)) pass = hw::live_encode(enc, at, pass), current = kPipelines;
++        ++at;
++        if (c.pipeline == kDisplay) continue;
++        if (!pass) pass = wgpuCommandEncoderBeginComputePass(enc, nullptr), current = kPipelines;
++        if (c.pipeline != current || c.mip != mip || c.strips != strips) {
++            wgpuComputePassEncoderSetPipeline(pass, pipeline_of(c));
++            current = c.pipeline, mip = c.mip, strips = c.strips;
++        }
++        const std::uint32_t offset = c.param * kParamStride;
++        wgpuComputePassEncoderSetBindGroup(pass, 0, m.group, 1, &offset);
++        wgpuComputePassEncoderDispatchWorkgroups(pass, c.x, c.y, 1);
++    }
++    pass = hw::live_encode(enc, ~0u, pass);
++    if (pass) wgpuComputePassEncoderEnd(pass), wgpuComputePassEncoderRelease(pass);
++    hw::mix_leave(*m.card);
++}
++void mix_settle() {  // everything drawn so far is in graphics memory and on the queue
++    flush_all();
++    hw::live_position(static_cast<std::uint32_t>(g_commands.size()));
++    hw::live_reader(0, kMemorySize);
++    submit();
++    post::drain();
++}
++}
++
++bool interp_logging() {
++    static const bool on = [] {
++        const std::string name = os::env("PS2_INTERP_LOG");
++        if (!name.empty()) g_interp_file = os::open(name, "w");
++        return g_interp_file != nullptr;
++    }();
++    return on;
++}
++void interp_log(const char *line) {
++    if (interp_logging()) std::fprintf(g_interp_file, "%s\n", line);
++}
++
++bool mix_on() { return g_live && hw::mix_on(); }
++void mix_origin(std::uint32_t first) { g_mix_origin = first < (1u << 26) ? first | 1u << 31 : 0u; }
++void mix_open(int scene) {
++    if (!mix_on()) return;
++    if (g_mix_open >= 0) g_mix[g_mix_open].ready = true;  // scene_save() has just sent its last work
++    MixPicture &p = g_mix[scene];
++    p.used = 0, p.ready = p.filled = false, p.clut_slot = g_clut_slot;
++    g_mix_open = scene;
++    hw::live_memory_replaced();  // the kept work starts from memory alone, not from what the card's pictures happen to hold
++}
++void mix_close(int scene) {
++    if (g_mix_open != scene || g_mix_paused) return;
++    mix_settle();
++    g_mix[scene].ready = true;
++    g_mix_open = -1;
++}
++void mix_drop() {
++    g_mix_open = -1;
++    g_mix_origin = 0;
++    for (MixPicture &p : g_mix) p.ready = p.filled = false;
++}
++void mix_pause(bool on) { g_mix_paused = on; }
++bool mix_ready(int scene) { return g_mix[scene].ready && g_mix[scene].used; }
++void mix_deltas(int scene, void (*fill)(void *user, const std::uint32_t *origins, std::size_t count, std::uint32_t *words), void *user) {
++    static std::vector<std::uint32_t> words;
++    MixPicture &p = g_mix[scene];
++    for (std::size_t i = 0; i < p.used; ++i) {
++        const std::vector<std::uint32_t> &from = hw::mix_origins(*p.parts[i].card);
++        words.resize(from.size() * 12);
++        fill(user, from.data(), from.size(), words.data());
++        hw::mix_upload(*p.parts[i].card, words.data());
++    }
++    p.filled = true;
++}
++namespace {
++bool mix_usable(int scene) {
++    const MixPicture &p = g_mix[scene];
++    return p.ready && p.filled && g_scenes[scene] && g_scenes[scene]->valid && g_scenes[scene]->scale == g_scale;
++}
++constexpr std::uint64_t kPaletteBytes = kClutEntries * 4ull;
++std::uint64_t mix_bytes() { return static_cast<std::uint64_t>(kMemorySize) * g_samples; }
++WGPUCommandBuffer mix_copy(WGPUBuffer from_memory, std::uint64_t from_palette, WGPUBuffer from_clut, WGPUBuffer to_memory, WGPUBuffer to_clut, std::uint64_t to_palette) {
++    WGPUCommandEncoder enc = wgpuDeviceCreateCommandEncoder(g_device, nullptr);
++    wgpuCommandEncoderCopyBufferToBuffer(enc, from_memory, 0, to_memory, 0, mix_bytes());
++    wgpuCommandEncoderCopyBufferToBuffer(enc, from_clut, from_palette, to_clut, to_palette, kPaletteBytes);
++    const WGPUCommandBuffer cmd = wgpuCommandEncoderFinish(enc, nullptr);
++    wgpuCommandEncoderRelease(enc);
++    return cmd;
++}
++WGPUCommandBuffer mix_picture(MixPicture &p, int scene) {  // the picture between; how far between is only said when it is sent (mix_rest)
++    WGPUCommandEncoder enc = wgpuDeviceCreateCommandEncoder(g_device, nullptr);
++    wgpuCommandEncoderCopyBufferToBuffer(enc, g_scenes[scene]->buffer, 0, g_vram, 0, mix_bytes());
++    wgpuCommandEncoderCopyBufferToBuffer(enc, g_scenes[scene]->buffer, mix_bytes(), g_clut, p.clut_slot * kPaletteBytes, kPaletteBytes);
++    WGPUComputePassEncoder pass = wgpuCommandEncoderBeginComputePass(enc, nullptr);
++    for (std::size_t i = 0; i < p.used; ++i) hw::mix_blend(pass, *p.parts[i].card);
++    wgpuComputePassEncoderEnd(pass);
++    wgpuComputePassEncoderRelease(pass);
++    for (std::size_t i = 0; i < p.used; ++i) mix_encode(enc, p.parts[i]);
++    const WGPUCommandBuffer cmd = wgpuCommandEncoderFinish(enc, nullptr);
++    wgpuCommandEncoderRelease(enc);
++    return cmd;
++}
++}
++bool mix_begin(int scene, int live, float rest, bool screen) {
++    MixPicture &p = g_mix[scene];
++    if (!mix_usable(scene)) return false;
++    if (!g_scenes[live] || g_scenes[live]->size != g_scenes[scene]->size) scene_save(live);  // makes its buffer
++    const auto t0 = std::chrono::steady_clock::now();
++    g_mix_first[1] = mix_picture(p, scene);  // the card may still be at the picture before: this only takes the processor
++    const auto t3 = std::chrono::steady_clock::now();
++    if (screen) mix_acquire();  // before anything is sent: it waits until the card has done what it was given
++    const auto t1 = std::chrono::steady_clock::now();
++    mix_settle();
++    const auto t2 = std::chrono::steady_clock::now();
++    hw::mix_rest(rest);
++    const std::uint64_t slot = g_clut_slot * kPaletteBytes;
++    const WGPUBuffer kept = g_scenes[live]->buffer;
++    g_mix_first[0] = mix_copy(g_vram, slot, g_clut, kept, kept, mix_bytes());
++    g_mix_last = mix_copy(kept, mix_bytes(), kept, g_vram, g_clut, slot);
++    if (!screen) {  // read back before mix_end(): the picture has to be in graphics memory now
++        const WGPUCommandBuffer last = std::exchange(g_mix_last, nullptr);
++        mix_hand_over(nullptr);
++        g_mix_last = last;
++    }
++    if (interp_logging()) {
++        const auto ms = [](auto a, auto b) { return std::chrono::duration<double, std::milli>(b - a).count(); };
++        char line[128];
++        std::snprintf(line, sizeof line, "x %llu %.3f %.3f %.3f %.3f", static_cast<unsigned long long>(frame_count()), ms(t3, t1), ms(t1, t2), ms(t0, t3), ms(t2, std::chrono::steady_clock::now()));
++        interp_log(line);
++    }
++    hw::live_memory_replaced();
++    ++g_picture_epoch;
++    g_mix_paused = true;
++    static unsigned told = 0;
++    if (told++ % 500 == 0) {
++        std::size_t painter = 0, decode = 0, vertices = 0, moved = 0;
++        for (std::size_t i = 0; i < p.used; ++i) {
++            for (const Command &c : p.parts[i].commands) painter += c.pipeline == kRaster, decode += c.pipeline == kDecode;
++            for (const std::uint32_t o : hw::mix_origins(*p.parts[i].card)) ++vertices, moved += o >> 31;
++        }
++        std::fprintf(stderr, "[interp] mezcla en la placa: %zu envios, %zu vertices (%zu con origen), %zu lotes del pintor, %zu decode\n", p.used, vertices, moved, painter, decode);
++    }
++    return true;
++}
++void mix_end() {
++    mix_release();
++    flush_all();
++    submit();
++    mix_hand_over(nullptr);  // what no present took along
++    hw::mix_submitted();
++    hw::live_memory_replaced();
++    ++g_picture_epoch;
++    g_mix_paused = false;
+ }
+ 
+ int replays_under_way() {
+@@ -7685,6 +7920,16 @@
+ 
+ std::uint64_t pictures_shown() { return g_pictures_shown.load(std::memory_order_relaxed); }
+ 
++WGPUSurfaceTexture g_mix_screen = WGPU_SURFACE_TEXTURE_INIT;  // the screen's next picture, asked for by mix_begin()
++void mix_acquire() {
++    if (g_mix_screen.texture || !g_surface) return;
++    post::drain();
++    wgpuSurfaceGetCurrentTexture(g_surface, &g_mix_screen);
++}
++void mix_release() {  // present() did not take it
++    if (g_mix_screen.texture) wgpuTextureRelease(g_mix_screen.texture);
++    g_mix_screen = WGPU_SURFACE_TEXTURE_INIT;
++}
+ bool present(const DisplaySource &src) {
+     if (!g_surface) return false;
+     g_last_src = src;
+@@ -7741,6 +7986,11 @@
+     const std::uint32_t blit[8] = {src.width * g_scale_x, src.height * g_scale_y, current, previous, blend ? 1u : 0u, static_cast<std::uint32_t>(vw), static_cast<std::uint32_t>(vh), ps2::video_options()};
+     post::drain();  // the last picture is presented before this one's acquire
+     g_pictures_shown.fetch_add(1, std::memory_order_relaxed);
++    if (interp_logging()) {
++        char line[96];
++        std::snprintf(line, sizeof line, "p %.3f %llu", std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count(), static_cast<unsigned long long>(frame_count()));
++        interp_log(line);
++    }
+     std::memcpy(post::g_blit, blit, sizeof blit);  // written by the next submit (its job with the submit thread), before the frame's other writes
+     post::g_blit_pending = true;
+     ++g_field;
+@@ -7754,7 +8004,8 @@
+     ps2::hitch::enter_present_stage("waiting for the next screen picture (wgpuSurfaceGetCurrentTexture)");
+     const bool faked = fake.hit();
+     if (faked && !fake.status) std::this_thread::sleep_for(std::chrono::seconds(12));
+-    if (faked && fake.status) st.status = static_cast<WGPUSurfaceGetCurrentTextureStatus>(fake.status);
++    if (g_mix_screen.texture) st = g_mix_screen, g_mix_screen = WGPU_SURFACE_TEXTURE_INIT;
++    else if (faked && fake.status) st.status = static_cast<WGPUSurfaceGetCurrentTextureStatus>(fake.status);
+     else {
+         wt::Scope s(wt::kAcquire);
+         wgpuSurfaceGetCurrentTexture(g_surface, &st);
+@@ -7782,7 +8033,14 @@
+         ps2::hitch::enter_present_stage("presenting the picture (wgpuSurfacePresent)");
+         {
+             wt::Scope s(wt::kPresent);
++            const auto t0 = std::chrono::steady_clock::now();
+             wgpuSurfacePresent(g_surface);
++            if (interp_logging()) {
++                char line[96];
++                std::snprintf(line, sizeof line, "s %llu %.3f %.3f %.3f %.3f", static_cast<unsigned long long>(frame_count()), g_sent_ms, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count(), acquire_ms, std::chrono::duration<double, std::milli>(t0 - submit_from).count());
++                g_sent_ms = 0;
++                interp_log(line);
++            }
+         }
+ #endif
+         ps2::hitch::enter_present_stage(nullptr);
+diff --git a/runtime/src/gs/gpu/gpu.hpp b/runtime/src/gs/gpu/gpu.hpp
+--- a/runtime/src/gs/gpu/gpu.hpp
++++ b/runtime/src/gs/gpu/gpu.hpp
+@@ -71,7 +71,21 @@
+ void scene_drop();
+ // The replays sent to the card and not finished yet, and how long the last finished one took from the hand-over (ms).
+ void replay_sent();
++// PS2_INTERP_GPU=1 (v1.1): the submits of a picture are kept (scene 0 or 1) and sent again with the vertices moved by the card, instead of drawing it again from here.
++bool mix_on();
++void mix_origin(std::uint32_t first);  // the next draw()'s vertices are these of the recorded picture
++void mix_open(int scene);              // after scene_save(scene): what is drawn from here on is that picture's
++void mix_close(int scene);             // the picture is finished: nothing more belongs to it
++void mix_drop();
++void mix_pause(bool on);               // what is drawn meanwhile belongs to nobody
++bool mix_ready(int scene);
++void mix_deltas(int scene, void (*fill)(void *user, const std::uint32_t *origins, std::size_t count, std::uint32_t *words), void *user);  // any thread, once per pair; 12 words each
++bool mix_begin(int scene, int live, float rest, bool screen = true);  // graphics memory holds the picture between; false: nothing was done
++void mix_end();
++void interp_log(const char *line);      // PS2_INTERP_LOG=<file>
++bool interp_logging();
+ int replays_under_way();
++double replay_left_ms();  // a guess: until the replay under way is finished
+ double replay_ms();
+ // How pictures reach the screen: without waiting for its refresh (tears), or never torn. Nothing happens where the surface has one mode only.
+ enum class Pace { tear_free, immediate };
+diff --git a/runtime/src/gs/gpu/hwdraw.cpp b/runtime/src/gs/gpu/hwdraw.cpp
+--- a/runtime/src/gs/gpu/hwdraw.cpp
++++ b/runtime/src/gs/gpu/hwdraw.cpp
+@@ -3067,6 +3067,7 @@
+     std::vector<std::unique_ptr<Tgt>> targets;
+     std::vector<std::unique_ptr<Gen>> retired;
+     std::vector<Vtx> vertices;
++    std::vector<std::uint32_t> origins;                  // PS2_INTERP_GPU: one per vertex (LiveBatch::origins, the corner in bits 26-28)
+     std::vector<std::uint32_t> setups;                   // kHwSetup words per record: the batches' setups, then the copies the sync shaders read
+     std::vector<std::array<std::uint32_t, 64>> params;   // 256 bytes each, a dynamic offset
+     std::vector<Run> runs;
+@@ -3784,6 +3785,7 @@
+ }
+ 
+ // The pixels a stretch of a run's vertices can touch, one more on each side, inside the run's scissor.
++int g_reach_more = 0;  // PS2_INTERP_GPU: pixels the vertices may be away from where they are here (LiveBatch::reach)
+ Rect reach_of(const Run &r, std::uint32_t first, std::uint32_t vertices) {
+     float x0 = 1e9f, y0 = 1e9f, x1 = -1e9f, y1 = -1e9f;
+     for (std::uint32_t k = first; k < first + vertices; ++k) {
+@@ -3792,12 +3794,20 @@
+     }
+     const auto px = [](float v) { return static_cast<int>(std::clamp(v, -16.0f, 8192.0f)); };
+     const Rect cut{static_cast<int>(r.scissor[0]), static_cast<int>(r.scissor[1]), static_cast<int>(r.scissor[0] + r.scissor[2]) - 1, static_cast<int>(r.scissor[1] + r.scissor[3]) - 1};
+-    return x1 < x0 ? Rect() : meet(Rect{px(std::floor(x0)) - 1, px(std::floor(y0)) - 1, px(std::ceil(x1)) + 1, px(std::ceil(y1)) + 1}, cut);
++    return x1 < x0 ? Rect() : meet(Rect{px(std::floor(x0)) - 1 - g_reach_more, px(std::floor(y0)) - 1 - g_reach_more, px(std::ceil(x1)) + 1 + g_reach_more, px(std::ceil(y1)) + 1 + g_reach_more}, cut);
++}
++
++// Where each corner just written comes from: a triangle's corners are 0 to 2, a sprite's 4 + (right) + 2 * (bottom).
++[[gnu::noinline]] void mix_corners(std::uint32_t origin, bool triangle, std::size_t first) {
++    static constexpr std::uint32_t kSprite[6] = {4, 5, 6, 5, 7, 6};
++    LV.origins.resize(first, 0);
++    for (std::uint32_t k = 0; k < (triangle ? 3u : 6u); ++k) LV.origins.push_back(origin | (triangle ? k : kSprite[k]) << 26);
+ }
+ 
+ // Draws the batch, or says why the painter has to (nullptr: the card took it).
+ const char *batch(const LiveBatch &b) {
+     const std::uint32_t nset = b.setup_count;
++    g_reach_more = b.reach;
+     static std::vector<Look> looks, alts;
+     static std::vector<AlphaRange> rngs;
+     static std::vector<std::uint8_t> has_alt;
+@@ -4142,6 +4152,7 @@
+             corner(LV.vertices, x1, y1, z, r[13], s1, t1, q, fog, si);
+             corner(LV.vertices, x0, y1, z, r[13], s0, t1, q, fog, si);
+         }
++        if (b.origins) [[unlikely]] mix_corners(b.origins[i], kind == 0, before);
+         const std::uint32_t n = static_cast<std::uint32_t>(LV.vertices.size() - before);
+         cur.vertices += n;
+         ++cur.shapes;
+@@ -4855,6 +4866,7 @@
+     return true;
+ }
+ 
++std::uint64_t g_render_gens = 1;  // every set of shared buffers has a number of its own
+ void live_prepare() {
+     using namespace live;
+     Tm tm(5);
+@@ -4867,7 +4879,7 @@
+         return true;
+     };
+     bool changed = !LV.group;
+-    changed |= grow(LV.vbuf, LV.vcap, LV.vertices.size() * sizeof(Vtx), static_cast<WGPUBufferUsage>(WGPUBufferUsage_Vertex | WGPUBufferUsage_CopyDst));
++    changed |= grow(LV.vbuf, LV.vcap, LV.vertices.size() * sizeof(Vtx), static_cast<WGPUBufferUsage>(WGPUBufferUsage_Vertex | WGPUBufferUsage_CopyDst | (mix_on() ? WGPUBufferUsage_Storage : 0)));
+     changed |= grow(LV.sbuf, LV.scap, LV.setups.size() * 4, static_cast<WGPUBufferUsage>(WGPUBufferUsage_Storage | WGPUBufferUsage_CopyDst));
+     changed |= grow(LV.pbuf, LV.pcap, LV.params.size() * 256, static_cast<WGPUBufferUsage>(WGPUBufferUsage_Uniform | WGPUBufferUsage_CopyDst));
+     if (changed) {
+@@ -4885,7 +4897,7 @@
+         d.entryCount = 8;
+         d.entries = e;
+         LV.group = memlog::new_group(c.device, &d);
+-        ++LV.render_gen;
++        LV.render_gen = ++g_render_gens;
+     }
+     const std::uint64_t vb = LV.vertices.size() * sizeof(Vtx), sb = LV.setups.size() * 4, pb = LV.params.size() * 256;
+     if (!os::env("PS2_GPU_HW_WATCH").empty()) {  // the test aid of watch_word: a hash of the bytes this submit sends, to compare runs
+@@ -4975,6 +4987,8 @@
+ // Every pass costs the window thread time in wgpu and in the driver (a new command buffer and its barriers), whatever is in it. PS2_GPU_HW_SHARE=1 lets the
+ // card's loads and write-backs (compute work) share the caller's compute pass with the painter's commands around them, so only a render pass ends it.
+ // Off by default: on an Intel laptop it saved no measurable time.
++bool g_mix_again = false;  // live_encode encodes kept work
++int g_mix_reach = 0;       // LiveBatch::reach of that work
+ bool share_pass() { static const bool on = os::env("PS2_GPU_HW_SHARE") == "1"; return on; }  // read on first use, so switches.txt can set it
+ 
+ WGPUComputePassEncoder live_encode(WGPUCommandEncoder enc, std::uint32_t upto, WGPUComputePassEncoder pass) {
+@@ -4992,6 +5006,7 @@
+             cp = nullptr;
+         }
+     };
++    g_reach_more = g_mix_again ? g_mix_reach : 0;
+     if (!share_pass()) close();
+     if (g_stage_copy) {  // the frame's data from the staging buffer, before the first of the card's passes that reads it (a copy cannot be inside a pass)
+         close();
+@@ -5003,6 +5018,7 @@
+     }
+     while (LV.cursor < LV.ops.size() && LV.ops[LV.cursor].after <= upto) {
+         const LOp &op = LV.ops[LV.cursor++];
++        if (g_mix_again && op.kind == LOp::Display) continue;
+         switch (op.kind) {
+         case LOp::Load:
+         case LOp::Store:
+@@ -5263,6 +5279,190 @@
+     std::fprintf(stderr, "[hw-watch] submit %llu serial %llu word %08x ops%s\n", static_cast<unsigned long long>(submits), static_cast<unsigned long long>(live::LV.serial), v, ops.c_str());
+ }
+ 
++// ---- PS2_INTERP_GPU=1
++struct MixSub {
++    std::vector<live::LOp> ops;
++    std::vector<Run> runs;
++    std::vector<Vtx> vertices;
++    std::vector<std::uint32_t> origins, setups;
++    std::vector<std::array<std::uint32_t, 64>> params;
++    WGPUBuffer vbuf = nullptr, sbuf = nullptr, pbuf = nullptr;  // the submit's own: swapped with the live path's
++    std::uint64_t vcap = 0, scap = 0, pcap = 0, render_gen = 0;
++    WGPUBindGroup group = nullptr;
++    WGPUBuffer delta = nullptr, mixed = nullptr;
++    std::uint64_t dcap = 0, mcap = 0;
++    WGPUBindGroup mix_group = nullptr;
++    WGPUBuffer grouped[3] = {};
++};
++namespace {
++MixSub *g_mix_into = nullptr;
++std::vector<std::pair<std::uint64_t, std::unique_ptr<live::Gen>>> g_mix_held;  // pictures the live path gave up that kept work may still draw on
++WGPUComputePipeline g_mix_pipeline = nullptr;
++WGPUBuffer g_mix_uniform = nullptr;
++constexpr const char *kMixShader = R"(
++@group(0) @binding(0) var<storage, read> b: array<u32>;
++@group(0) @binding(1) var<storage, read> d: array<u32>;
++@group(0) @binding(2) var<storage, read_write> o: array<u32>;
++@group(0) @binding(3) var<uniform> u: vec4<f32>;
++fn bf(i: u32) -> f32 { return bitcast<f32>(b[i]); }
++fn df(i: u32) -> f32 { return bitcast<f32>(d[i]); }
++fn level(i: u32) -> u32 {  // a colour: whole levels move, the place on the bone in the fraction stays (vs in hwdraw.wgsl)
++    let c = bf(i);
++    let w = floor(c);
++    return bitcast<u32>(clamp(w + floor(df(i) * u.x + 0.5), 0.0, 255.0) + (c - w));
++}
++@compute @workgroup_size(64)
++fn main(@builtin(global_invocation_id) id: vec3<u32>) {
++    let i = id.x * 12u;
++    if (i + 11u >= arrayLength(&d) || i + 11u >= arrayLength(&o)) { return; }
++    let how = d[i + 11u];
++    if ((how & 1u) == 0u) {
++        for (var k = 0u; k < 12u; k += 1u) { o[i + k] = b[i + k]; }
++        return;
++    }
++    o[i] = bitcast<u32>(floor((bf(i) + df(i) * u.x) * 16.0 + 0.5) / 16.0);
++    o[i + 1u] = bitcast<u32>(floor((bf(i + 1u) + df(i + 1u) * u.x) * 16.0 + 0.5) / 16.0);
++    o[i + 2u] = bitcast<u32>(clamp(bf(i + 2u) + df(i + 2u) * u.x, 0.0, 16777215.0 / 16777216.0));
++    o[i + 3u] = level(i + 3u);
++    o[i + 4u] = level(i + 4u);
++    o[i + 5u] = level(i + 5u);
++    o[i + 6u] = level(i + 6u);
++    o[i + 7u] = bitcast<u32>(bf(i + 7u) + df(i + 7u) * u.x);
++    o[i + 8u] = bitcast<u32>(bf(i + 8u) + df(i + 8u) * u.x);
++    o[i + 9u] = bitcast<u32>(bf(i + 9u) + df(i + 9u) * u.x);
++    let p = u32(bf(i + 10u));  // the fog byte, over it the two of the normal
++    let fog = u32(clamp(f32(p & 255u) + floor(df(i + 10u) * u.x + 0.5), 0.0, 255.0));
++    var nx = (p >> 8u) & 255u;
++    var ny = p >> 16u;
++    if ((how & 2u) != 0u) {
++        nx = u32(clamp(f32(nx) + floor((f32((how >> 2u) & 1023u) - 512.0) * u.x + 0.5), 0.0, 255.0));
++        ny = u32(clamp(f32(ny) + floor((f32((how >> 12u) & 1023u) - 512.0) * u.x + 0.5), 0.0, 255.0));
++    }
++    o[i + 10u] = bitcast<u32>(f32(fog | (nx << 8u) | (ny << 16u)));
++    o[i + 11u] = b[i + 11u];
++}
++)";
++}
++bool mix_on() {
++    static const bool on = os::env("PS2_INTERP_GPU") == "1";
++    return on && live::LV.on;
++}
++MixSub *mix_new() { return new MixSub; }
++void mix_take(MixSub *into) { g_mix_into = into; }
++const std::vector<std::uint32_t> &mix_origins(const MixSub &m) { return m.origins; }
++
++static void mix_swap_work(MixSub &m) {
++    using namespace live;
++    std::swap(LV.ops, m.ops), std::swap(LV.runs, m.runs), std::swap(LV.vertices, m.vertices);
++    std::swap(LV.origins, m.origins), std::swap(LV.setups, m.setups), std::swap(LV.params, m.params);
++}
++static void mix_swap_buffers(MixSub &m) {
++    using namespace live;
++    std::swap(LV.vbuf, m.vbuf), std::swap(LV.sbuf, m.sbuf), std::swap(LV.pbuf, m.pbuf);
++    std::swap(LV.vcap, m.vcap), std::swap(LV.scap, m.scap), std::swap(LV.pcap, m.pcap);
++    std::swap(LV.group, m.group), std::swap(LV.render_gen, m.render_gen);
++}
++void mix_keep() {
++    if (!g_mix_into) return;
++    MixSub &m = *g_mix_into;
++    g_mix_into = nullptr;
++    live::LV.origins.resize(live::LV.vertices.size(), 0);
++    mix_swap_work(m);
++    if (!m.ops.empty()) mix_swap_buffers(m);
++}
++void mix_hold() {
++    using namespace live;
++    for (auto &g : LV.retired) g_mix_held.emplace_back(LV.serial, std::move(g));
++    std::erase_if(g_mix_held, [](const auto &h) { return h.first + 500 < LV.serial; });
++}
++static WGPUBuffer mix_buffer(std::uint64_t size, WGPUBufferUsage usage) {
++    WGPUBufferDescriptor d = WGPU_BUFFER_DESCRIPTOR_INIT;
++    d.size = size, d.usage = usage;
++    return wgpuDeviceCreateBuffer(g_gpu.ctx->device, &d);
++}
++void mix_upload(MixSub &m, const std::uint32_t *deltas) {
++    const std::uint64_t bytes = m.vertices.size() * sizeof(Vtx);
++    if (!bytes) return;
++    if (m.dcap < bytes) {
++        if (m.delta) wgpuBufferRelease(m.delta);
++        m.dcap = std::max(bytes, m.dcap * 2);
++        m.delta = mix_buffer(m.dcap, static_cast<WGPUBufferUsage>(WGPUBufferUsage_Storage | WGPUBufferUsage_CopyDst));
++    }
++    wgpuQueueWriteBuffer(g_gpu.ctx->queue, m.delta, 0, deltas, bytes);
++}
++static WGPUBuffer mix_uniform() {
++    if (!g_mix_uniform) g_mix_uniform = mix_buffer(16, static_cast<WGPUBufferUsage>(WGPUBufferUsage_Uniform | WGPUBufferUsage_CopyDst));
++    return g_mix_uniform;
++}
++void mix_rest(float rest) {
++    const float u[4] = {rest, 0, 0, 0};
++    wgpuQueueWriteBuffer(g_gpu.ctx->queue, mix_uniform(), 0, u, sizeof u);
++}
++void mix_blend(WGPUComputePassEncoder pass, MixSub &m) {
++    const std::uint64_t bytes = m.vertices.size() * sizeof(Vtx);
++    if (!bytes) return;
++    if (!g_mix_pipeline) {
++        WGPUShaderSourceWGSL source = WGPU_SHADER_SOURCE_WGSL_INIT;
++        source.code = {kMixShader, WGPU_STRLEN};
++        WGPUShaderModuleDescriptor md = WGPU_SHADER_MODULE_DESCRIPTOR_INIT;
++        md.nextInChain = &source.chain;
++        WGPUShaderModule module = wgpuDeviceCreateShaderModule(g_gpu.ctx->device, &md);
++        WGPUComputePipelineDescriptor pd = WGPU_COMPUTE_PIPELINE_DESCRIPTOR_INIT;
++        pd.compute.module = module;
++        pd.compute.entryPoint = {"main", WGPU_STRLEN};
++        g_mix_pipeline = wgpuDeviceCreateComputePipeline(g_gpu.ctx->device, &pd);
++        wgpuShaderModuleRelease(module);
++    }
++    if (m.mcap < bytes) {
++        if (m.mixed) wgpuBufferRelease(m.mixed);
++        m.mcap = std::max(bytes, m.mcap * 2);
++        m.mixed = mix_buffer(m.mcap, static_cast<WGPUBufferUsage>(WGPUBufferUsage_Storage | WGPUBufferUsage_Vertex));
++    }
++    const WGPUBuffer now[3] = {m.vbuf, m.delta, m.mixed};
++    if (!m.mix_group || std::memcmp(now, m.grouped, sizeof now) != 0) {
++        if (m.mix_group) wgpuBindGroupRelease(m.mix_group);
++        WGPUBindGroupEntry e[4] = {};
++        for (std::uint32_t i = 0; i < 4; ++i) {
++            e[i] = WGPU_BIND_GROUP_ENTRY_INIT;
++            e[i].binding = i;
++            e[i].buffer = i < 3 ? now[i] : mix_uniform();
++            e[i].size = WGPU_WHOLE_SIZE;
++        }
++        WGPUBindGroupDescriptor d = WGPU_BIND_GROUP_DESCRIPTOR_INIT;
++        d.layout = wgpuComputePipelineGetBindGroupLayout(g_mix_pipeline, 0);
++        d.entryCount = 4;
++        d.entries = e;
++        m.mix_group = wgpuDeviceCreateBindGroup(g_gpu.ctx->device, &d);
++        wgpuBindGroupLayoutRelease(d.layout);
++        std::memcpy(m.grouped, now, sizeof now);
++    }
++    wgpuComputePassEncoderSetPipeline(pass, g_mix_pipeline);
++    wgpuComputePassEncoderSetBindGroup(pass, 0, m.mix_group, 0, nullptr);
++    wgpuComputePassEncoderDispatchWorkgroups(pass, static_cast<std::uint32_t>((m.vertices.size() + 63) / 64), 1, 1);
++}
++void mix_enter(MixSub &m, int reach) {
++    g_mix_reach = reach;
++    mix_swap_work(m);
++    mix_swap_buffers(m);
++    std::swap(live::LV.vbuf, m.mixed);
++    live::LV.cursor = 0;
++    g_mix_again = true;
++}
++void mix_leave(MixSub &m) {
++    std::swap(live::LV.vbuf, m.mixed);
++    mix_swap_buffers(m);
++    mix_swap_work(m);
++    live::LV.cursor = 0;
++    g_mix_again = false;
++}
++void mix_submitted() {
++    using namespace live;
++    for (WGPUBindGroup g : g_temp_groups) memlog::del_group(g);
++    for (WGPUBuffer b : g_temp_buffers) memlog::del_buffer(b);
++    g_temp_groups.clear();
++    g_temp_buffers.clear();
++}
++
+ void live_submitted() {
+     using namespace live;
+     if (!LV.on) return;
+@@ -5281,14 +5481,17 @@
+         g_stage_now = -1;
+         g_stage_copy = false;
+     }
++    mix_keep();
+     LV.ops.clear();
+     LV.cursor = 0;
+     LV.vertices.clear();
++    LV.origins.clear();
+     LV.setups.clear();
+     LV.params.clear();
+     LV.runs.clear();
+     ++LV.serial;
+     for (const auto &g : LV.retired) purge_src(g->id);
++    if (mix_on()) mix_hold();
+     LV.retired.clear();
+     for (WGPUBindGroup g : g_temp_groups) memlog::del_group(g);
+     for (WGPUBuffer b : g_temp_buffers) memlog::del_buffer(b);
+diff --git a/runtime/src/gs/gpu/hwdraw.hpp b/runtime/src/gs/gpu/hwdraw.hpp
+--- a/runtime/src/gs/gpu/hwdraw.hpp
++++ b/runtime/src/gs/gpu/hwdraw.hpp
+@@ -92,6 +92,8 @@
+     const std::uint64_t *reads;    // byte ranges (low, high) of the textures the batch reads
+     std::uint32_t read_count;
+     std::uint64_t frame;
++    const std::uint32_t *origins = nullptr;  // PS2_INTERP_GPU: one word per shape, where motion.cpp keeps its vertices
++    int reach = 0;                           // PS2_INTERP_GPU: how many pixels away from here its vertices may be drawn later
+     const std::uint32_t *normals = nullptr;  // PS2_ARMOR_SHEEN: two words per shape, 16 bits per corner (vu_native.cpp, pack_normal)
+ };
+ struct LiveDisplay {
+@@ -138,6 +140,19 @@
+ WGPUComputePassEncoder live_encode(WGPUCommandEncoder enc, std::uint32_t upto, WGPUComputePassEncoder pass);
+ void live_submitted();                         // submit: the work is handed over
+ void live_stats();
++
++// ---- PS2_INTERP_GPU=1 (v1.1): the card's work of one submit, kept with its buffers, to be encoded again with the vertices moved by a compute pass (gpu.cpp, mix).
++struct MixSub;
++bool mix_on();                                  // the switch; only with the live card path
++MixSub *mix_new();
++void mix_take(MixSub *into);                    // the next live_submitted() puts its work and its buffers there
++const std::vector<std::uint32_t> &mix_origins(const MixSub &m);
++void mix_upload(MixSub &m, const std::uint32_t *deltas);  // 12 words per vertex of the submit (any thread)
++void mix_rest(float rest);                      // how far back every vertex goes: 0 the later picture, 1 the earlier one
++void mix_blend(WGPUComputePassEncoder pass, MixSub &m);
++void mix_enter(MixSub &m, int reach);                      // live_before/live_encode then speak of this work
++void mix_leave(MixSub &m);
++void mix_submitted();
+ // PS2_GPU_HW_TIME=1: the window thread's time in wgpu's finish and submit, split by submits with and without card work. live_clock is 0 when the switch is off.
+ std::uint64_t live_clock();
+ void live_wgpu_time(bool card, std::uint64_t before_finish, std::uint64_t before_submit, std::uint64_t after);
+diff --git a/runtime/src/gs/gpu/motion.cpp b/runtime/src/gs/gpu/motion.cpp
+--- a/runtime/src/gs/gpu/motion.cpp
++++ b/runtime/src/gs/gpu/motion.cpp
+@@ -8,6 +8,7 @@
+ 
+ #include "gpu.hpp"
+ #include "motion_match.hpp"
++#include "motion_pace.hpp"
+ #include "ps2/os.hpp"
+ #include "ps2/system.hpp"
+ #include "ps2/video.hpp"
+@@ -49,6 +50,7 @@
+ };
+ 
+ constexpr int kLive = 2;                        // the scene that holds the GS during a replay
++constexpr double kLead = 5.0;                   // MOD-HOOK: ms before the end of one blended picture at which the next one is begun
+ constexpr double kField = 0.02;                 // PAL: seconds of one video field
+ // MOD-HOOK: limits of a recorded picture; over them it is shown as usual, with nothing drawn between
+ constexpr std::size_t kMostBytes = 24u << 20;   // a picture that uploads more than this is not recorded
+@@ -83,12 +85,13 @@
+         wake_.notify_one();
+         thread_.join();
+     }
+-    void start(const Geometry &a, const Geometry &b, const Displays &displays) {
++    double delta_ms() const { return delta_ms_; }
++    void start(const Geometry &a, const Geometry &b, const Displays &displays, int scene) {
+         wait();
+         if (!thread_.joinable()) thread_ = std::thread([this] { run(); });
+         {
+             const std::lock_guard<std::mutex> hold(mutex_);
+-            a_ = &a, b_ = &b, displays_ = displays;
++            a_ = &a, b_ = &b, displays_ = displays, scene_ = scene;
+             busy_ = true;
+         }
+         wake_.notify_one();
+@@ -102,14 +105,60 @@
+     double ms() const { return ms_; }
+ 
+ private:
++    // What the card adds to a vertex of the later picture to have the earlier one's (hwdraw.cpp, kMixShader): the same as blend() with alpha 0, taken apart
++    static void deltas(void *user, const std::uint32_t *origins, std::size_t count, std::uint32_t *words) {
++        Pairing &me = *static_cast<Pairing *>(user);
++        const int parts = count < 1024 ? 1 : 2 * me.team_->size();
++        me.team_->run(parts, [&](int part) {
++            for (std::size_t i = count * part / parts, end = count * (part + 1) / parts; i < end; ++i) {
++                std::memset(&words[i * 12], 0, 48);
++                if (origins[i] >> 31) me.delta(origins[i], &words[i * 12]);
++            }
++        });
++    }
++    void delta(std::uint32_t origin, std::uint32_t *w) const {
++        const Pairing &me = *this;
++        const std::uint32_t first = origin & 0x3FFFFFFu, corner = origin >> 26 & 7u;
++        const bool fst = origin >> 29 & 1u, iip = origin >> 30 & 1u, sprite = corner >= 4;
++        const std::vector<Vertex> &vs = me.b_->vertices;
++        if (first + (sprite ? 2u : 3u) > vs.size() || first + 1 >= g_match.back.size()) return;
++        const auto old = [&](std::uint32_t i) { return blend(vs[i], g_match.back[i], g_match.back[i].from >= 0 ? &me.a_->vertices[g_match.back[i].from] : nullptr, 0.0f); };
++        const std::uint32_t ix = first + (sprite ? corner & 1u : corner), iy = first + (sprite ? corner >> 1 & 1u : corner);
++        const std::uint32_t ic = sprite ? first + 1 : iip ? ix : first + 2, iz = sprite ? first + 1 : ix;
++        const Vertex x = old(ix), y = iy == ix ? x : old(iy), c = ic == ix ? x : old(ic), z = iz == ix ? x : old(iz);
++        float d[11];
++        d[0] = static_cast<float>(static_cast<std::int32_t>(x.x) - static_cast<std::int32_t>(vs[ix].x)) / 16.0f;
++        d[1] = static_cast<float>(static_cast<std::int32_t>(y.y) - static_cast<std::int32_t>(vs[iy].y)) / 16.0f;
++        d[2] = static_cast<float>((static_cast<double>(std::min(z.z, 16777215u)) - static_cast<double>(std::min(vs[iz].z, 16777215u))) / 16777216.0);
++        d[3] = static_cast<float>(c.r - vs[ic].r), d[4] = static_cast<float>(c.g - vs[ic].g), d[5] = static_cast<float>(c.b - vs[ic].b), d[6] = static_cast<float>(c.a - vs[ic].a);
++        d[7] = fst ? static_cast<float>(x.u) - static_cast<float>(vs[ix].u) : x.s - vs[ix].s;
++        d[8] = fst ? static_cast<float>(y.v) - static_cast<float>(vs[iy].v) : y.t - vs[iy].t;
++        d[9] = fst ? 0.0f : z.q - vs[iz].q;
++        d[10] = static_cast<float>(z.f - vs[iz].f);
++        std::uint32_t how = 0;
++        if (!sprite && !fst && carries(vs[ix])) {
++            const int nx = static_cast<int>(x.v & 255u) - static_cast<int>(vs[ix].v & 255u), ny = static_cast<int>(x.v >> 8 & 255u) - static_cast<int>(vs[ix].v >> 8 & 255u);
++            if (nx || ny) how = 3u | static_cast<std::uint32_t>(nx + 512) << 2 | static_cast<std::uint32_t>(ny + 512) << 12;
++        }
++        for (const float v : d) how |= v != 0.0f;
++        std::memcpy(w, d, sizeof d);
++        w[11] = how;
++    }
+     void run() {
++        Team team(Team::spare());
++        team_ = &team;
+         std::unique_lock<std::mutex> hold(mutex_);
+         for (;;) {
+             wake_.wait(hold, [this] { return quit_ || busy_.load(); });
+             if (quit_) return;
+             hold.unlock();
+             const double from = seconds();
+-            matcher_.run(*a_, *b_, displays_, g_match);
++            team.open();
++            matcher_.run(*a_, *b_, displays_, g_match, &team);
++            const double paired = seconds();
++            if (scene_ >= 0 && g_match.moved && g_match.share() >= 0.5) gpu::mix_deltas(scene_, deltas, this);
++            team.close();
++            delta_ms_ = (seconds() - paired) * 1000.0;
+             ms_ = (seconds() - from) * 1000.0;
+             hold.lock();
+             busy_.store(false, std::memory_order_release);
+@@ -123,7 +172,9 @@
+     const Geometry *a_ = nullptr, *b_ = nullptr;
+     Displays displays_;
+     Matcher matcher_;
+-    double ms_ = 0;
++    Team *team_ = nullptr;  // run()'s
++    int scene_ = -1;  // PS2_INTERP_GPU: where the later picture's work is kept
++    double ms_ = 0, delta_ms_ = 0;
+     std::thread thread_;
+ } g_pairing;
+ 
+@@ -155,11 +206,15 @@
+ } g_clock;
+ 
+ bool g_on = false;
+-// MOD-HOOK: g_rate is the default pictures a second (set_rate changes it; 0 or less: no limit). g_allowed: the cap mind_the_pace lowers.
+-double g_rate = 60.0, g_allowed = 1000.0, g_next = 0;
+-std::uint32_t g_pace_frame = 0;
+-double g_pace_at = 0, g_hold = 2.0, g_held_until = 0;  // after the pace was lost: how long the extra pictures wait to come back
++// MOD-HOOK: g_rate is the default pictures a second (set_rate changes it; 0 or less: no limit).
++double g_rate = 60.0, g_next = 0;
++Pacer g_pacer;  // the game's own pace comes first: when the game falls behind the extra pictures get fewer, and come back slowly
++double rate_now() { return std::min(g_rate > 0 ? g_rate : 1000.0, g_pacer.allowed()); }
+ Stats g_stats{};
++// PS2_INTERP_GPU: the card blends while there are at least this many pictures to one of the game's. With fewer there is a single one between,
++// which would wait behind the game's own drawing and come out late; the processor has the time to draw it then.
++constexpr double kCardRoom = 3.0;  // MOD-HOOK
++bool card_mixes() { return gpu::mix_on() && rate_now() * g_clock.field * g_fields >= kCardRoom - 0.01; }
+ 
+ const char *const kCheck = std::getenv("PS2_MOTION_CHECK");
+ const char *const kDump = std::getenv("PS2_MOTION_DUMP");
+@@ -193,12 +248,15 @@
+     if (g_pair.on && g_number > g_pair.b + 1) drop_pair();
+     Picture &p = picture(g_number);
+     p.shapes.clear();
++    p.shapes.number = g_number;
+     p.ops.clear();
+     p.bytes.clear();
+     p.number = g_number;
+     p.fbp = fbp;
+     p.usable = gpu::scene_ready();
+     if (p.usable) gpu::scene_save(p.scene());
++    if (p.usable && card_mixes()) gpu::mix_open(p.scene());
++    else g_pairing.wait(), gpu::mix_drop();
+     g_setup_known = false;
+     ++g_stats.pictures;
+ }
+@@ -294,6 +352,8 @@
+     display(g_pair.show_b, real, w, h);
+     gpu::read_state(before, scale, palette);
+     gpu::scene_save(kLive);
++    gpu::mix_pause(true);
++    std::vector<std::uint32_t> old[4];
+     gpu::scene_load(b.scene());
+     replay(b, a, 1.0f);
+     display(g_pair.show_b, again, w, h);
+@@ -309,9 +369,26 @@
+             replay(b, a, 0.25f * static_cast<float>(quarter));
+             display(g_pair.show_b, shot, w, h);
+             write_picture(quarter == 1 ? "1" : quarter == 2 ? "2" : "3", shot, w, h);
++            old[quarter - 1] = shot;
+         }
+     }
+     gpu::scene_load(kLive);
++    gpu::mix_pause(false);
++    old[3] = again;
++    for (int quarter = 1; quarter <= 4 && gpu::mix_on() && !g_pair.cut && !g_pair.still; ++quarter) {  // the card's blend against the processor's
++        if (old[quarter - 1].empty() || !gpu::mix_begin(b.scene(), kLive, 1.0f - 0.25f * static_cast<float>(quarter), false)) continue;
++        std::vector<std::uint32_t> shot;
++        display(g_pair.show_b, shot, w, h);
++        gpu::mix_end();
++        if (kDump) write_picture(quarter == 1 ? "1g" : quarter == 2 ? "2g" : quarter == 3 ? "3g" : "4g", shot, w, h);
++        std::size_t any = 0, far = 0;
++        for (std::size_t i = 0; i < shot.size() && i < old[quarter - 1].size(); ++i) {
++            int most = 0;
++            for (int c = 0; c < 24; c += 8) most = std::max(most, std::abs(static_cast<int>(shot[i] >> c & 255u) - static_cast<int>(old[quarter - 1][i] >> c & 255u)));
++            any += most > 0, far += most > 16;
++        }
++        std::fprintf(stderr, "[mix-check] field %u alpha %.2f: %zu px distintos, %zu por mas de 16, de %zu\n", g_pair.frame, 0.25 * quarter, any, far, shot.size());
++    }
+     gpu::read_state(after, scale, palette_after);
+     ++looked;
+     std::size_t differ = 0;
+@@ -323,30 +400,9 @@
+                  static_cast<unsigned long long>(looked), static_cast<unsigned long long>(wrong), static_cast<unsigned long long>(spoilt));
+ }
+ 
+-// The game's own pace comes first: when its pictures arrive late the extra ones get fewer, and come back slowly.
+-void mind_the_pace(std::uint32_t frame, double now) {
+-    if (g_pace_at == 0 || frame < g_pace_frame || frame - g_pace_frame > 200) {
+-        g_pace_frame = frame, g_pace_at = now;
+-        return;
+-    }
+-    const std::uint32_t n = frame - g_pace_frame;
+-    if (n < 25) return;
+-    const double pace = n * kField / (now - g_pace_at);  // 1.0: the game runs at full speed
+-    const double top = g_rate > 0 ? g_rate : 1000.0;
+-    if (pace < 0.97) {
+-        g_allowed = std::min(g_allowed, top) * (pace < 0.85 ? 0.6 : 0.85);
+-        g_hold = now - g_held_until < 10.0 ? std::min(g_hold * 2.0, 16.0) : 2.0;  // lost again soon after the last time: wait longer
+-        g_held_until = now + g_hold;
+-    } else if (now >= g_held_until) {
+-        g_allowed = std::min(top, std::max(g_allowed, 25.0) * 1.08);
+-    }
+-    g_allowed = std::max(g_allowed, 20.0);
+-    g_pace_frame = frame;
+-    g_pace_at = now;
+-}
+-
+ }  // namespace
+ 
++double g_last_draw = 0;
+ void note_draw(const State &s, int count) {
+     const std::uint32_t generation = g_setup_generation;
+     if (!g_setup_known || g_setup_seen != generation) {
+@@ -356,11 +412,20 @@
+     }
+     Picture *p = recording();
+     if (!p) return;
++    if (gpu::interp_logging()) {
++        g_last_draw = seconds();
++        if (p->shapes.prims.size() % 1000 == 0) {
++            char line[80];
++            std::snprintf(line, sizeof line, "d %llu %zu %.3f", static_cast<unsigned long long>(g_number), p->shapes.prims.size(), g_last_draw * 1000.0);
++            gpu::interp_log(line);
++        }
++    }
+     if (p->shapes.prims.size() >= kMostPrims) {
+         p->usable = false;
+         return;
+     }
+     const std::uint32_t setup = setup_of(*p, s), at = static_cast<std::uint32_t>(p->shapes.prims.size());
++    gpu::mix_origin(static_cast<std::uint32_t>(p->shapes.vertices.size()));
+     p->shapes.prims.push_back({setup, static_cast<std::uint32_t>(p->shapes.vertices.size()), static_cast<std::uint8_t>(count)});
+     p->shapes.vertices.insert(p->shapes.vertices.end(), s.queue, s.queue + count);
+     if (!p->ops.empty() && p->ops.back().kind == Op::draws) ++p->ops.back().count;
+@@ -399,6 +464,7 @@
+ 
+ void reset() {
+     drop_pair();
++    gpu::mix_drop();
+     for (Picture &p : g_pictures) p.number = 0, p.usable = false;
+     g_displays = Displays{};
+     g_setup_known = false;
+@@ -411,9 +477,7 @@
+     if (on == g_on) return;
+     g_on = on;
+     g_recording = on && gpu::mode() == gpu::Mode::primary;
+-    g_allowed = 1000.0;
+-    g_held_until = 0;
+-    g_pace_at = 0;
++    g_pacer.reset();
+     reset();
+     if (!on) {
+         for (Picture &p : g_pictures) p = Picture{};
+@@ -423,7 +487,7 @@
+ 
+ void set_rate(double hz) {
+     g_rate = hz;
+-    g_allowed = 1000.0;
++    g_pacer.reset();
+ }
+ 
+ bool on_present(const DisplayRegs &r, std::uint32_t frame) {
+@@ -434,7 +498,7 @@
+     }
+     const double now = seconds();
+     g_clock.arrive(frame, now);
+-    mind_the_pace(frame, now);
++    g_pacer.arrive(frame, now, g_rate > 0 ? g_rate : 1000.0);
+     const int circuit = (r.pmode & 2u) ? 1 : (r.pmode & 1u) ? 0 : -1;
+     if (circuit < 0) {
+         drop_pair();
+@@ -451,7 +515,7 @@
+         return g_pair.on;
+     }
+     const std::uint32_t fields = std::clamp<std::uint32_t>(frame - g_change, 1u, 4u);
+-    if (fields > g_fields) g_held_until = 0;  // another kind of screen, with more room between its pictures
++    if (fields > g_fields) g_pacer.roomier();  // another kind of screen, with more room between its pictures
+     g_fields = fields;
+     g_change = frame;
+     g_shown = fbp;
+@@ -468,7 +532,13 @@
+     g_pair.frame = frame;
+     g_pair.fields = g_fields;
+     ++g_stats.pairs;
+-    g_pairing.start(a->shapes, b->shapes, g_displays);
++    if (gpu::interp_logging()) {
++        char line[64];
++        std::snprintf(line, sizeof line, "b %u %.3f %.3f %llu", frame, (now - g_last_draw) * 1000.0, now * 1000.0, static_cast<unsigned long long>(g_number));
++        gpu::interp_log(line);
++    }
++    gpu::mix_close(b->scene());
++    g_pairing.start(a->shapes, b->shapes, g_displays, gpu::mix_on() && gpu::mix_ready(b->scene()) ? b->scene() : -1);
+     return true;
+ }
+ 
+@@ -477,7 +547,7 @@
+     constexpr double kIdle = 0.02;
+     if (!g_recording || !g_pair.on) return kIdle;
+     const double now = seconds();
+-    const double rate = std::min(g_rate > 0 ? g_rate : 1000.0, g_allowed);
++    const double rate = rate_now();
+     const double period = g_clock.field * g_pair.fields, room = rate * period;  // room: how many pictures fit between two of the game's
+     if (room < 1.15) {  // none of ours: the game's pictures alone, every one of them
+         if (!g_pair.first_shown && g_number == g_pair.b) present(g_pair.show_a);
+@@ -504,7 +574,10 @@
+         reset();
+         return kIdle;
+     }
+-    if (gpu::replays_under_way() >= 2 || presents_waiting() >= 2) {
++    // The card's blend asks the screen for its next picture, and that waits until the card has done all it was given: it is begun when the
++    // one under way is about to finish, so the game's drawing goes on meanwhile.
++    const int under_way = gpu::replays_under_way();
++    if (under_way >= 2 || (under_way && card_mixes() && gpu::replay_left_ms() > kLead) || presents_waiting() >= 2) {
+         ++g_stats.skipped;
+         return 0.001;
+     }
+@@ -544,28 +617,47 @@
+     }
+     if (!gpu::scene_ready()) return 0.001;
+     const double from = seconds();
+-    gpu::scene_save(kLive);
+-    if (!gpu::scene_load(b->scene())) {
+-        drop_pair();
+-        return kIdle;
+-    }
+-    replay(*b, *a, static_cast<float>(std::max(alpha, 0.0)));
+-    present(g_pair.show_b);
+-    gpu::scene_load(kLive);
++    double shown = 0;
++    const bool mixed = gpu::mix_on() && gpu::mix_begin(b->scene(), kLive, static_cast<float>(1.0 - std::max(alpha, 0.0)));
++    if (mixed) {
++        shown = seconds();
++        present(g_pair.show_b);
++        shown = seconds() - shown;
++        gpu::mix_end();
++    } else {
++        gpu::scene_save(kLive);
++        gpu::mix_pause(true);
++        if (!gpu::scene_load(b->scene())) {
++            gpu::mix_pause(false);
++            drop_pair();
++            return kIdle;
++        }
++        replay(*b, *a, static_cast<float>(std::max(alpha, 0.0)));
++        shown = seconds();
++        present(g_pair.show_b);
++        shown = seconds() - shown;
++        gpu::scene_load(kLive);
++        gpu::mix_pause(false);
++    }
+     gpu::replay_sent();
+     ++g_stats.replays;
+     g_stats.replay_ms = (seconds() - from) * 1000.0;
++    if (gpu::interp_logging()) {
++        char line[160];
++        std::snprintf(line, sizeof line, "r %.3f %u %.3f %.3f %.3f %d %.3f %.3f %.0f", from * 1000.0, g_pair.frame, g_stats.replay_ms, shown * 1000.0, gpu::replay_ms(), mixed ? 1 : 0, g_pairing.ms(), g_pairing.delta_ms(), rate_now());
++        gpu::interp_log(line);
++    }
+     if (kLog && g_stats.replays % 200 == 0)
+         std::fprintf(stderr, "[motion] %llu pictures, %llu pairs (%llu still, %llu cuts), %llu late, %llu not repeatable, %llu drawn between, %llu put off | pairing %.1f ms, drawing again %.1f ms, card %.1f ms, at most %.0f a second, matched %u of %u\n",
+                      static_cast<unsigned long long>(g_stats.pictures), static_cast<unsigned long long>(g_stats.pairs), static_cast<unsigned long long>(g_stats.still),
+                      static_cast<unsigned long long>(g_stats.cuts), static_cast<unsigned long long>(g_stats.late), static_cast<unsigned long long>(g_stats.unsupported),
+                      static_cast<unsigned long long>(g_stats.replays), static_cast<unsigned long long>(g_stats.skipped), g_stats.match_ms, g_stats.replay_ms, gpu::replay_ms(),
+-                     std::min(g_rate > 0 ? g_rate : 1000.0, g_allowed), g_match.matched, g_match.total);
++                     rate_now(), g_match.matched, g_match.total);
+     return std::max(0.0, std::min(g_next - seconds(), kIdle));
+ }
+ 
+ Stats stats() {
+-    g_stats.rate = std::min(g_rate > 0 ? g_rate : 1000.0, g_allowed);
++    g_stats.rate = rate_now();
+     return g_stats;
+ }
+ 
+diff --git a/runtime/src/gs/gpu/motion_match.hpp b/runtime/src/gs/gpu/motion_match.hpp
+--- a/runtime/src/gs/gpu/motion_match.hpp
++++ b/runtime/src/gs/gpu/motion_match.hpp
+@@ -6,6 +6,7 @@
+ #pragma once
+ 
+ #include "../gs.hpp"
++#include "motion_team.hpp"
+ 
+ #include <algorithm>
+ #include <cmath>
+@@ -34,6 +35,7 @@
+     std::vector<Setup> setups;
+     std::vector<Prim> prims;
+     std::vector<Vertex> vertices;
++    std::uint64_t number = 0;  // which picture this is; 0: unknown, nothing worked out for it is used again
+     void clear() {
+         setups.clear();
+         prims.clear();
+@@ -117,21 +119,28 @@
+     static constexpr int kAround = 6;               // neighbours on each side, in drawing order, whose way decides between candidates
+     static constexpr float kPixel = 16.0f;          // one pixel in vertex units (12.4 fixed point)
+ 
+-    void run(const Geometry &a, const Geometry &b, const Displays &shown, Match &out) {
+-        out.back.assign(b.vertices.size(), Match::Back{});
++    // team: who shares the work (nullptr: nobody). The result is the same bit by bit with any number of threads.
++    void run(const Geometry &a, const Geometry &b, const Displays &shown, Match &out, Team *team = nullptr) {
++        team_ = team;
++        const std::size_t n = b.prims.size();
++        out.back.resize(b.vertices.size());
+         out.matched = 0;
+-        out.total = static_cast<std::uint32_t>(b.prims.size());
+-        out.moved = a.prims.size() != b.prims.size();
+-        partner_.assign(b.prims.size(), -1);
+-        loose_.assign(b.prims.size(), 0);
++        out.total = static_cast<std::uint32_t>(n);
++        out.moved = a.prims.size() != n;
++        partner_.assign(n, -1);
++        loose_.assign(n, 0);
+         used_.assign(a.prims.size(), 0);
+-        way_.assign(b.prims.size(), Pace{});
+-        shape(a, form_a_);
+-        shape(b, form_b_);
++        way_.assign(n, Pace{});
++        kept_ = seen_.is(a, shown);  // the later picture of the last pair is the earlier one of this: its shapes and its order are known
++        if (kept_) form_a_.swap(form_b_), order_.swap(order_first_);
++        else shape(a, form_a_);
++        split_runs(b);
++        first_look(b, shown);
+         pass(a, b, shown, 0);
+         pass(a, b, shown, 1);
+         pass(a, b, shown, 2);
+         spread(a, b, out);
++        seen_ = Seen{b.number, b.setups.size(), b.prims.size(), b.vertices.size(), shown};
+     }
+ 
+ private:
+@@ -148,10 +157,43 @@
+         Pace way;
+         float cost;  // what does not depend on the neighbours
+     };
+-    std::vector<Entry> order_, order_b_, spare_;
+-    std::vector<Choice> choices_;
++    struct Seen {  // the later picture of the last pair, as it was then
++        std::uint64_t number = 0;
++        std::size_t setups = 0, prims = 0, vertices = 0;
++        Displays shown;
++        bool is(const Geometry &g, const Displays &d) const {
++            return number && g.number == number && g.setups.size() == setups && g.prims.size() == prims && g.vertices.size() == vertices
++                && d.fbp[0] == shown.fbp[0] && d.fbp[1] == shown.fbp[1] && d.fbp[2] == shown.fbp[2];
++        }
++    } seen_;
++    bool kept_ = false;
++    Team *team_ = nullptr;
++    static constexpr int kMostParts = 8;
++    int parts(std::size_t n) const { return !team_ || n < 1024 ? 1 : std::min(kMostParts, 2 * team_->size()); }  // more parts than threads: they do not take the same time
++    template <class F> void share(int count, const F &f) {
++        if (team_ && count > 1) team_->run(count, f);
++        else for (int i = 0; i < count; ++i) f(i);
++    }
++    // Primitives [cuts_[i], cuts_[i + 1]) of the later picture: around() never looks from one part into another.
++    std::vector<std::uint32_t> cuts_;
++    void split_runs(const Geometry &b) {
++        const std::size_t n = b.prims.size();
++        const int count = parts(n);
++        cuts_.assign(1, 0);
++        for (int i = 1; i < count; ++i) {
++            std::size_t at = std::max<std::size_t>(n * i / count, cuts_.back());
++            while (at && at < n && b.prims[at].setup == b.prims[at - 1].setup) ++at;
++            cuts_.push_back(static_cast<std::uint32_t>(at));
++        }
++        cuts_.push_back(static_cast<std::uint32_t>(n));
++    }
++
++    std::vector<Entry> order_, order_b_, order_first_, spare_;  // order_first_: all of the later picture, for the next pair
++    std::vector<Choice> choices_[kMostParts];
++    std::vector<std::uint32_t> starts_[kMostParts];
++    typedef std::pair<const Choice *, const Choice *> Range;
+     std::vector<std::uint32_t> taken_by_, waiting_, again_;
+-    std::vector<std::pair<std::uint32_t, std::uint32_t>> ranges_;
++    std::vector<Range> ranges_;
+     std::vector<float> fit_;
+     struct Near {
+         Pace way;
+@@ -160,7 +202,7 @@
+     std::vector<Near> near_;
+     std::vector<std::uint8_t> stale_;
+     std::vector<std::uint8_t> swarm_;
+-    std::vector<std::int32_t> pick_;
++    std::vector<const Choice *> pick_;
+     std::vector<std::uint64_t> setup_a_, setup_b_;
+     std::vector<std::int32_t> partner_;
+     std::vector<std::uint8_t> used_, loose_;  // loose_: paired by material alone (pass 2)
+@@ -186,10 +228,15 @@
+     std::vector<Form> form_a_, form_b_;
+     std::vector<std::uint8_t> flat_;  // of each set-up of the later picture: sprites
+     void shape(const Geometry &g, std::vector<Form> &to) {
+-        to.resize(g.prims.size());
++        const std::size_t n = g.prims.size();
++        const int count = parts(n);
++        to.resize(n);
++        share(count, [&](int part) { forms(g, n * part / count, n * (part + 1) / count, to); });
++    }
++    static void forms(const Geometry &g, std::size_t from, std::size_t end, std::vector<Form> &to) {
+         std::uint32_t setup = ~0u;
+         std::int32_t x = 0, y = 0;
+-        for (std::size_t i = 0; i < g.prims.size(); ++i) {
++        for (std::size_t i = from; i < end; ++i) {
+             const Prim &p = g.prims[i];
+             if (p.setup != setup) setup = p.setup, offsets(g.setups[setup].state(), x, y);
+             Form &f = to[i];
+@@ -203,6 +250,23 @@
+         }
+     }
+ 
++    // What the later picture needs whatever the earlier one is: its shapes, its keys for the first pass and its places.
++    void first_look(const Geometry &b, const Displays &shown) {
++        const std::size_t n = b.prims.size();
++        form_b_.resize(n);
++        order_first_.resize(n);
++        setup_b_.resize(b.setups.size());
++        for (std::size_t i = 0; i < b.setups.size(); ++i) setup_b_[i] = setup_key(b.setups[i].state(), shown, false);
++        const int count = parts(n);
++        share(count + 1, [&](int part) {
++            if (part == count) return find_places(b);  // the longest one, given out first
++            const std::size_t from = n * part / count, end = n * (part + 1) / count;
++            forms(b, from, end, form_b_);
++            for (std::size_t i = from; i < end; ++i) order_first_[i] = {key(b, b.prims[i], setup_b_[b.prims[i].setup], 0) & 0x1FFFFFFFFull, static_cast<std::uint32_t>(i)};
++        });
++        by_key(order_first_);
++    }
++
+     static void offsets(const State &s, std::int32_t &x, std::int32_t &y) {
+         const Context &c = context(s);
+         x = static_cast<std::int32_t>(c.xyoffset & 0xFFFFu);
+@@ -215,7 +279,16 @@
+     void sorted(const Geometry &g, const std::vector<std::uint64_t> &setups, const auto &skip, int kind, std::vector<Entry> &to) {
+         to.clear();
+         for (std::uint32_t i = 0; i < g.prims.size(); ++i)
+-            if (!skip(i)) to.push_back({key(g, g.prims[i], setups[g.prims[i].setup], kind) & 0x1FFFFFFFFull, i});
++            if (!skip(i)) to.push_back({0, i});
++        const std::size_t n = to.size();
++        const int count = parts(n);
++        share(count, [&](int part) {
++            for (std::size_t k = n * part / count, end = n * (part + 1) / count; k < end; ++k)
++                to[k].key = key(g, g.prims[to[k].prim], setups[g.prims[to[k].prim].setup], kind) & 0x1FFFFFFFFull;
++        });
++        by_key(to);
++    }
++    void by_key(std::vector<Entry> &to) {
+         // By the 33 bits kept of the key, three turns of 11; the order of drawing stays among equals.
+         spare_.resize(to.size());
+         for (int shift = 0; shift < 33; shift += 11) {
+@@ -235,114 +308,139 @@
+             to.resize(g.setups.size());
+             for (std::size_t i = 0; i < g.setups.size(); ++i) to[i] = setup_key(g.setups[i].state(), shown, kind == 1);
+         };
+-        keys(a, setup_a_);
+-        keys(b, setup_b_);
+-        sorted(a, setup_a_, [&](std::uint32_t i) { return used_[i] != 0; }, kind, order_);
+-        sorted(b, setup_b_, [&](std::uint32_t i) { return partner_[i] >= 0; }, kind, order_b_);
+-
+-        choices_.clear();
+-        swarm_.assign(b.prims.size(), 0);
+-        pick_.assign(b.prims.size(), -1);
+-        std::size_t at_a = 0;
+-        std::vector<std::pair<std::uint32_t, std::uint32_t>> &ranges = ranges_;
+-        ranges.assign(b.prims.size(), {0, 0});
++        if (kind || !kept_) keys(a, setup_a_);
++        if (kind) keys(b, setup_b_);
++        if (kind || !kept_) sorted(a, setup_a_, [&](std::uint32_t i) { return used_[i] != 0; }, kind, order_);
++        if (kind) sorted(b, setup_b_, [&](std::uint32_t i) { return partner_[i] >= 0; }, kind, order_b_);
++        else order_b_.swap(order_first_);  // all of them, in order since first_look()
++
++        const std::uint32_t nb_all = static_cast<std::uint32_t>(b.prims.size());
++        swarm_.assign(nb_all, 0);
++        pick_.assign(nb_all, nullptr);
++        std::vector<Range> &ranges = ranges_;
++        ranges.assign(nb_all, {nullptr, nullptr});
+         flat_.resize(b.setups.size());
+         for (std::size_t i = 0; i < b.setups.size(); ++i) flat_[i] = (attributes(b.setups[i].state()) & 7u) == 6;
+-        for (std::size_t at_b = 0; at_b < order_b_.size();) {
+-            const std::uint64_t k = order_b_[at_b].key;
+-            std::size_t end_b = at_b + 1;
+-            while (end_b < order_b_.size() && order_b_[end_b].key == k) ++end_b;
+-            while (at_a < order_.size() && order_[at_a].key < k) ++at_a;
+-            std::size_t end_a = at_a;
+-            while (end_a < order_.size() && order_[end_a].key == k) ++end_a;
+-            const std::int64_t n = static_cast<std::int64_t>(end_a - at_a), nb = static_cast<std::int64_t>(end_b - at_b);
+-            for (std::int64_t r = 0; n > 0 && r < nb; ++r) {
+-                const std::uint32_t i = order_b_[at_b + r].prim;
+-                const std::uint32_t from = static_cast<std::uint32_t>(choices_.size());
+-                if (kind == 2) {
+-                    if (n == nb) consider(b, order_[at_a + r].prim, i, 0);
+-                } else {
+-                    for (std::int64_t c = std::max<std::int64_t>(0, std::min(r, r + n - nb) - kReach); c < std::min(n, std::max(r, r + n - nb) + kReach + 1); ++c) {
+-                        const std::int64_t skew = std::min(std::abs(c - r), std::abs((n - c) - (nb - r)));
+-                        consider(b, order_[at_a + c].prim, i, static_cast<float>(skew));
++        const int count = parts(order_b_.size());
++        share(count, [&](int part) {
++            std::vector<Choice> &choices = choices_[part];
++            std::vector<std::uint32_t> &starts = starts_[part];  // of each one's choices: the list moves while it grows
++            choices.clear();
++            starts.clear();
++            const std::size_t first = order_b_.size() * part / count, last = order_b_.size() * (part + 1) / count;
++            if (first >= last) return;
++            const auto before = [](const Entry &e, std::uint64_t k) { return e.key < k; };
++            std::size_t at_a = std::lower_bound(order_.begin(), order_.end(), order_b_[first].key, before) - order_.begin();
++            std::size_t at_b = std::lower_bound(order_b_.begin(), order_b_.begin() + first + 1, order_b_[first].key, before) - order_b_.begin();
++            while (at_b < last) {  // those with one key, even when the part begins or ends among them
++                const std::uint64_t k = order_b_[at_b].key;
++                std::size_t end_b = at_b + 1;
++                while (end_b < order_b_.size() && order_b_[end_b].key == k) ++end_b;
++                while (at_a < order_.size() && order_[at_a].key < k) ++at_a;
++                std::size_t end_a = at_a;
++                while (end_a < order_.size() && order_[end_a].key == k) ++end_a;
++                const std::int64_t n = static_cast<std::int64_t>(end_a - at_a), nb = static_cast<std::int64_t>(end_b - at_b);
++                const std::int64_t from = at_b < first ? static_cast<std::int64_t>(first - at_b) : 0, to = std::min(nb, static_cast<std::int64_t>(last - at_b));
++                if (n == 0) starts.insert(starts.end(), to - from, static_cast<std::uint32_t>(choices.size()));
++                for (std::int64_t r = from; n > 0 && r < to; ++r) {
++                    const std::uint32_t i = order_b_[at_b + r].prim;
++                    starts.push_back(static_cast<std::uint32_t>(choices.size()));
++                    if (kind == 2) {
++                        if (n == nb) consider(b, order_[at_a + r].prim, i, 0, choices);
++                    } else {
++                        for (std::int64_t c = std::max<std::int64_t>(0, std::min(r, r + n - nb) - kReach); c < std::min(n, std::max(r, r + n - nb) + kReach + 1); ++c) {
++                            const std::int64_t skew = std::min(std::abs(c - r), std::abs((n - c) - (nb - r)));
++                            consider(b, order_[at_a + c].prim, i, static_cast<float>(skew), choices);
++                        }
+                     }
++                    swarm_[i] = n >= 4;
+                 }
+-                ranges[i] = {from, static_cast<std::uint32_t>(choices_.size())};
+-                swarm_[i] = n >= 4;
+-            }
+-            at_b = end_b;
+-            at_a = end_a;
+-        }
+-
+-        for (std::uint32_t i = 0; i < b.prims.size(); ++i) choose(i, ranges[i], nullptr);
+-        stale_.assign(b.prims.size(), 1);
+-        near_.resize(b.prims.size());
+-        for (int round = 0; round < 3; ++round)
+-            for (std::uint32_t i = 0; i < b.prims.size(); ++i) {
+-                if (ranges[i].second - ranges[i].first < 2) continue;
+-                if (!stale_[i]) continue;  // nothing near it changed since: it would choose the same
+-                Pace p;
+-                if (!about(b, i, p)) continue;
+-                const std::int32_t before = pick_[i];
+-                choose(i, ranges[i], &p);
+-                if (pick_[i] != before) touch(i);
+-            }
++                at_b = end_b;
++                at_a = end_a;
++            }
++            starts.push_back(static_cast<std::uint32_t>(choices.size()));
++            for (std::size_t at = first; at < last; ++at) {
++                const std::uint32_t i = order_b_[at].prim;
++                ranges[i] = {choices.data() + starts[at - first], choices.data() + starts[at - first + 1]};
++                choose(i, ranges[i], nullptr);
++            }
++        });
++        if (kind == 0) order_first_.swap(order_b_);
++
++        stale_.assign(nb_all, 1);
++        near_.resize(nb_all);
++        share(static_cast<int>(cuts_.size()) - 1, [&](int part) {
++            const std::uint32_t low = cuts_[part], high = cuts_[part + 1];
++            for (int round = 0; round < 3; ++round)
++                for (std::uint32_t i = low; i < high; ++i) {
++                    if (ranges[i].second - ranges[i].first < 2) continue;
++                    if (!stale_[i]) continue;  // nothing near it changed since: it would choose the same
++                    Pace p;
++                    if (!about(b, i, p)) continue;
++                    const Choice *const before = pick_[i];
++                    choose(i, ranges[i], &p);
++                    if (pick_[i] != before) touch(i, low, high);
++                }
++        });
+ 
+         // One earlier primitive serves one later one: the better suited keeps it, the other looks again among the free ones.
+         taken_by_.assign(a.prims.size(), ~0u);
+         std::vector<float> &fit = fit_;
+-        fit.assign(b.prims.size(), 0.0f);
++        fit.assign(nb_all, 0.0f);
+         std::vector<std::uint32_t> &waiting = waiting_, &again = again_;
+         waiting.clear();
+-        for (std::uint32_t i = 0; i < b.prims.size(); ++i)
+-            if (pick_[i] >= 0) waiting.push_back(i);
++        for (std::uint32_t i = 0; i < nb_all; ++i)
++            if (pick_[i]) waiting.push_back(i);
+         for (int round = 0; round < 4 && !waiting.empty(); ++round) {
+             again.clear();
+             for (const std::uint32_t i : waiting) {
+                 Pace p = way_[i];
+                 about(b, i, p);
+-                std::int32_t best = -1;
++                const Choice *best = nullptr;
+                 float lowest = 1e30f;
+-                for (std::uint32_t c = ranges[i].first; c < ranges[i].second; ++c) {
+-                    const float cost = choices_[c].cost + 2.0f * apart(choices_[c].way, p);
+-                    const std::uint32_t owner = taken_by_[choices_[c].prim];
+-                    if (cost < lowest && (owner == ~0u || fit[owner] > cost)) lowest = cost, best = static_cast<std::int32_t>(c);
++                for (const Choice *c = ranges[i].first; c < ranges[i].second; ++c) {
++                    const float cost = c->cost + 2.0f * apart(c->way, p);
++                    const std::uint32_t owner = taken_by_[c->prim];
++                    if (cost < lowest && (owner == ~0u || fit[owner] > cost)) lowest = cost, best = c;
+                 }
+-                if (pick_[i] != best) touch(i);
++                if (pick_[i] != best) touch(i, 0, nb_all);
+                 pick_[i] = best;
+-                if (best < 0) continue;
+-                way_[i] = choices_[best].way;
++                if (!best) continue;
++                way_[i] = best->way;
+                 fit[i] = lowest;
+-                std::uint32_t &owner = taken_by_[choices_[best].prim];
+-                if (owner != ~0u) pick_[owner] = -1, touch(owner), again.push_back(owner);
++                std::uint32_t &owner = taken_by_[best->prim];
++                if (owner != ~0u) pick_[owner] = nullptr, touch(owner, 0, nb_all), again.push_back(owner);
+                 owner = i;
+             }
+             waiting.swap(again);
+         }
+-        for (const std::uint32_t i : waiting) pick_[i] = -1, touch(i);
+-
+-        for (std::uint32_t i = 0; i < b.prims.size(); ++i) {
+-            if (pick_[i] < 0) continue;
+-            Pace p;
+-            if (about(b, i, p)) {  // unlike everything near it: the real one was not drawn in the earlier picture
+-                // MOD-HOOK: the limits below (in pixels) drop a pair that would move unlike its neighbours; that piece is then not blended
+-                const float off = apart(way_[i], p);
+-                if (flat_[b.prims[i].setup] || swarm_[i]) {
+-                    if (swarm_[i] && off > 32 * kPixel && length(way_[i].x, way_[i].y) > 32 * kPixel) pick_[i] = -1, touch(i);
+-                } else if (off > 14 * kPixel + 0.5f * length(p.x, p.y)) {
+-                    pick_[i] = -1, touch(i);
++        for (const std::uint32_t i : waiting) pick_[i] = nullptr, touch(i, 0, nb_all);
++
++        share(static_cast<int>(cuts_.size()) - 1, [&](int part) {
++            const std::uint32_t low = cuts_[part], high = cuts_[part + 1];
++            for (std::uint32_t i = low; i < high; ++i) {
++                if (!pick_[i]) continue;
++                Pace p;
++                if (about(b, i, p)) {  // unlike everything near it: the real one was not drawn in the earlier picture
++                    // MOD-HOOK: the limits below (in pixels) drop a pair that would move unlike its neighbours; that piece is then not blended
++                    const float off = apart(way_[i], p);
++                    if (flat_[b.prims[i].setup] || swarm_[i]) {
++                        if (swarm_[i] && off > 32 * kPixel && length(way_[i].x, way_[i].y) > 32 * kPixel) pick_[i] = nullptr, touch(i, low, high);
++                    } else if (off > 14 * kPixel + 0.5f * length(p.x, p.y)) {
++                        pick_[i] = nullptr, touch(i, low, high);
++                    }
+                 }
+             }
+-        }
+-        for (std::uint32_t i = 0; i < b.prims.size(); ++i) {
+-            if (pick_[i] < 0) continue;
+-            partner_[i] = choices_[pick_[i]].prim;
++        });
++        for (std::uint32_t i = 0; i < nb_all; ++i) {
++            if (!pick_[i]) continue;
++            partner_[i] = pick_[i]->prim;
+             used_[partner_[i]] = 1;
+             loose_[i] = kind == 2;
+         }
+     }
+ 
+-    void consider(const Geometry &b, std::uint32_t other, std::uint32_t i, float skew) {
++    void consider(const Geometry &b, std::uint32_t other, std::uint32_t i, float skew, std::vector<Choice> &choices) const {
+         const Form &fa = form_a_[other], &fb = form_b_[i];
+         const Prim &pb = b.prims[i];
+         const auto load = [](const void *p) { return _mm_load_si128(static_cast<const __m128i *>(p)); };
+@@ -364,14 +462,14 @@
+         const __m128i unlike = _mm_sad_epu8(load(fa.light), load(fb.light));
+         const float tint = static_cast<float>(_mm_cvtsi128_si32(unlike) + _mm_cvtsi128_si32(_mm_unpackhi_epi64(unlike, unlike)));
+         // MOD-HOOK: the weights of the cost (distance, change of shape, drawing order, colour) decide which candidate wins; lowest is best
+-        choices_.push_back({static_cast<std::int32_t>(other), w, 0.4f * length(w.x, w.y) + 0.5f * spread + 4.0f * skew + 0.5f * tint / pb.count});
+-    }
+-
+-    void choose(std::uint32_t i, const std::pair<std::uint32_t, std::uint32_t> &range, const Pace *near) {
++        choices.push_back({static_cast<std::int32_t>(other), w, 0.4f * length(w.x, w.y) + 0.5f * spread + 4.0f * skew + 0.5f * tint / pb.count});
++    }
++
++    void choose(std::uint32_t i, const Range &range, const Pace *near) {
+         float best = 1e30f;
+-        for (std::uint32_t c = range.first; c < range.second; ++c) {
+-            const float cost = choices_[c].cost + (near ? 2.0f * apart(choices_[c].way, *near) : 0.0f);
+-            if (cost < best) best = cost, pick_[i] = static_cast<std::int32_t>(c), way_[i] = choices_[c].way;
++        for (const Choice *c = range.first; c < range.second; ++c) {
++            const float cost = c->cost + (near ? 2.0f * apart(c->way, *near) : 0.0f);
++            if (cost < best) best = cost, pick_[i] = c, way_[i] = c->way;
+         }
+     }
+ 
+@@ -381,8 +479,9 @@
+         if (near_[i].is) to = near_[i].way;
+         return near_[i].is;
+     }
+-    void touch(std::uint32_t i) {
+-        const std::size_t from = i > kAround ? i - kAround : 0, to = std::min<std::size_t>(i + kAround + 1, stale_.size());
++    // [low, high): the primitives this thread may write to. Outside of them nobody asks about i.
++    void touch(std::uint32_t i, std::uint32_t low, std::uint32_t high) {
++        const std::uint32_t from = std::max(low, i > kAround ? i - kAround : 0u), to = std::min(i + kAround + 1, high);
+         std::memset(&stale_[from], 1, to - from);
+     }
+ 
+@@ -393,7 +492,7 @@
+         int n = 0;
+         const std::uint32_t setup = b.prims[i].setup;
+         const auto take = [&](std::uint32_t j) {
+-            if (pick_[j] >= 0 || partner_[j] >= 0) w[n++] = Two{way_[j].x, way_[j].y};
++            if (pick_[j] || partner_[j] >= 0) w[n++] = Two{way_[j].x, way_[j].y};
+         };
+         for (std::uint32_t j = i; j-- > 0 && i - j <= kAround && b.prims[j].setup == setup;) take(j);
+         for (std::uint32_t j = i + 1; j < b.prims.size() && j - i <= kAround && b.prims[j].setup == setup; ++j) take(j);
+@@ -449,42 +548,23 @@
+         return gap > length + 6 * kPixel;
+     }
+ 
+-    // Every place of the later picture gets one way back, whatever primitive uses it: neighbours cannot come apart. A place nobody
+-    // knows, or that disagrees with most of those it is joined to, takes the mean of its neighbours.
+-    void spread(const Geometry &a, const Geometry &b, Match &out) {
++    // Which vertices of the later picture's triangles are the same spot, whatever primitives use them.
++    void find_places(const Geometry &b) {
+         // table_: open addressed hash of the places, a power of two at least twice the vertices
+         std::size_t room = 1024;
+         while (room < b.vertices.size() * 2) room *= 2;
+         table_.assign(room, ~0u);
+         places_.clear();
+         spot_.assign(b.vertices.size(), ~0u);
+-        for (std::size_t i = 0; i < b.prims.size(); ++i) {
+-            const Prim &p = b.prims[i];
+-            const bool flat = kind_of(b, p) == 6;
+-            std::int32_t bx, by, ax = 0, ay = 0;
+-            offsets(b.setups[p.setup].state(), bx, by);
+-            const Prim *o = partner_[i] >= 0 ? &a.prims[partner_[i]] : nullptr;
+-            bool other_picture = false;
+-            if (o) {
+-                ++out.matched;
+-                offsets(a.setups[o->setup].state(), ax, ay);
+-                other_picture = loose_[i] && (flat || texels_apart(a, b, *o, p));
+-            } else {
+-                out.moved = true;
+-            }
+-            for (int k = 0; k < p.count; ++k) {
++        std::uint32_t setup = ~0u;
++        std::int32_t bx = 0, by = 0;
++        bool flat = false;
++        for (const Prim &p : b.prims) {
++            if (p.setup != setup) setup = p.setup, offsets(b.setups[setup].state(), bx, by), flat = kind_of(b, p) == 6;
++            if (flat || p.count != 3) continue;
++            for (int k = 0; k < 3; ++k) {
+                 const Vertex &vb = b.vertices[p.first + k];
+                 const std::int32_t x = static_cast<std::int32_t>(vb.x) - bx, y = static_cast<std::int32_t>(vb.y) - by;
+-                Match::Back &r = out.back[p.first + k];
+-                if (o) {
+-                    const Vertex &va = a.vertices[o->first + k];
+-                    r.dx = static_cast<std::int32_t>(va.x) - ax - x;
+-                    r.dy = static_cast<std::int32_t>(va.y) - ay - y;
+-                    r.dz = static_cast<double>(va.z) - static_cast<double>(vb.z);
+-                    r.from = other_picture ? -1 : static_cast<std::int32_t>(o->first) + k;
+-                    if (r.dx || r.dy || std::memcmp(&va.r, &vb.r, 4) != 0 || va.u != vb.u || va.v != vb.v || va.s != vb.s || va.t != vb.t) out.moved = true;
+-                }
+-                if (flat || p.count != 3) continue;
+                 const std::uint64_t key = mix((static_cast<std::uint64_t>(static_cast<std::uint32_t>(x)) << 32) | static_cast<std::uint32_t>(y), 0);
+                 std::size_t at = key & (room - 1);
+                 while (table_[at] != ~0u && !places_[table_[at]].is(x, y, vb.z)) at = (at + 1) & (room - 1);
+@@ -493,9 +573,59 @@
+                     places_.push_back({});
+                     places_.back().z = vb.z, places_.back().x = x, places_.back().y = y;
+                 }
+-                Place &q = places_[table_[at]];
+                 spot_[p.first + k] = table_[at];
+-                if (!o) continue;
++            }
++        }
++    }
++
++    // The way back of every vertex from its primitive's partner alone.
++    void ways_back(const Geometry &a, const Geometry &b, std::size_t from, std::size_t end, Match &out, std::uint32_t &matched, bool &moved) const {
++        for (std::size_t i = from; i < end; ++i) {
++            const Prim &p = b.prims[i];
++            Match::Back *const back = &out.back[p.first];
++            if (partner_[i] < 0) {
++                for (int k = 0; k < p.count; ++k) back[k] = Match::Back{};
++                moved = true;
++                continue;
++            }
++            ++matched;
++            const Prim &o = a.prims[partner_[i]];
++            std::int32_t bx, by, ax, ay;
++            offsets(b.setups[p.setup].state(), bx, by);
++            offsets(a.setups[o.setup].state(), ax, ay);
++            const bool other_picture = loose_[i] && (kind_of(b, p) == 6 || texels_apart(a, b, o, p));
++            for (int k = 0; k < p.count; ++k) {
++                const Vertex &vb = b.vertices[p.first + k], &va = a.vertices[o.first + k];
++                Match::Back &r = back[k];
++                r.dx = static_cast<std::int32_t>(va.x) - ax - (static_cast<std::int32_t>(vb.x) - bx);
++                r.dy = static_cast<std::int32_t>(va.y) - ay - (static_cast<std::int32_t>(vb.y) - by);
++                r.dz = static_cast<double>(va.z) - static_cast<double>(vb.z);
++                r.from = other_picture ? -1 : static_cast<std::int32_t>(o.first) + k;
++                if (r.dx || r.dy || std::memcmp(&va.r, &vb.r, 4) != 0 || va.u != vb.u || va.v != vb.v || va.s != vb.s || va.t != vb.t) moved = true;
++            }
++        }
++    }
++
++    // Every place of the later picture gets one way back, whatever primitive uses it: neighbours cannot come apart. A place nobody
++    // knows, or that disagrees with most of those it is joined to, takes the mean of its neighbours.
++    void spread(const Geometry &a, const Geometry &b, Match &out) {
++        const std::size_t n = b.prims.size();
++        const int count = parts(n);
++        std::uint32_t matched[kMostParts] = {};
++        bool moved[kMostParts] = {};
++        share(count, [&](int part) {
++            std::uint32_t m = 0;
++            bool any = false;
++            ways_back(a, b, n * part / count, n * (part + 1) / count, out, m, any);
++            matched[part] = m, moved[part] = any;
++        });
++        for (int i = 0; i < count; ++i) out.matched += matched[i], out.moved = out.moved || moved[i];
++        for (std::size_t i = 0; i < n; ++i) {
++            const Prim &p = b.prims[i];
++            if (partner_[i] < 0 || p.count != 3 || spot_[p.first] == ~0u) continue;
++            for (int k = 0; k < 3; ++k) {
++                const Match::Back &r = out.back[p.first + k];
++                Place &q = places_[spot_[p.first + k]];
+                 if (!q.known) q.dx = static_cast<float>(r.dx), q.dy = static_cast<float>(r.dy), q.dz = r.dz, q.known = 1;
+                 else if (std::abs(q.dx - r.dx) + std::abs(q.dy - r.dy) <= 2 * kPixel) q.known = static_cast<std::uint16_t>(std::min(q.known + 1, 60000));
+                 else if (q.known == 1) q.dx = static_cast<float>(r.dx), q.dy = static_cast<float>(r.dy), q.dz = r.dz;  // one against one: the later
+diff --git a/runtime/src/gs/gpu/motion_pace.hpp b/runtime/src/gs/gpu/motion_pace.hpp
+new file mode 100644
+--- /dev/null
++++ b/runtime/src/gs/gpu/motion_pace.hpp
+@@ -0,0 +1,61 @@
++// motion_pace.hpp (Saint Seiya port): how many pictures a second may be shown without slowing the game down. No GPU, no clock and no
++// globals here: motion.cpp tells it when each field of the game arrived, tests/motion_match.cpp checks this file alone.
++//
++// A field arrives late for two reasons. The drawing thread was busy with an extra picture: the next ones arrive on time, nothing was lost.
++// Or the game really runs slower than its clock: every field from then on is late. Only the second one counts. So what is compared is
++// the EARLIEST arrival of each half second (against the ideal clock), and it has to get worse twice in a row: one hitch is not a slow game.
++#pragma once
++
++#include <algorithm>
++#include <cstdint>
++
++namespace ps2::gs::motion {
++
++class Pacer {
++public:
++    static constexpr double kField = 0.02;          // PAL: seconds of one video field
++    static constexpr std::uint32_t kWindow = 25;    // fields looked at together
++    // MOD-HOOK: the share of real time the game may lose, window after window, before the extra pictures get fewer
++    static constexpr double kLoss = 0.03;
++
++    void reset() { *this = Pacer{}; }
++    void roomier() { held_until_ = 0; }  // another kind of screen, with more room between its pictures
++    double allowed() const { return allowed_; }
++
++    // top: the pictures a second asked for. Any order of magnitude over it means no cap.
++    void arrive(std::uint32_t frame, double now, double top) {
++        if (!known_ || frame < last_ || frame - last_ > 200) return begin(frame, now);
++        last_ = frame;
++        best_ = std::min(best_, now - origin_ - static_cast<double>(frame - first_) * kField);
++        const std::uint32_t n = frame - start_;
++        if (n < kWindow) return;
++        const double time = n * kField, lost = seen_ ? std::max(0.0, best_ - before_) : 0.0;  // seconds the game fell behind in this window
++        const double least = std::min(lost, lost_before_);
++        lost_before_ = lost;
++        before_ = best_;
++        seen_ = true;
++        best_ = 1.0e9;
++        start_ = frame;
++        if (least > kLoss * time) {
++            allowed_ = std::max(20.0, std::min(allowed_, top) * (least > 0.15 * time ? 0.6 : 0.85));
++            hold_ = now - held_until_ < 10.0 ? std::min(hold_ * 2.0, 16.0) : 2.0;  // lost again soon after the last time: wait longer
++            held_until_ = now + hold_;
++            lost_before_ = 0;  // the new cap gets its own two windows
++        } else if (now >= held_until_ && lost <= kLoss * time) {
++            allowed_ = std::min(top, std::max(allowed_, 25.0) * 1.08);
++        }
++    }
++
++private:
++    void begin(std::uint32_t frame, double now) {
++        known_ = true, seen_ = false;
++        first_ = start_ = last_ = frame;
++        origin_ = now, best_ = 1.0e9, lost_before_ = 0;
++    }
++    bool known_ = false, seen_ = false;
++    std::uint32_t first_ = 0, start_ = 0, last_ = 0;
++    double origin_ = 0, best_ = 1.0e9, before_ = 0, lost_before_ = 0;
++    double allowed_ = 1000.0, hold_ = 2.0, held_until_ = 0;
++};
++
++}  // namespace ps2::gs::motion
+diff --git a/runtime/src/gs/gpu/motion_team.hpp b/runtime/src/gs/gpu/motion_team.hpp
+new file mode 100644
+--- /dev/null
++++ b/runtime/src/gs/gpu/motion_team.hpp
+@@ -0,0 +1,94 @@
++// motion_team.hpp (Saint Seiya port): a few threads that share out the pairing of two pictures (motion_match.hpp). They sleep between
++// pairs; while a pair is worked on they stay awake, because its steps are shorter than waking a thread. No game and no graphics here.
++#pragma once
++
++#include <algorithm>
++#include <atomic>
++#include <cstddef>
++#include <cstdint>
++#include <memory>
++#include <thread>
++#include <vector>
++#if defined(__x86_64__)
++#include <emmintrin.h>
++#endif
++
++namespace ps2::gs::motion {
++
++class Team {
++public:
++    // MOD-HOOK: threads besides the one that asks; a machine with few of them gets none
++    static int spare() { return std::clamp(static_cast<int>(std::thread::hardware_concurrency()) / 3 - 1, 0, 3); }
++    explicit Team(int helpers) {
++        for (int i = 0; i < helpers; ++i) threads_.emplace_back([this] { help(); });
++    }
++    ~Team() {
++        quit_ = true;
++        open();
++        for (std::thread &t : threads_) t.join();
++    }
++    Team(const Team &) = delete;
++    Team &operator=(const Team &) = delete;
++
++    int size() const { return static_cast<int>(threads_.size()) + 1; }
++    void open() {  // from here to close() the helpers wait awake
++        awake_.fetch_add(1, std::memory_order_release);
++        awake_.notify_all();
++    }
++    void close() { awake_.fetch_add(1, std::memory_order_release); }
++
++    // f(0) .. f(parts - 1), each once, on whoever is free; returns when all are done. Only between open() and close().
++    template <class F> void run(int parts, const F &f) {
++        if (threads_.empty() || parts < 2) {
++            for (int i = 0; i < parts; ++i) f(i);
++            return;
++        }
++        call_ = [](const void *what, int i) { (*static_cast<const F *>(what))(i); };
++        what_ = &f;
++        left_.store(parts, std::memory_order_relaxed);
++        // the turn in the high half, the parts still to give out in the low one: a helper late from the turn before takes nothing
++        const std::uint64_t turn = (work_.load(std::memory_order_relaxed) >> 32) + 1;
++        work_.store(turn << 32 | static_cast<std::uint32_t>(parts), std::memory_order_release);
++        while (take()) {}
++        while (left_.load(std::memory_order_acquire) > 0) rest();
++    }
++
++private:
++    static void rest() {
++#if defined(__x86_64__)
++        _mm_pause();
++#else
++        std::this_thread::yield();
++#endif
++    }
++    bool take() {
++        std::uint64_t now = work_.load(std::memory_order_acquire);
++        while (now & 0xFFFFFFFFu)
++            if (work_.compare_exchange_weak(now, now - 1, std::memory_order_acq_rel, std::memory_order_acquire)) {
++                call_(what_, static_cast<int>((now & 0xFFFFFFFFu) - 1));
++                left_.fetch_sub(1, std::memory_order_release);
++                return true;
++            }
++        return false;
++    }
++    void help() {
++        for (;;) {
++            const std::uint32_t seen = awake_.load(std::memory_order_acquire);
++            if (quit_) return;
++            if (seen & 1u) {
++                if (!take()) rest();
++            } else {
++                awake_.wait(seen, std::memory_order_acquire);
++            }
++        }
++    }
++    std::vector<std::thread> threads_;
++    std::atomic<std::uint32_t> awake_{0};  // odd: a pair is being worked on
++    std::atomic<std::uint64_t> work_{0};
++    std::atomic<int> left_{0};
++    std::atomic<bool> quit_{false};
++    void (*call_)(const void *, int) = nullptr;
++    const void *what_ = nullptr;
++};
++
++}  // namespace ps2::gs::motion
+diff --git a/tests/motion_match.cpp b/tests/motion_match.cpp
+--- a/tests/motion_match.cpp
++++ b/tests/motion_match.cpp
+@@ -1,8 +1,10 @@
+-// No game data: the pairing and the blending of the Saint Seiya port's extra pictures (runtime/src/gs/gpu/motion_match.hpp).
++// No game data: the pairing and the blending of the Saint Seiya port's extra pictures (runtime/src/gs/gpu/motion_match.hpp)
++// and the cap on how many there are (motion_pace.hpp).
+ // With pairs of files written by PS2_MOTION_DUMP (m00000_a.geo m00000_b.geo ...) it says instead how many triangles come out torn:
+ // longer halfway than in the later picture by more than the move explains, or coming loose from their neighbours.
+ // Build: ninja ps2motionmatchtest, run build/.../ps2motionmatchtest (prints "motion match: 0 failed").
+ #include "gs/gpu/motion_match.hpp"
++#include "gs/gpu/motion_pace.hpp"
+ 
+ #include <chrono>
+ #include <cstdio>
+@@ -163,6 +165,31 @@
+     const auto &back = m.back[0];
+     const Vertex v = blend(b.g.vertices[0], back, back.from >= 0 ? &a.g.vertices[back.from] : nullptr, 0.5f);
+     check(v.u == 64 * 16, "a digit changes at once", v.u / 16.0);
++}
++
++// The cap on the extra pictures: made-up arrivals, `late(field)` seconds after the ideal clock. The least and the last it allowed.
++template <class Late> std::pair<double, double> paced(int fields, double top, const Late &late) {
++    Pacer p;
++    double least = 1.0e9;
++    for (int f = 0; f < fields; ++f) {
++        p.arrive(static_cast<std::uint32_t>(1000 + f), 5.0 + f * Pacer::kField + late(f), top);
++        if (f > 60) least = std::min(least, std::min(top, p.allowed()));
++    }
++    return {least, std::min(top, p.allowed())};
++}
++void pace() {
++    std::uint32_t seed = 7;
++    const auto noise = [&](double most) { return seed = seed * 1664525u + 1013904223u, most * (seed >> 8) / 16777216.0; };
++    // 22 ms of jitter is what replays of 12 to 16 ms cause: nothing is lost, the cap stays.
++    check(paced(6000, 60, [&](int) { return noise(0.022); }).first == 60, "jitter is not a slow game");
++    check(paced(6000, 60, [&](int f) { return noise(0.018) + (f > 2000 ? 0.25 : 0.0); }).first == 60, "one hitch is not a slow game");
++    check(paced(6000, 60, [&](int f) { return noise(0.010) + (f > 500 ? 0.018 : 0.0); }).first == 60, "a longer queue is not a slow game");
++    const auto slow = paced(400, 60, [&](int f) { return noise(0.010) + f * 0.0014; });  // 7 % slower
++    check(slow.second < 60 * 0.75, "a slow game gets fewer extra pictures", slow.second);
++    const auto awful = paced(250, 120, [&](int f) { return noise(0.010) + f * 0.008; });  // 40 % slower
++    check(awful.second < 50, "a very slow game loses them quickly", awful.second);
++    const auto back = paced(6000, 60, [&](int f) { return noise(0.010) + std::min(f, 600) * 0.0014; });
++    check(back.first < 45 && back.second == 60, "the cap comes back when the game does", back.second);
+ }
+ 
+ bool load(const std::string &path, Geometry &g, Displays &d) {
+@@ -234,6 +261,7 @@
+     new_veil();
+     digits();
+     cut_floor();
++    pace();
+     std::printf("motion match: %d failed\n", failed);
+     return failed != 0;
+ }

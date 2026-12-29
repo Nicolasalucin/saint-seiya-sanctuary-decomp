@@ -1,0 +1,24 @@
+diff --git a/runtime/src/gs/gpu/motion.cpp b/runtime/src/gs/gpu/motion.cpp
+--- a/runtime/src/gs/gpu/motion.cpp
++++ b/runtime/src/gs/gpu/motion.cpp
+@@ -581,6 +581,8 @@
+         ++g_stats.skipped;
+         return 0.001;
+     }
++    const int slot_before = g_pair.slot;
++    const double next_before = g_next;
+     if (fixed) {
+         g_pair.slot = slot;
+         g_next = now + period / slots;
+@@ -615,7 +617,10 @@
+         g_pair.last_shown = true;
+         return std::max(0.0, std::min(g_next - seconds(), kIdle));
+     }
+-    if (!gpu::scene_ready()) return 0.001;
++    if (!gpu::scene_ready()) {  // an upload is half way: the place in time is tried again when the card blends, not when the processor draws, which is dearer and would only come late
++        if (card_mixes()) g_pair.slot = slot_before, g_next = next_before;
++        return 0.001;
++    }
+     const double from = seconds();
+     double shown = 0;
+     const bool mixed = gpu::mix_on() && gpu::mix_begin(b->scene(), kLive, static_cast<float>(1.0 - std::max(alpha, 0.0)));

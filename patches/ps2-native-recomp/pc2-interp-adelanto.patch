@@ -1,0 +1,243 @@
+diff --git a/runtime/src/gs/gpu/gpu.cpp b/runtime/src/gs/gpu/gpu.cpp
+--- a/runtime/src/gs/gpu/gpu.cpp
++++ b/runtime/src/gs/gpu/gpu.cpp
+@@ -4602,6 +4602,14 @@
+     std::size_t uploads = 0, idle_uploads = 0;
+     bool ready = false, filled = false;
+     std::uint32_t clut_slot = 0;
++    struct Origins { hw::MixSub *card; const std::uint32_t *first; std::size_t count; };
++    std::vector<Origins> origins;  // what the pairing thread reads: mix_encode() lends the rest of a part to the live path for a moment
++    WGPUCommandBuffer work = nullptr;  // the draws of the next picture between, encoded ahead (mix_prepare)
++    bool work_palettes = false;
++    void forget() {
++        if (work) wgpuCommandBufferRelease(work);
++        work = nullptr;
++    }
+ } g_mix[2];
+ // Which uploads of the picture being kept the pictures between have to repeat. The game sends most of its textures one after the other to the same place of graphics
+ // memory, and what the card draws mostly reads its own copy of them (nativetex): an upload is left out when everything it wrote is written over before anything
+@@ -4696,14 +4704,14 @@
+ }
+ // The picture between and what puts graphics memory back go to the queue together with the present between them: one hand-over instead of three.
+ double g_sent_ms = 0;
+-WGPUCommandBuffer g_mix_first[2] = {}, g_mix_last = nullptr;
++WGPUCommandBuffer g_mix_first[3] = {}, g_mix_last = nullptr;
+ void mix_hand_over(WGPUCommandBuffer cmd) {  // cmd: the present's own work, or nullptr
+-    WGPUCommandBuffer all[4];
++    WGPUCommandBuffer all[5];
+     std::size_t n = 0;
+-    for (const WGPUCommandBuffer c : {g_mix_first[0], g_mix_first[1], cmd, g_mix_last})
++    for (const WGPUCommandBuffer c : {g_mix_first[0], g_mix_first[1], g_mix_first[2], cmd, g_mix_last})
+         if (c) all[n++] = c;
+     if (n) wgpuQueueSubmit(g_queue, n, all);
+-    for (WGPUCommandBuffer *c : {&g_mix_first[0], &g_mix_first[1], &g_mix_last}) {
++    for (WGPUCommandBuffer *c : {&g_mix_first[0], &g_mix_first[1], &g_mix_first[2], &g_mix_last}) {
+         if (*c) wgpuCommandBufferRelease(*c);
+         *c = nullptr;
+     }
+@@ -7263,6 +7271,7 @@
+     if (!mix_on()) return;
+     if (g_mix_open >= 0) g_mix[g_mix_open].ready = true;  // scene_save() has just sent its last work
+     MixPicture &p = g_mix[scene];
++    p.forget();
+     p.used = 0, p.ready = p.filled = false, p.clut_slot = g_clut_slot;
+     p.cluts = g_clut_total, p.uploads = p.idle_uploads = 0;
+     g_mix_memory.clear();
+@@ -7272,25 +7281,27 @@
+ void mix_close(int scene) {
+     if (g_mix_open != scene || g_mix_paused) return;
+     mix_settle();
+-    mix_find_idle(g_mix[scene]);
+-    g_mix[scene].ready = true;
++    MixPicture &p = g_mix[scene];
++    mix_find_idle(p);
++    p.origins.clear();
++    for (std::size_t i = 0; i < p.used; ++i) p.origins.push_back({p.parts[i].card, hw::mix_origins(*p.parts[i].card).data(), hw::mix_origins(*p.parts[i].card).size()});
++    p.ready = true;
+     g_mix_open = -1;
+ }
+ void mix_drop() {
+     g_mix_open = -1;
+     g_mix_origin = 0;
+-    for (MixPicture &p : g_mix) p.ready = p.filled = false;
++    for (MixPicture &p : g_mix) p.forget(), p.ready = p.filled = false;
+ }
+ void mix_pause(bool on) { g_mix_paused = on; }
+ bool mix_ready(int scene) { return g_mix[scene].ready && g_mix[scene].used; }
+ void mix_deltas(int scene, void (*fill)(void *user, const std::uint32_t *origins, std::size_t count, std::uint32_t *words), void *user) {
+     static std::vector<std::uint32_t> words;
+     MixPicture &p = g_mix[scene];
+-    for (std::size_t i = 0; i < p.used; ++i) {
+-        const std::vector<std::uint32_t> &from = hw::mix_origins(*p.parts[i].card);
+-        words.resize(from.size() * 12);
+-        fill(user, from.data(), from.size(), words.data());
+-        hw::mix_upload(*p.parts[i].card, words.data());
++    for (const MixPicture::Origins &from : p.origins) {
++        words.resize(from.count * 12);
++        fill(user, from.first, from.count, words.data());
++        hw::mix_upload(*from.card, words.data(), from.count);
+     }
+     p.filled = true;
+ }
+@@ -7309,7 +7320,20 @@
+     wgpuCommandEncoderRelease(enc);
+     return cmd;
+ }
+-WGPUCommandBuffer mix_picture(MixPicture &p, int scene) {  // the picture between; how far between is only said when it is sent (mix_rest)
++// The palettes the picture loaded are still in their slots, unless so many came after them that the slots went round
++bool mix_palettes(const MixPicture &p) { return g_clut_total - p.cluts + 16 >= kClutSlots; }
++WGPUCommandBuffer mix_draws(MixPicture &p) {  // the same for every picture between two of the game's: how far between is only said when it is sent (mix_rest)
++    WGPUCommandEncoder enc = wgpuDeviceCreateCommandEncoder(g_device, nullptr);
++    p.work_palettes = mix_palettes(p);
++    for (std::size_t i = 0; i < p.used; ++i) {
++        hw::mix_room(*p.parts[i].card);
++        mix_encode(enc, p.parts[i], p.work_palettes);
++    }
++    const WGPUCommandBuffer cmd = wgpuCommandEncoderFinish(enc, nullptr);
++    wgpuCommandEncoderRelease(enc);
++    return cmd;
++}
++WGPUCommandBuffer mix_start(MixPicture &p, int scene) {  // graphics memory as the picture found it, and its vertices moved
+     WGPUCommandEncoder enc = wgpuDeviceCreateCommandEncoder(g_device, nullptr);
+     wgpuCommandEncoderCopyBufferToBuffer(enc, g_scenes[scene]->buffer, 0, g_vram, 0, mix_bytes());
+     wgpuCommandEncoderCopyBufferToBuffer(enc, g_scenes[scene]->buffer, mix_bytes(), g_clut, p.clut_slot * kPaletteBytes, kPaletteBytes);
+@@ -7317,20 +7341,27 @@
+     for (std::size_t i = 0; i < p.used; ++i) hw::mix_blend(pass, *p.parts[i].card);
+     wgpuComputePassEncoderEnd(pass);
+     wgpuComputePassEncoderRelease(pass);
+-    // The palettes the picture loaded are still in their slots, unless so many came after them that the slots went round
+-    const bool palettes = g_clut_total - p.cluts + 16 >= kClutSlots;
+-    for (std::size_t i = 0; i < p.used; ++i) mix_encode(enc, p.parts[i], palettes);
+     const WGPUCommandBuffer cmd = wgpuCommandEncoderFinish(enc, nullptr);
+     wgpuCommandEncoderRelease(enc);
+     return cmd;
+ }
++}
++bool mix_prepare(int scene) {
++    MixPicture &p = g_mix[scene];
++    if (!p.ready || !p.used || g_mix_open == scene || g_mix_paused || !g_scenes[scene] || g_scenes[scene]->scale != g_scale) return false;
++    if (p.work && p.work_palettes == mix_palettes(p)) return false;
++    p.forget();
++    p.work = mix_draws(p);
++    return true;
+ }
+ bool mix_begin(int scene, int live, float rest, bool screen) {
+     MixPicture &p = g_mix[scene];
+     if (!mix_usable(scene)) return false;
+     if (!g_scenes[live] || g_scenes[live]->size != g_scenes[scene]->size) scene_save(live);  // makes its buffer
+     const auto t0 = std::chrono::steady_clock::now();
+-    g_mix_first[1] = mix_picture(p, scene);  // the card may still be at the picture before: this only takes the processor
++    mix_prepare(scene);  // the card may still be at the picture before: this only takes the processor
++    g_mix_first[2] = p.work ? std::exchange(p.work, nullptr) : mix_draws(p);
++    g_mix_first[1] = mix_start(p, scene);
+     const auto t3 = std::chrono::steady_clock::now();
+     if (screen) mix_acquire();  // before anything is sent: it waits until the card has done what it was given
+     const auto t1 = std::chrono::steady_clock::now();
+diff --git a/runtime/src/gs/gpu/gpu.hpp b/runtime/src/gs/gpu/gpu.hpp
+--- a/runtime/src/gs/gpu/gpu.hpp
++++ b/runtime/src/gs/gpu/gpu.hpp
+@@ -79,6 +79,7 @@
+ void mix_drop();
+ void mix_pause(bool on);               // what is drawn meanwhile belongs to nobody
+ bool mix_ready(int scene);
++bool mix_prepare(int scene);           // takes the processor's part of the next mix_begin(scene) ahead of it; false: nothing was left to do
+ void mix_deltas(int scene, void (*fill)(void *user, const std::uint32_t *origins, std::size_t count, std::uint32_t *words), void *user);  // any thread, once per pair; 12 words each
+ bool mix_begin(int scene, int live, float rest, bool screen = true);  // graphics memory holds the picture between; false: nothing was done
+ void mix_end();
+diff --git a/runtime/src/gs/gpu/hwdraw.cpp b/runtime/src/gs/gpu/hwdraw.cpp
+--- a/runtime/src/gs/gpu/hwdraw.cpp
++++ b/runtime/src/gs/gpu/hwdraw.cpp
+@@ -5392,8 +5392,8 @@
+     d.size = size, d.usage = usage;
+     return wgpuDeviceCreateBuffer(g_gpu.ctx->device, &d);
+ }
+-void mix_upload(MixSub &m, const std::uint32_t *deltas) {
+-    const std::uint64_t bytes = m.vertices.size() * sizeof(Vtx);
++void mix_upload(MixSub &m, const std::uint32_t *deltas, std::size_t count) {
++    const std::uint64_t bytes = count * sizeof(Vtx);
+     if (!bytes) return;
+     if (m.dcap < bytes) {
+         if (m.delta) wgpuBufferRelease(m.delta);
+@@ -5409,6 +5409,13 @@
+ void mix_rest(float rest) {
+     const float u[4] = {rest, 0, 0, 0};
+     wgpuQueueWriteBuffer(g_gpu.ctx->queue, mix_uniform(), 0, u, sizeof u);
++}
++void mix_room(MixSub &m) {
++    const std::uint64_t bytes = m.vertices.size() * sizeof(Vtx);
++    if (m.mcap >= bytes) return;
++    if (m.mixed) wgpuBufferRelease(m.mixed);
++    m.mcap = std::max(bytes, m.mcap * 2);
++    m.mixed = mix_buffer(m.mcap, static_cast<WGPUBufferUsage>(WGPUBufferUsage_Storage | WGPUBufferUsage_Vertex));
+ }
+ void mix_blend(WGPUComputePassEncoder pass, MixSub &m) {
+     const std::uint64_t bytes = m.vertices.size() * sizeof(Vtx);
+@@ -5425,11 +5432,7 @@
+         g_mix_pipeline = wgpuDeviceCreateComputePipeline(g_gpu.ctx->device, &pd);
+         wgpuShaderModuleRelease(module);
+     }
+-    if (m.mcap < bytes) {
+-        if (m.mixed) wgpuBufferRelease(m.mixed);
+-        m.mcap = std::max(bytes, m.mcap * 2);
+-        m.mixed = mix_buffer(m.mcap, static_cast<WGPUBufferUsage>(WGPUBufferUsage_Storage | WGPUBufferUsage_Vertex));
+-    }
++    mix_room(m);
+     const WGPUBuffer now[3] = {m.vbuf, m.delta, m.mixed};
+     if (!m.mix_group || std::memcmp(now, m.grouped, sizeof now) != 0) {
+         if (m.mix_group) wgpuBindGroupRelease(m.mix_group);
+diff --git a/runtime/src/gs/gpu/hwdraw.hpp b/runtime/src/gs/gpu/hwdraw.hpp
+--- a/runtime/src/gs/gpu/hwdraw.hpp
++++ b/runtime/src/gs/gpu/hwdraw.hpp
+@@ -147,7 +147,8 @@
+ MixSub *mix_new();
+ void mix_take(MixSub *into);                    // the next live_submitted() puts its work and its buffers there
+ const std::vector<std::uint32_t> &mix_origins(const MixSub &m);
+-void mix_upload(MixSub &m, const std::uint32_t *deltas);  // 12 words per vertex of the submit (any thread)
++void mix_upload(MixSub &m, const std::uint32_t *deltas, std::size_t count);  // 12 words per vertex of the submit, all of them (any thread)
++void mix_room(MixSub &m);                      // the buffer the blended vertices go to
+ void mix_rest(float rest);                      // how far back every vertex goes: 0 the later picture, 1 the earlier one
+ void mix_blend(WGPUComputePassEncoder pass, MixSub &m);
+ // live_before/live_encode then speak of this work. before[i]: how many of the submit's compute commands ahead of the i-th are encoded (`commands` + 1 of them)
+diff --git a/runtime/src/gs/gpu/motion.cpp b/runtime/src/gs/gpu/motion.cpp
+--- a/runtime/src/gs/gpu/motion.cpp
++++ b/runtime/src/gs/gpu/motion.cpp
+@@ -542,6 +542,11 @@
+     return true;
+ }
+ 
++bool g_plain = false;  // the last pair was still or a cut: nothing was drawn between
++void prepare() {  // the thread has nothing due: the next picture between is made ready to be sent
++    if (card_mixes()) gpu::mix_prepare(static_cast<int>(g_pair.b & 1u));
++}
++
+ // Returns how many seconds the caller may wait before calling again
+ double tick() {
+     constexpr double kIdle = 0.02;
+@@ -556,6 +561,7 @@
+     }
+     if (g_pairing.busy()) {  // the game's own picture does not wait for the pairing
+         if (!g_pair.first_shown && g_number == g_pair.b) present(g_pair.show_a), g_pair.first_shown = true;
++        else if (!g_plain) prepare();
+         return 0.0005;
+     }
+     // A rate that is a multiple of the game's (50 with a fight's 25) gets fixed places in time; any other runs on its own clock.
+@@ -566,7 +572,10 @@
+         const double passed = (now - g_clock.of(g_pair.frame)) / period * slots;
+         slot = std::max(0, static_cast<int>(std::floor(passed + 0.1)));
+         if (slot >= slots) return kIdle;  // the game's own next picture is due
+-        if (slot <= g_pair.slot) return std::clamp((g_pair.slot + 1 - passed) / slots * period, 0.0005, kIdle);
++        if (slot <= g_pair.slot) {
++            if (g_pair.slot + 1 < slots && !g_plain) prepare();
++            return std::clamp((g_pair.slot + 1 - passed) / slots * period, 0.0005, kIdle);
++        }
+     } else if (now < g_next) {
+         return std::min(g_next - now, kIdle);
+     }
+@@ -601,6 +610,7 @@
+         g_pair.still = !g_match.moved;
+         // MOD-HOOK: below this share of paired primitives it is a scene cut and nothing is drawn between the two pictures
+         g_pair.cut = g_match.share() < 0.5;
++        g_plain = g_pair.still || g_pair.cut;
+         g_stats.still += g_pair.still;
+         g_stats.cuts += !g_pair.still && g_pair.cut;
+         if (kCheck && gpu::scene_ready()) check(*a, *b);

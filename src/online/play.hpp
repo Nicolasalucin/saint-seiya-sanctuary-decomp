@@ -86,6 +86,7 @@ public:
     std::string take_copy();             // lo que hay que poner en el portapapeles; vacio: nada
     bool in_match() const { return in_match_; }  // el aspecto es el de la sala: no se toca
     std::string address() const;         // lo ultimo que se escribio en JOIN
+    int waiting() const { return waiting_; }  // la pelea esta detenida esperando los mandos del otro: segundos que quedan; 0: no
 
 private:
     enum class Stage { idle, preparing, seeking, lobby, connecting, entering, playing, leaving };
@@ -132,6 +133,7 @@ private:
     std::atomic<bool> typing_now_{false};
 
     std::atomic<bool> in_match_{false};
+    std::atomic<int> waiting_{0};
     Stage stage_ = Stage::idle;
     Intent intent_ = Intent::host;
     std::optional<net::Address> target_;  // a quien unirse

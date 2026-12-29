@@ -48,13 +48,13 @@ Rules sane(Rules r) {
 const char *describe_lobby(End why) {
     switch (why) {
     case End::none: return "";
-    case End::left: return "RIVAL LEFT";
-    case End::lost: return "CONNECTION LOST";
+    case End::left: return "EL RIVAL SE FUE";
+    case End::lost: return "SE CORTÓ LA CONEXIÓN";
     case End::no_room: return "NO ROOM FOUND";
     case End::other_build: return "OTHER GAME OR MODS";
     case End::other_state: return "OTHER GAME DATA";
     case End::full: return "ROOM IS FULL";
-    case End::desync: return "OUT OF SYNC";
+    case End::desync: return "PARTIDA DESINCRONIZADA";
     case End::other_characters: return "OTHER CHARACTERS";
     }
     return "";

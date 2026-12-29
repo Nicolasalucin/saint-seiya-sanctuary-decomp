@@ -69,7 +69,7 @@ bool installed(const fs::path &home) {
 bool Options::operator==(const Options &o) const {
     return fullscreen == o.fullscreen && wide == o.wide && scale == o.scale && sixty == o.sixty && fps_counter == o.fps_counter && audio_hd == o.audio_hd && light_particles == o.light_particles &&
            textures == o.textures && mods == o.mods && keyboard_p2 == o.keyboard_p2 && renderer == o.renderer && keys == o.keys &&
-           armor_sheen == o.armor_sheen && armor_damage == o.armor_damage && blood == o.blood && sheen_percent == o.sheen_percent && damage_percent == o.damage_percent;
+           armor_sheen == o.armor_sheen && armor_damage == o.armor_damage && blood == o.blood && card_mix == o.card_mix && sheen_percent == o.sheen_percent && damage_percent == o.damage_percent;
 }
 
 bool faithful(const Options &o) { return !o.armor_sheen && !o.armor_damage && !o.blood; }
@@ -144,6 +144,7 @@ Options read_options(const std::string &ini) {
             (key == "contador_fps" ? o.fps_counter : key == "audio_hd" ? o.audio_hd : key == "efectos_ligeros" ? o.light_particles : o.keyboard_p2) = value == "si";
         else if ((key == "brillo_armaduras" || key == "danio_armaduras" || key == "sangre") && (value == "si" || value == "no"))
             (key == "brillo_armaduras" ? o.armor_sheen : key == "danio_armaduras" ? o.armor_damage : o.blood) = value == "si";
+        else if (key == "mezcla_en_placa" && (value == "si" || value == "no")) o.card_mix = value == "si";
         else if ((key == "brillo_intensidad" || key == "danio_intensidad") && !value.empty() && value.size() <= 3 && value.find_first_not_of("0123456789") == std::string::npos && std::stoi(value) <= kMaxLookPercent)
             (key == "brillo_intensidad" ? o.sheen_percent : o.damage_percent) = std::stoi(value);
         else if (key.rfind("tecla_", 0) == 0 && find_button(key.substr(6)) && !value.empty()) o.keys[key.substr(6)] = value;
@@ -254,6 +255,7 @@ std::string write_options(const std::string &ini, const Options &o, const std::v
     if (o.armor_damage != was.armor_damage) set.emplace_back("danio_armaduras", yes_no(o.armor_damage));
     if (o.damage_percent != was.damage_percent) set.emplace_back("danio_intensidad", std::to_string(o.damage_percent));
     if (o.blood != was.blood) set.emplace_back("sangre", yes_no(o.blood));
+    if (o.card_mix != was.card_mix) set.emplace_back("mezcla_en_placa", yes_no(o.card_mix));
     std::string names;
     for (const std::string &name : active_mods(o, folders)) names += (names.empty() ? "" : ", ") + name;
     set.emplace_back("mods", names);

@@ -106,6 +106,30 @@ void call_apart(Cpu &c, std::uint32_t target) {
     std::memcpy(&c, &saved, sizeof c);
 }
 
+// Cada columna del marco VS adorna solo media altura: la izquierda la de arriba y la derecha la de abajo. En 16:9 los lados quedan a la vista y se nota
+// el hueco. La columna se corta en la mitad de la pantalla y se manda antes una copia en espejo, que completa el lado: se juntan ahi, sin costura.
+// `at` es la X del primer vertice; S y T (decimales, con Q = 1) estan 16 y 12 bytes antes.
+void whole_column(Cpu &c, std::uint32_t at, std::uint32_t step, std::uint32_t count, int upper, int lower, int middle) {
+    if (count != 4 || upper >= middle || lower <= middle) return;
+    const bool above = middle - upper > lower - middle;  // la que llega al borde de arriba
+    const int outer = above ? upper : lower, inner = above ? lower : upper;
+    for (std::uint32_t i = 0; i < count; ++i) {
+        if (const int y = ld16(at + i * step + 2u); y != upper && y != lower) return;
+    }
+    float outer_t = 0.0f, inner_t = 0.0f;
+    for (std::uint32_t i = 0; i < count; ++i) (ld16(at + i * step + 2u) == outer ? outer_t : inner_t) = std::bit_cast<float>(ld32(at + i * step - 12u));
+    const float cut_t = outer_t + (inner_t - outer_t) * static_cast<float>(middle - outer) / static_cast<float>(inner - outer);
+    for (std::uint32_t i = 0; i < count; ++i) {
+        const std::uint32_t vertex = at + i * step;
+        if (ld16(vertex + 2u) == outer) st16(vertex + 2u, u16(2 * middle - outer));
+        else st16(vertex + 2u, u16(middle)), st32(vertex - 12u, std::bit_cast<std::uint32_t>(cut_t));
+    }
+    call_apart(c, kSendPacket);
+    for (std::uint32_t i = 0; i < count; ++i) {
+        if (const std::uint32_t y = at + i * step + 2u; ld16(y) != middle) st16(y, u16(outer));
+    }
+}
+
 void sprite_packet(Cpu &c, std::uint32_t kind) {
     State &s = state();
     const bool flare = std::exchange(s.flare, false);
@@ -160,6 +184,12 @@ void sprite_packet(Cpu &c, std::uint32_t kind) {
     const bool to_left = at_edge(low, origin) || (past && low < origin), to_right = at_edge(high, origin + kWidth) || (past && high > origin + kWidth);
     // Los personajes del titulo son altos y tocan un borde: ya los ubico la regla del titulo, que no se pisa.
     if (!titled && tall && kind == kTextured && to_left != to_right) centre = static_cast<float>(to_left ? origin : origin + kWidth);
+    const auto near = [](int at, int px) { return std::abs(at - px * kPixel) <= kPixel; };
+    // El Seiya de pixeles de las pantallas de carga va en la esquina de abajo a la derecha. Conserva su margen con el borde, que con la imagen ancha
+    // esta mas lejos: llevado hacia el centro quedaba suelto en medio del negro (F-0272).
+    // MOD-HOOK: rectangulo del muñeco de carga, en pixeles de 512x512.
+    const bool loading = near(low - origin, 420) && near(high - origin, 484) && near(upper - top, 342) && near(lower - top, 489);
+    if (loading && fill && kind == kTextured) centre = static_cast<float>(origin + kWidth);
     const auto narrow = [&](int x) {
         if (titled) return static_cast<int>(std::floor(title_x + static_cast<float>(x - low) * k * kTitleZoom + 0.5f));
         return static_cast<int>(std::floor(centre + static_cast<float>(x - centre) * k + 0.5f));
@@ -197,12 +227,12 @@ void sprite_packet(Cpu &c, std::uint32_t kind) {
     }
     // El marco de piedra de la pantalla VS (F-0166): las dos columnas van pegadas cada una a su borde, sin cambiar de forma; los escalones van de su
     // columna al retrato, que sigue centrado, y se estiran a lo ancho para unirlos. Se reconocen por el rectangulo exacto, en pixeles de 512x512.
+    // Es la misma pantalla en Versus (kSelect) y antes de cada pelea de la historia (kStory).
     struct Piece { int x0, y0, x1, y1, from, to; };  // y a que se pega cada punta: -1 borde izquierdo, 0 centro, +1 borde derecho
     // MOD-HOOK: rectangulos del marco VS; una textura con otra geometria no se reconoce y se trata como sprite comun.
     static constexpr Piece kFrame[] = {{8, 9, 112, 301, -1, -1}, {72, 9, 328, 146, -1, 0}, {400, 210, 504, 502, 1, 1}, {184, 365, 440, 502, 0, 1}};
     const Piece *piece = nullptr;
-    if (kind == kTextureMesh && fill && k < 1.0f && !covers && game_mode() == kSelect) {
-        const auto near = [](int at, int px) { return std::abs(at - px * kPixel) <= kPixel; };
+    if (kind == kTextureMesh && fill && k < 1.0f && !covers && (game_mode() == kSelect || game_mode() == kStory)) {
         for (const Piece &p : kFrame)
             if (near(low - origin, p.x0) && near(high - origin, p.x1) && near(upper - top, p.y0) && near(lower - top, p.y1)) piece = &p;
     }
@@ -228,6 +258,7 @@ void sprite_packet(Cpu &c, std::uint32_t kind) {
             st16(at + 2u, u16(std::clamp(std::floor(middle + (static_cast<float>(ld16(at + 2u)) - middle) * zoom + 0.5f), 0.0f, 65535.0f)));
         }
     }
+    if (piece && piece->from == piece->to) whole_column(c, src + first, step, count, upper, lower, top + kHeight / 2);
 }
 
 // Cuanto hay que ensanchar una lamina (cuatro esquinas, en pixeles desde el centro de la imagen de 4:3) para que siga cubriendo la imagen ancha.

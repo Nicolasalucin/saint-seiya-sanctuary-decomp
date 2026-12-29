@@ -1,5 +1,7 @@
 # Saint Seiya: The Sanctuary — port nativo para PC (v1.0, Windows x64)
 
+> **Esta copia es la v1.1 Nightly (2026-12-29), una versión de prueba.** Qué cambia y qué hace falta probar: [`docs/RELEASE_v1.1-nightly.md`](docs/RELEASE_v1.1-nightly.md). La estable es la v1.0.
+
 > **Avance de la decompilación a C++20:** 6991 de 10786 funciones escritas a mano en C++ (64,8 %); el resto corre traducido automáticamente. El registro anterior queda en [saint-seiya-sanctuary-decomp-archivo](https://github.com/Nicolasalucin/saint-seiya-sanctuary-decomp-archivo) (archivado).
 
 Recompilación estática de la versión europea (PAL) de *Saint Seiya: The Sanctuary* (PlayStation 2, `SLES-53201`) a un programa nativo
@@ -134,6 +136,7 @@ También reconoce mandos, aunque con mandos físicos se probó poco. Todo lo de 
 | `mods` | Carpetas de `mods/` en uso, separadas por comas; ver [Mods](#mods) |
 | `contador_fps`, `audio_hd`, `teclado_2p` | `si` / `no`: contador de FPS arriba a la izquierda, Audio HD, jugador 2 en teclado |
 | `tecla_<boton>` | Tecla del jugador 1 con el nombre de SDL (`tecla_cruz = K`); botones: `arriba`, `abajo`, `izquierda`, `derecha`, `cruz`, `circulo`, `cuadrado`, `triangulo`, `l1`, `r1`, `l2`, `r2`, `l3`, `r3`, `start`, `select` |
+| `mezcla_en_placa` | `no` (por omisión) / `si`: experimental, solo con Mejorado a 120 FPS; ver [opciones](docs/OPCIONES-DE-JUEGO.md) |
 | `online_puerto`, `online_direccion`, `online_retraso` | Ver [ONLINE](#online) |
 
 `saintseiya.exe --help` muestra las mismas opciones por línea de comandos.
@@ -166,6 +169,8 @@ primero que llegue con el mismo juego**, así que pasale el código solo a quien
 misma edición del disco y los mismos mods de sonido o de archivos (las texturas pueden ser distintas).
 
 Por la red viajan solo los botones y sumas de control. El juego aplica los botones unos cuadros después para que las dos PC calculen lo mismo.
+**Si se corta la conexión**, la pelea se detiene con un aviso y sigue sola cuando vuelve, también si el router le dio otro puerto al otro. A los 12 segundos sin
+noticias termina y el menú ONLINE lo dice en español.
 **Está incluido, pero se probó solo con dos copias en una misma PC; entre dos PC y por Internet, todavía no.** Faltan reportes de partidas reales.
 
 **Idioma:** en ONLINE la voz es siempre la de fábrica del juego (`French`) y los textos van en inglés, aunque hayas elegido otra cosa en las
@@ -174,8 +179,8 @@ reemplazar los sonidos que se usan con la voz francesa.
 
 ### Mods
 
-`mods/` carga **textos, texturas, sombreadores, audio y configuraciones** con soltar una carpeta, sin recompilar. Los ganchos `MOD-HOOK` son otra cosa: marcan lugares del código C++ y **para usarlos hay que recompilar**. Son 593:
-580 están en el código que se publica (lista en [`docs/v2/MOD_HOOKS.md`](docs/v2/MOD_HOOKS.md)) y 13, en funciones traducidas automáticamente que no se publican. Guía de código: [`MODDING_GUIDE.md`](MODDING_GUIDE.md).
+`mods/` carga **textos, texturas, sombreadores, audio y configuraciones** con soltar una carpeta, sin recompilar. Los ganchos `MOD-HOOK` son otra cosa: marcan lugares del código C++ y **para usarlos hay que recompilar**. Son 594:
+581 están en el código que se publica (lista en [`docs/v2/MOD_HOOKS.md`](docs/v2/MOD_HOOKS.md)) y 13, en funciones traducidas automáticamente que no se publican. Guía de código: [`MODDING_GUIDE.md`](MODDING_GUIDE.md).
 
 Los mods de carpeta no tocan `assets/` ni la imagen, y son para `saintseiya.exe`.
 

@@ -36,6 +36,7 @@ constexpr std::uint32_t kFramesPerSecond = 50;  // la pelea corre a 50 cuadros p
 // MOD-HOOK: limites de tiempo elegibles en la sala, en minutos (0: sin limite).
 constexpr std::uint8_t kMinutes[] = {0, 5, 10, 15, 30};  // los limites de tiempo para elegir
 constexpr double kSeekLeast = 1.5, kSeekMost = 4.0;      // QUICK MATCH: cuanto buscar antes de abrir una sala
+constexpr double kNotice = 0.75;                         // segundos detenida antes de avisar que se espera al otro
 constexpr double kCopied = 2.0;                          // segundos que se muestra COPIED
 constexpr std::size_t kLongestTyped = 21;  // "255.255.255.255:65535"
 constexpr const char *kCursor = "\xE2\x80\x94";  // la raya de la fuente del juego
@@ -524,7 +525,7 @@ void Play::start(Intent intent) {
     for (const std::string &name : options_.mods) mods += (mods.empty() ? "" : ",") + name;
     if (!child_.start({"--headless", "--online-prepare", assets::utf8(folder()), "--assets", assets::utf8(options_.assets), "--saves", assets::utf8(folder() / "run"), "--mods", mods}))
         return stop("CANNOT PREPARE");
-    std::fprintf(stderr, "[online] preparando el estado comun en %s\n", assets::utf8(folder()).c_str());
+    std::fprintf(stderr, "[online] preparando el estado comun %s\n", assets::utf8(folder().filename()).c_str());
     stage_ = Stage::preparing;
 }
 
@@ -768,9 +769,14 @@ bool Play::pads(const netplay::Pad &local, netplay::Pad (&pads)[2]) {
     session_->poll(now);
     while (!session_->ready(frame_) && session_->phase() == net::Phase::playing && !ps2::halted()) {
         std::this_thread::sleep_for(std::chrono::microseconds(500));
-        session_->poll(seconds());
+        const double at = seconds();
+        session_->poll(at);
+        if (at - now < kNotice) continue;
+        if (!waiting_) std::fprintf(stderr, "[online] cuadro %u: sin mandos del otro jugador, se espera hasta %.0f s\n", frame_, net::Session::kTimeout);
+        waiting_ = 1 + static_cast<int>(session_->left_to_wait(at));
     }
     const double waited = seconds() - now;
+    if (waiting_.exchange(0) && session_->ready(frame_)) std::fprintf(stderr, "[online] cuadro %u: volvio la conexion despues de %.1f s\n", frame_, waited);
     session_->waited(waited);
     longest_ = std::max(longest_, waited), waited_ += waited;
     if (!session_->ready(frame_)) {

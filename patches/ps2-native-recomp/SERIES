@@ -139,3 +139,8 @@ pc2-brillo-intensidad.patch
 pc2-sin-avx2.patch
 pc2-v2-ganchos.patch
 pc2-armaduras-mejoradas.patch
+pc2-interp-placa.patch
+pc2-interp-anillo.patch
+pc2-interp-subidas.patch
+pc2-interp-lugar.patch
+pc2-interp-adelanto.patch

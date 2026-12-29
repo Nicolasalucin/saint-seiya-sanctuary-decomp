@@ -103,6 +103,7 @@ std::vector<std::pair<std::string, std::string>> armor_switches(const Settings &
     if (s.armor_sheen) out.insert(out.end(), {{"PS2_ARMOR_SHEEN", "1"}, {"PS2_ARMOR_SHEEN_AMOUNT", std::to_string(s.armor_sheen_percent)}});
     if (s.armor_damage) out.insert(out.end(), {{"PS2_ARMOR_DAMAGE", "1"}, {"PS2_ARMOR_DAMAGE_AMOUNT", std::to_string(s.armor_damage_percent)}});
     if (s.blood) out.emplace_back("PS2_BBA_BLOOD", "1");
+    if (s.card_mix) out.emplace_back("PS2_INTERP_GPU", "1");
     return out;
 }
 
@@ -149,6 +150,7 @@ Settings parse_settings(const std::string &text, std::vector<std::string> &probl
             (key == "contador_fps" ? s.fps_counter : key == "audio_hd" ? s.audio_hd : key == "efectos_ligeros" ? s.light_particles : s.keyboard_p2) = value == "si";
         else if ((key == "brillo_armaduras" || key == "danio_armaduras" || key == "sangre") && (value == "si" || value == "no"))
             (key == "brillo_armaduras" ? s.armor_sheen : key == "danio_armaduras" ? s.armor_damage : s.blood) = value == "si";
+        else if (key == "mezcla_en_placa" && (value == "si" || value == "no")) s.card_mix = value == "si";
         else if (const auto percent = parse_percent(value); (key == "brillo_intensidad" || key == "danio_intensidad") && percent)
             (key == "brillo_intensidad" ? s.armor_sheen_percent : s.armor_damage_percent) = *percent;
         else if (key.rfind("tecla_", 0) == 0 && platform::key_button(key.substr(6)) >= 0 && platform::known_key(value)) s.keys[key.substr(6)] = value;
@@ -176,7 +178,8 @@ std::string settings_text(const Settings &s) {
                        "# mods: carpetas de mods/ en uso, separadas por comas; la primera tiene prioridad. Ejemplo: mods = DoblajeLatino, TexturasHD\n"
                        "# contador_fps, audio_hd, efectos_ligeros y teclado_2p: si o no. tecla_<boton> = <tecla>: el teclado del jugador 1 (lo arma el launcher).\n"
                        "# brillo_armaduras, danio_armaduras y sangre (graficos mejorados): si o no, cada uno por su lado; los tres en no = PS2 fiel.\n"
-                       "# brillo_intensidad y danio_intensidad: de 0 a 100. Valen al volver a abrir el juego.\n") +
+                       "# brillo_intensidad y danio_intensidad: de 0 a 100. Valen al volver a abrir el juego.\n"
+                       "# mezcla_en_placa (experimental): si o no. La placa arma los cuadros intermedios; solo con graficos mejorados a 120 FPS o mas (F7), hasta 1,8 GB de VRAM.\n") +
            "pantalla = " + (s.fullscreen ? "completa" : "ventana") + "\n" + "aspecto = " + (s.aspect == Aspect::wide ? "16:9" : "4:3") + "\n" +
            "menus = " + (s.menus == Menus::fill ? "completa" : "clasico") + "\n" +
            "graficos = " + platform::backend_name(s.backend) + "\n" +
@@ -185,7 +188,8 @@ std::string settings_text(const Settings &s) {
            "online_direccion = " + s.online_address + "\n" + "mods = " + names + "\n" + "contador_fps = " + (s.fps_counter ? "si" : "no") + "\n" +
            "audio_hd = " + (s.audio_hd ? "si" : "no") + "\n" + "efectos_ligeros = " + (s.light_particles ? "si" : "no") + "\n" + "teclado_2p = " + (s.keyboard_p2 ? "si" : "no") + "\n" +
            "brillo_armaduras = " + (s.armor_sheen ? "si" : "no") + "\n" + "brillo_intensidad = " + std::to_string(s.armor_sheen_percent) + "\n" +
-           "danio_armaduras = " + (s.armor_damage ? "si" : "no") + "\n" + "danio_intensidad = " + std::to_string(s.armor_damage_percent) + "\n" + "sangre = " + (s.blood ? "si" : "no") + "\n" + keys;
+           "danio_armaduras = " + (s.armor_damage ? "si" : "no") + "\n" + "danio_intensidad = " + std::to_string(s.armor_damage_percent) + "\n" + "sangre = " + (s.blood ? "si" : "no") + "\n" +
+           "mezcla_en_placa = " + (s.card_mix ? "si" : "no") + "\n" + keys;
 }
 
 Settings load_settings(const std::filesystem::path &file, std::vector<std::string> &problems) {

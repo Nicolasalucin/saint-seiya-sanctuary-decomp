@@ -49,6 +49,7 @@ void register_generated_vu();
 namespace ps2::gs::gpu {
 // Del runtime (gs/gpu/gpu.cpp): una imagen RGBA encima de la del juego, en pixeles de la ventana; sin imagen se saca. Desde el hilo que dibuja.
 void set_overlay(const std::uint32_t *rgba, std::uint32_t width, std::uint32_t height, std::uint32_t x, std::uint32_t y);
+bool present_again();  // la ultima imagen otra vez, con el cartel de ahora: para cuando el juego esta detenido
 }
 
 namespace {
@@ -144,16 +145,17 @@ struct Watcher {
     }
 };
 
-// El contador de FPS (contador_fps = si): "60 FPS" con una letra de 3x5 agrandada, en un recuadro oscuro arriba a la izquierda.
-void show_fps(double fps) {
+// Un cartel encima del juego: una letra de 3x5 agrandada, en un recuadro oscuro arriba a la izquierda.
+void show_text(const char *text) {
     // MOD-HOOK: la letra del contador (3x5, fila por fila, 1 = pixel encendido), su tamanio, colores (0xAABBGGRR) y posicion.
     static const std::pair<char, const char *> kGlyphs[] = {
         {'0', "111101101101111"}, {'1', "010110010010111"}, {'2', "111001111100111"}, {'3', "111001111001111"}, {'4', "101101111001001"},
         {'5', "111100111001111"}, {'6', "111100111101111"}, {'7', "111001001001001"}, {'8', "111101111101111"}, {'9', "111101111001111"},
-        {'F', "111100110100100"}, {'P', "111101111100100"}, {'S', "111100111001111"}, {' ', "000000000000000"}};
+        {'F', "111100110100100"}, {'P', "111101111100100"}, {'S', "111100111001111"}, {' ', "000000000000000"},
+        {'A', "010101111101101"}, {'C', "111100100100111"}, {'D', "110101101101110"}, {'E', "111100110100111"}, {'I', "111010010010111"},
+        {'L', "100100100100111"}, {'N', "110101101101101"}, {'O', "111101101101111"}, {'R', "110101110101101"}, {'T', "111010010010010"},
+        {'V', "101101101101010"}, {'X', "101101010101101"}, {':', "000010000010000"}};
     constexpr std::uint32_t kZoom = 3, kPad = 6;
-    char text[16];
-    std::snprintf(text, sizeof text, "%d FPS", static_cast<int>(std::lround(std::clamp(fps, 0.0, 999.0))));
     const std::uint32_t chars = static_cast<std::uint32_t>(std::strlen(text)), w = chars * 4 * kZoom - kZoom + 2 * kPad, h = 5 * kZoom + 2 * kPad;
     std::vector<std::uint32_t> rgba(std::size_t{w} * h, 0xB0000000u);  // negro al 70 %
     for (std::uint32_t c = 0; c < chars; ++c)
@@ -165,6 +167,12 @@ void show_fps(double fps) {
                             for (std::uint32_t dx = 0; dx < kZoom; ++dx)
                                 rgba[std::size_t{kPad + (i / 3) * kZoom + dy} * w + kPad + c * 4 * kZoom + (i % 3) * kZoom + dx] = 0xFF6EE6F0u;  // amarillo claro
     ps2::gs::gpu::set_overlay(rgba.data(), w, h, 12, 12);
+}
+
+void show_fps(double fps) {  // contador_fps = si
+    char text[16];
+    std::snprintf(text, sizeof text, "%d FPS", static_cast<int>(std::lround(std::clamp(fps, 0.0, 999.0))));
+    show_text(text);
 }
 
 // El juego va a su velocidad: un cuadro cada 20 ms (PAL). La cola de sonido corrige el período hasta 1 % para no quedarse corta ni crecer.
@@ -429,6 +437,7 @@ int run_window(const Args &args, Watcher *watcher, online::Play *play) {
     bool closing = false;
     app::Settings saved = settings;
     bool matched = false;
+    int waiting = 0;  // el aviso de ONLINE que se esta mostrando: segundos que quedan
     while (!done) {
         if (play) window.typing(play->typing() && !play->in_match());  // antes de poll(): el texto de este cuadro ya va como texto
         if (!window.poll() && !closing) {
@@ -446,6 +455,17 @@ int run_window(const Args &args, Watcher *watcher, online::Play *play) {
             ps2::g_picture_fill = settings.menus == app::Menus::fill;
         }
         matched = match;
+        // ONLINE detenido por un corte: el juego no dibuja, asi que se repite la ultima imagen con el aviso. El titulo sirve para cualquier API.
+        if (const int left = match ? play->waiting() : 0; left != waiting) {
+            waiting = left;
+            const std::string text = "SIN CONEXION: ESPERANDO AL OTRO " + std::to_string(left) + " S";
+            window.title(left ? options.title + " - sin conexión: esperando al otro jugador (" + std::to_string(left) + " s)" : options.title);
+            if (!picture) {
+                if (left) show_text(text.c_str());
+                else ps2::gs::gpu::set_overlay(nullptr, 0, 0, 0, 0);
+                if (left) ps2::gs::gpu::present_again();
+            }
+        }
         if (window.key_pressed("F10") && !match) {
             settings.aspect = settings.aspect == app::Aspect::wide ? app::Aspect::classic : app::Aspect::wide;
             shape();
@@ -483,7 +503,7 @@ int run_window(const Args &args, Watcher *watcher, online::Play *play) {
             if (ps2::render_pending(false, show, nullptr, 8.0) == ps2::Rendered::idle) ps2::wait_render_work(4);
         } else if (ps2::render_pending(true, nullptr, nullptr, interpolating() ? 2.0 : 8.0) == ps2::Rendered::idle)
             ps2::wait_render_work(std::min(4, static_cast<int>(next * 1000)));
-        if (const double now = platform::seconds(); settings.fps_counter && now - fps_at >= 1) {
+        if (const double now = platform::seconds(); settings.fps_counter && !waiting && now - fps_at >= 1) {
             const std::uint64_t shown = pictures_shown();
             show_fps(static_cast<double>(shown - fps_shown) / (now - fps_at));
             fps_at = now, fps_shown = shown;
@@ -645,6 +665,7 @@ int platform_main(int argc, char **argv) {
     if ((args.worker || args.benchmark) && args.saves == home / "saves") args.saves = work / "saves";
     if (!ps2::g_options.frames_dir.empty() && !args.setup.headless) return usage(2);
     platform::log_to(args.saves / "saintseiya.log");
+    std::fprintf(stderr, "[version] %s (para los mods, %s)\n", mods::kReleaseName, mods::kModsVersion);
 
     std::error_code error;
     const fs::path options_file = args.saves / "saintseiya.ini";

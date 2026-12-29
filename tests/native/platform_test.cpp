@@ -4,6 +4,8 @@
 #include "platform/entry.hpp"
 #include "platform/platform.hpp"
 
+#include <algorithm>
+
 int platform_main(int, char **) {
     using namespace platform;
     CHECK(parse_backend("auto") == Backend::automatic && parse_backend("opengl") == Backend::opengl && parse_backend("gdi") == Backend::gdi && parse_backend("gl1") == Backend::gl1);
@@ -74,6 +76,18 @@ int platform_main(int, char **) {
             CHECK(set["PS2_ARMOR_FINE"] == "1" && set.count("PS2_ARMOR_DAMAGE_AMOUNT") == set.count("PS2_ARMOR_DAMAGE") && (!(bits & 2) || set["PS2_ARMOR_DAMAGE_AMOUNT"] == "60"));
             CHECK(set.count("PS2_ARMOR_SHEEN_AMOUNT") == set.count("PS2_ARMOR_SHEEN") && (!(bits & 1) || set["PS2_ARMOR_SHEEN_AMOUNT"] == "35"));
         }
+        // Mezcla en placa: apagada de fabrica, y sola no enciende nada (PS2 fiel queda igual).
+        app::Settings mix;
+        CHECK(!mix.card_mix);
+        mix.card_mix = true;
+        CHECK(app::armor_switches(mix).empty());
+        mix.armor_sheen = true;
+        problems.clear();
+        CHECK(app::parse_settings(app::settings_text(mix), problems) == mix && problems.empty());
+        const auto asked = [](const app::Settings &s) { return std::ranges::count(app::armor_switches(s), std::pair<std::string, std::string>("PS2_INTERP_GPU", "1")); };
+        CHECK(asked(mix) == 1);
+        mix.card_mix = false;
+        CHECK(asked(mix) == 0);
         problems.clear();
         CHECK(app::parse_settings("brillo_intensidad = 101\ndanio_intensidad = x\nbrillo_armaduras = 1\nsangre =\n", problems) == app::Settings{} && problems.size() == 4);
         CHECK(app::parse_percent("0") == 0u && app::parse_percent("100") == 100u && !app::parse_percent("-1") && !app::parse_percent("5%"));

@@ -180,6 +180,35 @@ void endings() {
     cut.play(5000, 30);
     CHECK(cut.host.session.end() == End::lost && cut.guest.session.end() == End::lost);
 
+    // Un corte más corto que el margen: la pelea sigue donde estaba y las dos quedan iguales.
+    Match blink;
+    blink.play(100);
+    blink.wire.loss = 1.1;
+    blink.play(1000, blink.wire.now + Session::kTimeout - 2);
+    CHECK(blink.host.frame < 130 && blink.host.session.left_to_wait(blink.wire.now) < 3 && blink.host.session.left_to_wait(blink.wire.now) > 0);
+    blink.wire.loss = 0;
+    blink.play(1000);
+    CHECK(blink.host.frame == 1000 && blink.guest.frame == 1000 && blink.host.toy.state == blink.guest.toy.state);
+
+    // Vuelve del corte con otro puerto: el anfitrión lo reconoce por el número de la pelea y le contesta ahí.
+    Match moved;
+    moved.play(100);
+    moved.b.self = kOther;
+    moved.play(1000);
+    CHECK(moved.host.session.peer() == kOther && moved.host.frame == 1000 && moved.guest.frame == 1000 && moved.host.toy.state == moved.guest.toy.state);
+
+    // Corte de un solo sentido: el que no oye termina por tiempo y el otro se entera enseguida, sin esperar otro tanto.
+    Match half;
+    half.play(100);
+    const double cut_at = half.wire.now;
+    while (half.wire.now < cut_at + 40 && (half.host.session.phase() == Phase::playing || half.guest.session.phase() == Phase::playing)) {
+        half.wire.now += 0.002;
+        std::erase_if(half.wire.mail, [](const Wire::Mail &m) { return m.to == kHost; });  // al anfitrión no le llega nada
+        half.host.run(half.wire.now, 5000), half.guest.run(half.wire.now, 5000);
+    }
+    CHECK(half.host.session.end() == End::lost && half.guest.session.end() == End::lost && half.wire.now - cut_at < Session::kTimeout + 1);
+    CHECK(std::string(describe(End::lost)) == "SE CORTÓ LA CONEXIÓN" && std::string(describe(End::desync)) == "PARTIDA DESINCRONIZADA");
+
     Match split;
     split.play(100);
     split.host.toy.state ^= 1;
@@ -433,7 +462,7 @@ void lobby_endings() {
     r.guest.leave();
     CHECK(r.guest.stage() == Stage::ended && r.guest.end() == End::none);
     r.run(0.5);
-    CHECK(r.host.stage() == Stage::waiting && r.host.left() == "RIVAL LEFT" && !r.host.rival_ready() && r.host.ping() == 0);
+    CHECK(r.host.stage() == Stage::waiting && r.host.left() == "EL RIVAL SE FUE" && !r.host.rival_ready() && r.host.ping() == 0);
     End2 c{r.wire, kOther};
     Lobby next(c, 11, 22, kHost, r.wire.now);
     for (int i = 0; i < 100; ++i) r.wire.now += 0.01, next.poll(r.wire.now), r.host.poll(r.wire.now);
@@ -449,7 +478,7 @@ void lobby_endings() {
     cut.run(1);
     cut.wire.loss = 1.1;
     cut.run(Lobby::kTimeout + 1);
-    CHECK(cut.host.stage() == Stage::waiting && cut.host.left() == "CONNECTION LOST" && cut.guest.end() == End::lost);
+    CHECK(cut.host.stage() == Stage::waiting && cut.host.left() == "SE CORTÓ LA CONEXIÓN" && cut.guest.end() == End::lost);
 
     Wire nobody;
     End2 alone{nobody, kGuest};
