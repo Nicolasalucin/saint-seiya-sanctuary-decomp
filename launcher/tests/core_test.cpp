@@ -77,6 +77,11 @@ int main() {
     const std::string shone = write_options("brillo_armaduras = si\nbrillo_intensidad = 40\nmods = DoblajeLatino\n", look, folders);
     CHECK(contains(shone, "sangre = si\n") && contains(shone, "brillo_intensidad = 55\n") && contains(shone, "mods = DoblajeLatino\n") && !contains(shone, "danio_armaduras"));
     CHECK(read_options(shone) == look && read_options("brillo_intensidad = 101\n").sheen_percent == 100);
+    // Mezcla en placa: apagada de fabrica; solo se escribe si cambia y no cuenta como aspecto
+    CHECK(!none.card_mix && !contains(write_options("", none, folders), "mezcla_en_placa"));
+    Options mix;
+    mix.card_mix = true;
+    CHECK(faithful(mix) && contains(write_options("", mix, folders), "mezcla_en_placa = si\n") && read_options("mezcla_en_placa = si\n") == mix && read_options("mezcla_en_placa = 1\n") == none);
     // El selector: de fabrica «PS2 fiel»; «Mejorado» enciende brillo y danio, y al volver no queda nada encendido
     Options chosen;
     CHECK(faithful(chosen) && !faithful(look));

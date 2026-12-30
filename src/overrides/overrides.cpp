@@ -18219,8 +18219,11 @@ bool override_run(Cpu &c, std::uint32_t pc, std::uint32_t depth) {
     if (quick.on && !quick.undo && !g_hook_gate.at(pc) && !(quick.voice && ld16(voice_latino::kVoice) == 1u) &&
         !(quick.returns->has(pc) && ld32(reg(c, sp)) == kCleanMark))
         return false;
-    if (quick.learns && !quick.undo && !ps2online::g_plain.load(std::memory_order_relaxed) && !(quick.voice && ld16(voice_latino::kVoice) == 1u)) {
-        switch (g_routes.of(pc)) {
+    if (quick.learns && !quick.undo && !(quick.voice && ld16(voice_latino::kVoice) == 1u)) {
+        const Routes::Kind route = g_routes.of(pc);
+        // Partida ONLINE: corre el codigo traducido, y visit() solo tiene algo que hacer en los puntos de kAlways (y en los retornos), que son kNever.
+        if (ps2online::g_plain.load(std::memory_order_relaxed)) return route == Routes::kNever && visit_and_note(c, pc, depth);
+        switch (route) {
         case Routes::kOwn: return run(c, pc, depth);
         case Routes::kClean: return run_clean(&c, pc, depth);
         case Routes::kManual: return run_manual(c, pc, depth);

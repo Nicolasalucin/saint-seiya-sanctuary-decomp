@@ -6,6 +6,11 @@
 #include <memory>
 #include <mutex>
 #include <set>
+#ifdef __ANDROID__
+#include <charconv>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
 
 namespace assets {
 
@@ -36,6 +41,26 @@ std::filesystem::path path_of(const std::string &text) {
 }
 
 IsoImage::IsoImage(const std::filesystem::path &file) {
+#ifdef __ANDROID__
+    // Elegido con el selector del sistema (platform::ask_for_iso): un archivo ya abierto, no una ruta.
+    if (const std::string name = file.string(); name.rfind("fd:", 0) == 0) {
+        int fd = -1;
+        struct stat about {};
+        if (std::from_chars(name.data() + 3, name.data() + name.size(), fd).ec != std::errc() || fstat(fd, &about) != 0) throw Error("no se puede abrir la imagen elegida");
+        bytes_ = static_cast<std::uint64_t>(about.st_size);
+        read_ = [fd](std::uint64_t offset, void *out, std::size_t size) -> std::size_t {
+            std::size_t done = 0;
+            while (done < size) {
+                const ssize_t n = pread64(fd, static_cast<char *>(out) + done, size - done, static_cast<off64_t>(offset + done));
+                if (n <= 0) break;
+                done += static_cast<std::size_t>(n);
+            }
+            return done;
+        };
+        index();
+        return;
+    }
+#endif
     std::error_code error;
     bytes_ = std::filesystem::file_size(file, error);
     auto in = std::make_shared<std::ifstream>(file, std::ios::binary);

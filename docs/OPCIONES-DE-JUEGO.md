@@ -101,7 +101,11 @@ juego, no a mitad de una pelea.
 | Daño de las armaduras | `danio_armaduras = si` | `--danio on` | Desgaste, grietas según la vida perdida, la marca de cada golpe fuerte y pedazos que se sueltan. |
 | Intensidad del daño | `danio_intensidad = 0..100` | `--danio 0..100` | Cuánto se notan el desgaste, las grietas y las marcas; 0 lo apaga. |
 | Sangre | `sangre = si` | `--sangre on` | Gotas y manchas en los ataques que hacen sangrar. |
+| Mezcla en placa (experimental) | `mezcla_en_placa = si` | no tiene | La placa de video arma los cuadros intermedios, en lugar del procesador. Apagada de fábrica. |
 
+- **Mezcla en placa** solo actúa con Mejorado y el límite en 120 FPS o más (`F7` en el juego): a 60 y en PS2 fiel no cambia nada. En la PC de pruebas (Radeon
+  integrada) Mejorado a 120 da 112,5 imágenes por segundo (la v1.0 daba 75,5; esta versión sin la opción, unas 90). Usa hasta unos 1,8 GB de memoria de video en peleas de dorados (1,3 sin la opción) y vale al volver a abrir
+  el juego. No se probó en otras placas. Es la variable `PS2_INTERP_GPU=1`; una que ya venga puesta en el entorno manda.
 - **Brillo**: los destellos no titilan cuando la armadura se curva dentro de un píxel, las luces fuertes se doblan antes de llegar al blanco, los degradados no
   hacen escalones y el reflejo toma el color de la luz de la escena. No hay resplandor de pantalla completa: tocaría el marcador y el escenario.
 - **Daño**: antes de la primera grieta el metal se opaca por zonas según la vida perdida, y cada escalón nuevo crece en medio segundo en lugar de aparecer

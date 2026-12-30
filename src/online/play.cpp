@@ -27,15 +27,19 @@ using ps2online::Key;
 
 namespace {
 
-constexpr std::uint64_t kProtocol = 2;              // sube cuando cambia algo que hace distinta la pelea: el estado comun, los paquetes, el runtime
+constexpr std::uint64_t kProtocol = 3;              // sube cuando cambia algo que hace distinta la pelea: el estado comun, los paquetes, el runtime
 constexpr std::uint64_t kClock = 1104537600;        // 2005-01-01: la hora que ve el juego
 constexpr std::uint64_t kStartFrame = 3900;         // ya en la seleccion de personaje
+constexpr const char *kOwnCode = "own_code.txt";    // el codigo de la ultima sala propia que se copio: JOIN no lo ofrece, tampoco al abrir el juego de nuevo
+constexpr double kComeBack = 12.0;                  // segundos que quien se unio espera al anfitrion para la revancha
+constexpr double kStarting = 30.0;                  // segundos que el anfitrion espera al otro despues de START
 constexpr double kFarewell = 2.0;                   // segundos que se sigue contestando tras la pelea
 constexpr std::uint32_t kDigestEvery = 10;          // cuadros entre sumas de control
-constexpr std::uint32_t kFramesPerSecond = 50;  // la pelea corre a 50 cuadros por segundo
+constexpr std::uint32_t kFramesPerSecond = 60;  // la pelea va a 60 cuadros por segundo en los dos lados, elija lo que elija cada uno para jugar solo
 // MOD-HOOK: limites de tiempo elegibles en la sala, en minutos (0: sin limite).
 constexpr std::uint8_t kMinutes[] = {0, 5, 10, 15, 30};  // los limites de tiempo para elegir
 constexpr double kSeekLeast = 1.5, kSeekMost = 4.0;      // QUICK MATCH: cuanto buscar antes de abrir una sala
+constexpr double kNotice = 0.75;                         // segundos detenida antes de avisar que se espera al otro
 constexpr double kCopied = 2.0;                          // segundos que se muestra COPIED
 constexpr std::size_t kLongestTyped = 21;  // "255.255.255.255:65535"
 constexpr const char *kCursor = "\xE2\x80\x94";  // la raya de la fuente del juego
@@ -220,6 +224,30 @@ std::string Play::take_copy() {
     return std::exchange(copy_, {});
 }
 
+bool Play::take_wish() {
+    std::lock_guard<std::mutex> hold(lock_);
+    return std::exchange(wish_, false);
+}
+
+void Play::offer(std::string_view text) {
+    constexpr std::string_view kBlank = " \t\r\n";
+    text = text.substr(0, 1024);
+    while (!text.empty()) {
+        const std::size_t end = std::min(text.find_first_of(kBlank), text.size());
+        const std::string_view word = text.substr(0, end);
+        // Solo un codigo, que lleva su propio control; una direccion copiada para otra cosa no tapa la ultima que se uso. El de una sala
+        // propia tampoco sirve: quien abrio una antes todavia lo tiene copiado.
+        if (const auto where = word.size() <= kLongestTyped ? net::parse_room_code(word) : std::nullopt; where) {
+            const std::vector<std::uint8_t> mine = read(options_.saves / "online" / kOwnCode);
+            if (std::equal(word.begin(), word.end(), mine.begin(), mine.end()) || (where->ip && where->ip == net::local_ip())) return;
+            std::lock_guard<std::mutex> hold(lock_);
+            offered_ = word;
+            return;
+        }
+        text.remove_prefix(std::min(end + 1, text.size()));
+    }
+}
+
 const std::vector<std::uint8_t> *Play::words(const std::string &text, Tone tone, int bright) {
     Label label;
     label.words = text, label.tone = tone, label.bright = bright;
@@ -264,6 +292,7 @@ ps2online::View Play::view() {
         std::lock_guard<std::mutex> hold(lock_);
         for (const char typed : std::exchange(typed_, {})) {
             if (!open_ || editing_ == Editing::none) continue;
+            if (const std::string was = std::exchange(filled_, {}); !was.empty() && typing_ == was && typed != '\b') typing_.clear(), place_ = 0;  // escribir otro reemplaza el que ya estaba
             if (typed == '\b') {
                 if (place_ < typing_.size() && place_) typing_.erase(--place_, 1);
                 else if (!typing_.empty() && place_ >= typing_.size()) typing_.pop_back();
@@ -275,6 +304,10 @@ ps2online::View Play::view() {
             // En muchos teclados los dos puntos piden Mayus: el cuarto punto es el que separa el puerto.
             typing_ += c == '.' && std::count(typing_.begin(), typing_.end(), '.') == 3 && typing_.find(':') == std::string::npos ? ':' : c;
             place_ = typing_.size();
+        }
+        if (const std::string code = std::exchange(offered_, {}); !code.empty() && open_ && editing_ == Editing::join && typing_ == address_) {
+            typing_ = filled_ = code, place_ = code.size();
+            message_ = "COPIED CODE: CONFIRM";
         }
     }
     typing_now_ = open_ && editing_ != Editing::none;
@@ -336,11 +369,12 @@ void Play::room_view(ps2online::View &v) {
     if (now < copied_until_) note = "COPIED";
     else if (!message_.empty()) note = message_;
     else if (host && !rival && !lobby_->left().empty()) note = lobby_->left();
+    else if (rejoined_ > 0 && (rival || now - rejoined_ < 2 * kComeBack)) note = rival ? "REMATCH?" : now - rejoined_ < kComeBack ? "BACK TO THE ROOM..." : "YOUR RIVAL LEFT";
     else if (!host && !rival) note = looking ? "JOINING... GETTING YOUR CODE" : "JOINING... YOUR CODE";
     else if (looking) note = "GETTING CODE...";
     else if (quick_) note = "LAN QUICK MATCH";
     else if (host && !lobby_->public_address()) note = "LAN ONLY - CONFIRM: COPY";
-    else note = "CONFIRM: COPY CODE";
+    else note = options_.shares ? "CONFIRM: SHARE CODE" : "CONFIRM: COPY CODE";
     const std::vector<Label> code_row = {label(code, kLeft, 190, 13, 0.85f), label(note, kLeft, 190, 37, 0.5f)};
 
     // Las reglas: dos por renglon; las cambia el anfitrion con izquierda y derecha (arriba y abajo pasan de una a otra).
@@ -430,6 +464,10 @@ void Play::edit(Key key) {
 void Play::key(Key key) {
     if (editing_ != Editing::none) return edit(key);
     if (stage_ == Stage::lobby || stage_ == Stage::connecting) return room_key(key);
+    if (again_ && session_) {  // recien termino la pelea: enseguida se vuelve a la sala, y un boton de mas no abre otra. Cancelar si deja la revancha
+        if (key == Key::cancel) again_ = false, message_ = "YOU LEFT THE ROOM";
+        return;
+    }
     if (key == Key::cancel || (key == Key::confirm && marked_ == 4)) {
         if (busy()) stop("CANCELLED");
         else open_ = false;
@@ -441,9 +479,11 @@ void Play::key(Key key) {
     } else if (key == Key::confirm) {
         message_.clear();
         if (marked_ == 2) {
-            typing_ = address();
+            typing_ = filled_ = address();
             place_ = typing_.size();
             editing_ = Editing::join;
+            std::lock_guard<std::mutex> hold(lock_);
+            offered_.clear(), wish_ = true;
         } else start(marked_ == 0 ? Intent::quick : Intent::host);
     }
 }
@@ -490,6 +530,7 @@ void Play::room_key(Key key) {
         } else if (marked_ == 1) {
             std::lock_guard<std::mutex> hold(lock_);
             copy_ = own_code();
+            if (lobby_->hosting()) write(options_.saves / "online" / kOwnCode, copy_.data(), copy_.size());
             copied_until_ = seconds() + kCopied;
         } else if (host && (marked_ == 2 || marked_ == 3)) change(1);
         else if (marked_ == 4 && column_ == 1) stop("YOU LEFT THE ROOM");
@@ -506,7 +547,7 @@ void Play::room_key(Key key) {
 
 void Play::start(Intent intent) {
     session_.reset(), lobby_.reset(), seeker_.reset(), socket_.reset();  // una despedida que quedara
-    farewell_ = 0;
+    farewell_ = 0, rejoined_ = 0, again_ = false;
     intent_ = intent;
     marked_ = 4;
     message_.clear();
@@ -524,7 +565,7 @@ void Play::start(Intent intent) {
     for (const std::string &name : options_.mods) mods += (mods.empty() ? "" : ",") + name;
     if (!child_.start({"--headless", "--online-prepare", assets::utf8(folder()), "--assets", assets::utf8(options_.assets), "--saves", assets::utf8(folder() / "run"), "--mods", mods}))
         return stop("CANNOT PREPARE");
-    std::fprintf(stderr, "[online] preparando el estado comun en %s\n", assets::utf8(folder()).c_str());
+    std::fprintf(stderr, "[online] preparando el estado comun %s\n", assets::utf8(folder().filename()).c_str());
     stage_ = Stage::preparing;
 }
 
@@ -596,7 +637,7 @@ void Play::join_room(const net::Address &host, bool quick) {
     lobby_ = std::make_unique<net::Lobby>(*socket_, options_.build, start_digest_, host, seconds(), options_.characters);
     quick_ = quick;
     if (quick) lobby_->set_ready(true);
-    else if (!private_ip(host.ip)) look_up();  // el anfitrion quiza necesite el codigo de este lado para abrir paso
+    else if (!private_ip(host.ip)) look_up(), lobby_->look_near(options_.port);  // el anfitrion quiza necesite el codigo de este lado para abrir paso; o esta en la misma casa
     stage_ = Stage::lobby;
     marked_ = 4, column_ = 0;
     std::fprintf(stderr, "[online] uniendose a %s%s, programa %s, estado %s\n", net::text(host).c_str(), quick ? " (QUICK MATCH)" : "", hex(options_.build).c_str(),
@@ -643,14 +684,17 @@ void Play::ask_stun(double now) {
 }
 
 void Play::poll_lobby(double now) {
-    const bool had = lobby_->public_address().has_value(), rival = lobby_->rival();
+    const std::optional<net::Address> had = lobby_->public_address();
+    const bool rival = lobby_->rival();
     lobby_->poll(now);
     ask_stun(now);
-    if (!had && lobby_->public_address()) std::fprintf(stderr, "[online] codigo de la sala: %s\n", own_code().c_str());
+    if (had != lobby_->public_address()) std::fprintf(stderr, "[online] codigo de la sala: %s\n", own_code().c_str());
     if (rival != lobby_->rival()) {
         std::fprintf(stderr, "[online] %s\n", lobby_->rival() ? ("en la sala con " + net::text(lobby_->peer())).c_str() : lobby_->left().c_str());
         if (lobby_->rival() && message_ == "CALLING YOUR RIVAL...") message_.clear();
+        if (!lobby_->rival()) rejoined_ = 0;  // se fue: queda una sala como cualquiera
     }
+    if (rejoined_ > 0 && !lobby_->hosting() && lobby_->stage() == net::Stage::waiting && now - rejoined_ > kComeBack) return stop("YOUR RIVAL LEFT");
     if (lobby_->hosting()) {
         if (quick_ && !lobby_->rival() && lobby_->better_room()) {  // dos abrieron a la vez: esta se va a la otra
             const net::Address other = *lobby_->better_room();
@@ -661,6 +705,26 @@ void Play::poll_lobby(double now) {
         if (quick_ && lobby_->can_start()) play_lobby(now);
     } else if (lobby_->stage() == net::Stage::started) play_lobby(now);
     else if (lobby_->stage() == net::Stage::ended) stop(net::describe_lobby(lobby_->end()));
+}
+
+// La sala de la pelea que termino: el mismo puerto y el mismo camino entre los dos, asi que no hace falta el codigo. El anfitrion la abre otra vez y el
+// otro vuelve a entrar. Los dos confirman de nuevo (READY y START), tambien en QUICK MATCH, y el anfitrion puede cambiar las reglas.
+void Play::rejoin() {
+    const net::Address peer = session_->peer();
+    const bool host = lobby_->hosting();
+    session_.reset(), lobby_.reset();  // sin despedida: el otro tambien termino
+    again_ = false;
+    message_.clear();
+    if (host) {
+        lobby_ = std::make_unique<net::Lobby>(*socket_, options_.build, start_digest_, std::nullopt, seconds(), options_.characters);
+        lobby_->set_rules(rules_);
+        lobby_->punch(peer);  // por si el router olvido el camino
+        if (!std::exchange(quick_, false)) look_up();
+        stage_ = Stage::lobby;
+        marked_ = 4, column_ = 0;
+        std::fprintf(stderr, "[online] revancha: la sala sigue abierta en el puerto %u\n", socket_->port());
+    } else join_room(peer, false);
+    rejoined_ = seconds();
 }
 
 // La sala empieza: cada lado arma su Session sobre el mismo puerto, con las reglas del anfitrion.
@@ -686,6 +750,7 @@ void Play::stop(const std::string &why) {
     if (lobby_) lobby_->leave();
     session_.reset(), lobby_.reset(), seeker_.reset(), socket_.reset();
     stage_ = Stage::idle;
+    rejoined_ = 0, again_ = false;
     editing_ = Editing::none;
     message_ = why;
     marked_ = intent_ == Intent::quick ? 0 : intent_ == Intent::host ? 1 : 2;
@@ -698,7 +763,8 @@ bool Play::pads(const netplay::Pad &local, netplay::Pad (&pads)[2]) {
     case Stage::idle:
         if (session_) {  // el otro todavia puede necesitar los ultimos mandos
             session_->poll(now);
-            if (now > farewell_) session_->leave(), session_.reset(), lobby_.reset(), socket_.reset();
+            if (now > farewell_ && again_ && open_) rejoin();
+            else if (now > farewell_) session_->leave(), session_.reset(), lobby_.reset(), socket_.reset(), again_ = false;
         }
         return false;
     case Stage::preparing:
@@ -723,7 +789,7 @@ bool Play::pads(const netplay::Pad &local, netplay::Pad (&pads)[2]) {
         session_->poll(now);
         if (lobby_->hosting() && session_->phase() == net::Phase::waiting) {
             lobby_->resend_start(now);
-            if (now - connecting_since_ > net::Lobby::kJoinTimeout) {  // el otro se fue durante STARTING: la Session no lo ve
+            if (now - connecting_since_ > kStarting) {  // el otro se fue durante STARTING: la Session no lo ve
                 stop(net::describe_lobby(net::End::lost));
                 return false;
             }
@@ -741,11 +807,11 @@ bool Play::pads(const netplay::Pad &local, netplay::Pad (&pads)[2]) {
     }
 
     if (mode() != kDuelMode) {  // el juego dejo la Batalla de los 1000 Dias
-        finish("MATCH FINISHED");
+        finish("MATCH FINISHED", true);
         return true;
     }
     if (last_frame_ && frame_ >= last_frame_) {  // el mismo cuadro en los dos lados
-        finish("TIME UP");
+        finish("TIME UP", true);
         return true;
     }
     net::Input own = input(local);
@@ -755,7 +821,7 @@ bool Play::pads(const netplay::Pad &local, netplay::Pad (&pads)[2]) {
             if (frame_ >= p.frame && frame_ < p.frame + p.frames) own.buttons |= p.buttons;
     }
     if (options_.frames && frame_ >= options_.frames) {
-        finish("TEST FINISHED");
+        finish("TEST FINISHED", true);
         return true;
     }
     // Lo que el juego recuerda hasta aca sale de los mandos de los cuadros anteriores: tiene que ser igual en los dos lados.
@@ -764,13 +830,19 @@ bool Play::pads(const netplay::Pad &local, netplay::Pad (&pads)[2]) {
         std::fprintf(stderr, "[online] cuadro %u: %s\n", frame_, hex(all).c_str());
         session_->digest(frame_, all);
     } else if (frame_ % kDigestEvery == 0) session_->digest(frame_, netplay::quick_digest());
+    own.covered = netplay::flares_covered();
     session_->press(frame_, own);
     session_->poll(now);
     while (!session_->ready(frame_) && session_->phase() == net::Phase::playing && !ps2::halted()) {
         std::this_thread::sleep_for(std::chrono::microseconds(500));
-        session_->poll(seconds());
+        const double at = seconds();
+        session_->poll(at);
+        if (at - now < kNotice) continue;
+        if (!waiting_) std::fprintf(stderr, "[online] cuadro %u: sin mandos del otro jugador, se espera hasta %.0f s\n", frame_, net::Session::kTimeout);
+        waiting_ = 1 + static_cast<int>(session_->left_to_wait(at));
     }
     const double waited = seconds() - now;
+    if (waiting_.exchange(0) && session_->ready(frame_)) std::fprintf(stderr, "[online] cuadro %u: volvio la conexion despues de %.1f s\n", frame_, waited);
     session_->waited(waited);
     longest_ = std::max(longest_, waited), waited_ += waited;
     if (!session_->ready(frame_)) {
@@ -781,6 +853,7 @@ bool Play::pads(const netplay::Pad &local, netplay::Pad (&pads)[2]) {
     }
     const std::array<net::Input, 2> both = session_->inputs(frame_);
     pads[0] = pad(both[0]), pads[1] = pad(both[1]);
+    netplay::cover_flares(both[0].covered);  // una sola placa decide por las dos: la del anfitrion
     ++frame_;
     return true;
 }
@@ -798,7 +871,9 @@ void Play::enter() {
     if (!netplay::lend_card(&card_)) return stop("MEMORY CARD ERROR");
     own_epoch_ = std::exchange(ps2::g_options.rtc_epoch, kClock);
     own_aspect_ = ps2::g_picture_aspect, own_fill_ = ps2::g_picture_fill;
+    own_sixty_ = std::exchange(ps2::g_options.sixty, true);  // el estado comun se arma a 50; el juego cuenta el tiempo con los cuadros de cada momento
     in_match_ = true;
+    netplay::together(true);  // cada placa redondea y contesta a su manera: el juego tiene que leer lo mismo en las dos maquinas
     const std::uint32_t r = session_->terms().rules;
     ps2::g_picture_aspect = std::bit_cast<float>(r & ~1u);
     ps2::g_picture_fill = (r & 1u) != 0;
@@ -815,11 +890,11 @@ void Play::enter() {
 }
 
 void Play::returned() {
-    if (stage_ == Stage::playing) finish("MATCH FINISHED");
+    if (stage_ == Stage::playing) finish("MATCH FINISHED", true);
 }
 
-void Play::finish(const std::string &why) {
-    why_ = why;
+void Play::finish(const std::string &why, bool again) {
+    why_ = why, again_ = again;
     stage_ = Stage::leaving;
     netplay::rest();
 }
@@ -833,8 +908,10 @@ void Play::leave() {
     netplay::lend_card(nullptr);
     ps2::g_options.rtc_epoch = own_epoch_;
     ps2::g_picture_aspect = own_aspect_, ps2::g_picture_fill = own_fill_;
+    ps2::g_options.sixty = own_sixty_;
     std::vector<std::uint8_t>().swap(own_);
     in_match_ = false;
+    netplay::together(false);
     stage_ = Stage::idle;
     message_ = why_;
     open_ = true;

@@ -5,6 +5,8 @@
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#elif defined(__ANDROID__)
+#include "platform/android.hpp"
 #else
 #include <csignal>
 #include <spawn.h>
@@ -74,6 +76,42 @@ void Process::stop() {
     TerminateProcess(process, 1);
     WaitForSingleObject(process, 2000);  // ms
     CloseHandle(process);
+    handle_ = 0;
+}
+
+#elif defined(__ANDROID__)
+
+// Una app no puede abrir un ejecutable propio: el auxiliar es un servicio en otro proceso (android/.../PreparaService.java).
+std::filesystem::path this_program() { return platform::android::package(); }
+
+namespace {
+std::filesystem::path g_done;  // lo ultimo que escribe el auxiliar cuando le sale bien
+}
+
+bool Process::start(const std::vector<std::string> &arguments) {
+    stop();
+    for (std::size_t i = 0; i + 1 < arguments.size(); ++i)
+        if (arguments[i] == "--online-prepare") g_done = assets::path_of(arguments[i + 1]) / "start.txt";
+    if (!platform::android::helper_start(arguments)) return false;
+    handle_ = 1;
+    result_ = -1;
+    return true;
+}
+
+bool Process::running() {
+    if (!handle_) return false;
+    std::error_code error;
+    const bool ready = std::filesystem::exists(g_done, error);
+    if (!ready && platform::android::helper_running()) return true;
+    platform::android::helper_stop();
+    result_ = std::filesystem::exists(g_done, error) ? 0 : 1;
+    handle_ = 0;
+    return false;
+}
+
+void Process::stop() {
+    if (!running()) return;
+    platform::android::helper_stop();
     handle_ = 0;
 }
 

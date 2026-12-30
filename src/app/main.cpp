@@ -18,6 +18,10 @@
 #include "platform/entry.hpp"
 #include "platform/gpu.hpp"
 #include "platform/platform.hpp"
+#ifdef __ANDROID__
+#include "app/phone_mods.hpp"
+#include "platform/android.hpp"
+#endif
 
 #include "big_stack_thread.hpp"
 #include "ps2/aspect.hpp"
@@ -49,6 +53,7 @@ void register_generated_vu();
 namespace ps2::gs::gpu {
 // Del runtime (gs/gpu/gpu.cpp): una imagen RGBA encima de la del juego, en pixeles de la ventana; sin imagen se saca. Desde el hilo que dibuja.
 void set_overlay(const std::uint32_t *rgba, std::uint32_t width, std::uint32_t height, std::uint32_t x, std::uint32_t y);
+bool present_again();  // la ultima imagen otra vez, con el cartel de ahora: para cuando el juego esta detenido
 }
 
 namespace {
@@ -93,6 +98,7 @@ int usage(int code) {
                  "  --aspect 16:9|4:3         16:9 (por omisión) llena la ventana y muestra más arena a los lados; 4:3 es la imagen original. Jugando, F10\n"
                  "  --menus completa|clasico  Menús en 16:9: título, video e ilustraciones en pantalla completa sin bandas (por omisión), o en 4:3 clásico. Jugando, F9\n"
                  "  --interpolation on|off    imágenes intermedias entre las del juego, que sigue a su velocidad (por omisión, on). Jugando, F8\n"
+                 "  --hz 50|60                50: el disco europeo (por omisión); 60: los pasos de la versión japonesa, a la misma velocidad\n"
                  "  --fps-limit <límite>      vsync (por omisión), 50, 60, 120, 144 o ilimitado; con interpolación. Jugando, F7\n"
                  "  --scale 1x|1.5x|2x|3x|4x  resolución interna (por omisión, 1x); 2x pide una placa de video con cuatro veces más capacidad\n"
                  "  --look nitida|pixeles|suave   cómo se agranda la imagen hasta la ventana (por omisión, nitida: bordes y letras nítidos). Jugando, F6\n"
@@ -103,7 +109,7 @@ int usage(int code) {
                  "  --export-mod-base [carpeta]    escribir los sonidos en WAV y las imágenes en PNG (por omisión, en mod_templates) y salir\n"
                  "  --online-port <puerto>    puerto UDP de la sala de ONLINE (por omisión, 47201)\n"
                  "  --online-address <codigo|ip[:puerto]>   lo que propone JOIN\n"
-                 "  --online-delay auto|0..8 cuadros de 20 ms entre el mando y el juego, en una pelea online (por omisión, según el ping)\n"
+                 "  --online-delay auto|0..8 cuadros (60 por segundo) entre el mando y el juego, en una pelea online (por omisión, según el ping)\n"
                  "  --online-battle 1v1|3v3   con qué abre la sala la regla BATTLE (por omisión, 1v1)\n"
                  "  --online-revives off|1|2|3   con qué abre la sala la regla REVIVES (por omisión, off)\n"
                  "Pantalla, aspecto, menús, interpolación, límite, escala, imagen, brillo, daño, sangre, mods y API se guardan en saves/saintseiya.ini; lo que se pide acá vale solo para esta vez.\n"
@@ -144,16 +150,22 @@ struct Watcher {
     }
 };
 
-// El contador de FPS (contador_fps = si): "60 FPS" con una letra de 3x5 agrandada, en un recuadro oscuro arriba a la izquierda.
-void show_fps(double fps) {
+#ifdef __ANDROID__
+void show_text(const char *text) { platform::android::notice(text); }  // lo escribe el telefono, con su letra
+void hide_text() { platform::android::notice(""); }
+#else
+void hide_text() { ps2::gs::gpu::set_overlay(nullptr, 0, 0, 0, 0); }
+// Un cartel encima del juego: una letra de 3x5 agrandada, en un recuadro oscuro arriba a la izquierda.
+void show_text(const char *text) {
     // MOD-HOOK: la letra del contador (3x5, fila por fila, 1 = pixel encendido), su tamanio, colores (0xAABBGGRR) y posicion.
     static const std::pair<char, const char *> kGlyphs[] = {
         {'0', "111101101101111"}, {'1', "010110010010111"}, {'2', "111001111100111"}, {'3', "111001111001111"}, {'4', "101101111001001"},
         {'5', "111100111001111"}, {'6', "111100111101111"}, {'7', "111001001001001"}, {'8', "111101111101111"}, {'9', "111101111001111"},
-        {'F', "111100110100100"}, {'P', "111101111100100"}, {'S', "111100111001111"}, {' ', "000000000000000"}};
+        {'F', "111100110100100"}, {'P', "111101111100100"}, {'S', "111100111001111"}, {' ', "000000000000000"},
+        {'A', "010101111101101"}, {'C', "111100100100111"}, {'D', "110101101101110"}, {'E', "111100110100111"}, {'I', "111010010010111"},
+        {'L', "100100100100111"}, {'N', "110101101101101"}, {'O', "111101101101111"}, {'R', "110101110101101"}, {'T', "111010010010010"},
+        {'V', "101101101101010"}, {'X', "101101010101101"}, {':', "000010000010000"}};
     constexpr std::uint32_t kZoom = 3, kPad = 6;
-    char text[16];
-    std::snprintf(text, sizeof text, "%d FPS", static_cast<int>(std::lround(std::clamp(fps, 0.0, 999.0))));
     const std::uint32_t chars = static_cast<std::uint32_t>(std::strlen(text)), w = chars * 4 * kZoom - kZoom + 2 * kPad, h = 5 * kZoom + 2 * kPad;
     std::vector<std::uint32_t> rgba(std::size_t{w} * h, 0xB0000000u);  // negro al 70 %
     for (std::uint32_t c = 0; c < chars; ++c)
@@ -166,15 +178,24 @@ void show_fps(double fps) {
                                 rgba[std::size_t{kPad + (i / 3) * kZoom + dy} * w + kPad + c * 4 * kZoom + (i % 3) * kZoom + dx] = 0xFF6EE6F0u;  // amarillo claro
     ps2::gs::gpu::set_overlay(rgba.data(), w, h, 12, 12);
 }
+#endif
 
-// El juego va a su velocidad: un cuadro cada 20 ms (PAL). La cola de sonido corrige el período hasta 1 % para no quedarse corta ni crecer.
+void show_fps(double fps) {  // contador_fps = si
+    char text[16];
+    std::snprintf(text, sizeof text, "%d FPS", static_cast<int>(std::lround(std::clamp(fps, 0.0, 999.0))));
+    show_text(text);
+}
+
+double frames_per_second() { return ps2::g_options.sixty ? 60.0 : ps2::g_options.pal ? kPalFps : 60000 / 1001.0; }
+
+// El juego va a su velocidad: un cuadro cada 20 ms (PAL), o cada 16,7 con frecuencia = 60. La cola de sonido corrige el período hasta 1 % para no quedarse corta ni crecer.
 class Pace {
 public:
     void wait(const platform::Audio &audio) {
         // MOD-HOOK: cuanto sonido se busca tener en cola; mas cola aguanta mejor los tirones y atrasa el sonido.
         constexpr double kQueueMs = 60;
         const double steer = audio.ok() ? std::clamp((audio.queued_ms() - kQueueMs) / kQueueMs * 0.02, -0.01, 0.01) : 0.0;
-        const double period = (ps2::g_options.pal ? 1 / kPalFps :1001 / 60000.0) * (1 + steer), now = platform::seconds();
+        const double period = 1 / frames_per_second() * (1 + steer), now = platform::seconds();
         if (next_ && now < next_ + 2 * period) platform::sleep_until(next_ += period);
         else next_ = now;  // más de dos cuadros tarde (una carga): se cuenta desde acá en vez de correr para alcanzar
     }
@@ -195,6 +216,10 @@ int emulate() {
     if (!ps2::load_elf(std::span<const std::uint8_t>(elf), entry)) return 1;
     std::vector<std::uint8_t>().swap(elf);
     ps2::boot(entry, {program});
+#ifdef __ANDROID__
+    // Para medir (tools/android/adb_diag.py): empezar desde un estado guardado en la PC con ps2run --save-state.
+    if (const std::string state = ps2::os::env("PS2_LOAD_STATE"); !state.empty() && !ps2::load_state(state)) return 1;
+#endif
     const int result = ps2::run();
     ps2::flush_memory_card();
     return result;
@@ -226,7 +251,7 @@ int run_headless(Watcher *watcher) {
     ps2::g_options.on_vblank = [watcher] {
         ps2::post_present();
         app::vu1_bench::vblank();
-        if (watcher) watcher->frame(static_cast<double>(ps2::frames_run()) / kPalFps);
+        if (watcher) watcher->frame(static_cast<double>(ps2::frames_run()) / frames_per_second());
     };
     const std::string folder = std::exchange(ps2::g_options.frames_dir, {});  // las capturas las guarda este hilo, no el del juego
     ps2::g_options.sync_pictures = true;
@@ -273,6 +298,7 @@ bool attach(platform::Window &window) {
     case platform::NativeWindow::x11: t.kind = ps2::WindowTarget::X11; break;
     case platform::NativeWindow::wayland: t.kind = ps2::WindowTarget::Wayland; break;
     case platform::NativeWindow::metal: t.kind = ps2::WindowTarget::Metal; break;
+    case platform::NativeWindow::android: t.kind = ps2::WindowTarget::Android; break;
     case platform::NativeWindow::none: return false;
     }
     t.display = n.display;
@@ -316,6 +342,8 @@ std::unique_ptr<online::Play> make_online(const Args &args) {
         o.characters = args.characters_id;
         o.mods = args.active_mods;
         o.port = args.settings.online_port, o.delay = args.settings.online_delay, o.address = args.settings.online_address;
+        if (app::kPhone && o.address.rfind("127.0.0.1", 0) == 0) o.address.clear();  // el valor de fabrica: en el telefono JOIN empieza vacio
+        o.shares = app::kPhone && o.presses.empty();  // en una prueba nadie elige a quien mandarlo
         return std::make_unique<online::Play>(std::move(o), online::Art(bytes("DATA/AFSDATA/CHARSEL/CHARSELPARTS_UK.TPL"), bytes("DATA/AFSDATA/FONT/FONT.BIN")));
     } catch (const std::exception &e) {
         std::fprintf(stderr, "[online] sin la opción ONLINE: %s\n", e.what());
@@ -351,6 +379,9 @@ int run_window(const Args &args, Watcher *watcher, online::Play *play) {
     };
     shape();
     ps2::g_picture_fill = settings.menus == app::Menus::fill;
+#ifdef __ANDROID__
+    ps2::set_window_turn(platform::android::turn());
+#endif
     ps2::init_graphics();
     // Sin WebGPU (ni Direct3D 12 ni Vulkan) o con PS2_GPU_BACKEND=opengl: el juego se dibuja por software y cada imagen se sube como textura
     // a OpenGL 3.3 (sin sombreadores de computo).
@@ -392,8 +423,24 @@ int run_window(const Args &args, Watcher *watcher, online::Play *play) {
     const int interp_forced = interp_text.empty() ? -1 : interp_text != "0";
     const double target_fps = target_text.empty() ? -1 : std::max(0.0, std::atof(target_text.c_str()));
     const bool interp_log = interp_forced >= 0 || target_fps >= 0;
+    const bool telemetry = std::getenv("PS2_TELEMETRY") != nullptr;  // cada 5 s: ritmo de las imagenes y cortes de sonido
+    std::vector<double> gap_list;
+    double pace_at = platform::seconds();
+    std::uint64_t pace_shown = 0;
     if (interp_log) std::fprintf(stderr, "[interp] PS2_INTERP_FPS=%s PS2_TARGET_FPS=%s\n", interp_text.c_str(), target_text.c_str());
+#ifdef __ANDROID__
+    // En segundo plano el juego queda quieto y la superficie se suelta; al volver se toma la nueva. Lo que hay en la placa no se pierde.
+    std::atomic<bool> held{false};
+    platform::android::on_background([&](bool away) {
+        if (away) held = true, ps2::detach_window();
+        std::fprintf(stderr, "[window] %s\n", away ? "en segundo plano: el juego espera" : "de vuelta");
+    });
+    bool lost = false;
+#endif
     ps2::g_options.on_vblank = [&] {
+#ifdef __ANDROID__
+        while ((held || (platform::android::menu_open() && !(play && play->in_match()))) && !ps2::halted()) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+#endif
         ps2::post_present();
         if (watcher) watcher->frame(platform::seconds());
         if (!no_limit || (play && play->in_match())) pace.wait(audio);
@@ -414,11 +461,14 @@ int run_window(const Args &args, Watcher *watcher, online::Play *play) {
     double gap_at = told_at, gap_sum = 0, gap_sq = 0, gap_max = 0;
     // La interpolación (gs/gpu/motion.cpp) dibuja entre dos imágenes del juego; el límite solo cuenta con ella encendida.
     bool paced = false;
-    const auto interpolating = [&] { return interp_forced >= 0 ? interp_forced == 1 : settings.interpolation; };
+    // En el telefono, con 60 pasos por segundo (ONLINE o `frecuencia = 60`) no hay tiempo para las dos cosas: la pelea bajaba a 56 y frenaba al rival.
+    const auto interpolating = [&] { return interp_forced >= 0 ? interp_forced == 1 : settings.interpolation && !(app::kPhone && ps2::g_options.sixty); };
+    bool smoothed = false;
     const auto smooth = [&] {
         // Con PS2_NO_LIMIT tampoco vale el límite de imágenes de la interpolación: presentar al ritmo de la pantalla frenaba al juego en 60.
         const double refresh = window.refresh_rate(), rate = no_limit ? 0 : target_fps >= 0 ? target_fps : app::limit_rate(settings.limit, refresh);
         ps2::set_motion(interpolating());
+        smoothed = interpolating();
         ps2::set_motion_rate(rate);
         // Apagada desde el arranque, la ventana presenta como eligió el runtime (PS2_NO_LIMIT y PS2_PRESENT_MODE incluidos).
         if (interpolating() || paced) ps2::set_tear_free(!interpolating() || (rate > 0 && rate <= refresh + 1));
@@ -426,26 +476,76 @@ int run_window(const Args &args, Watcher *watcher, online::Play *play) {
     };
     smooth();
     ps2::set_video_options(app::look_code(settings.look));
+#ifdef __ANDROID__
+    platform::android::tell_options(app::settings_text(settings));
+#endif
     bool closing = false;
     app::Settings saved = settings;
     bool matched = false;
+    int waiting = 0;  // el aviso de ONLINE que se esta mostrando: segundos que quedan
     while (!done) {
         if (play) window.typing(play->typing() && !play->in_match());  // antes de poll(): el texto de este cuadro ya va como texto
         if (!window.poll() && !closing) {
             closing = true;
             ps2::halt("se cerró la ventana");
         }
+#ifdef __ANDROID__
+        if (held && !closing) {
+            if (attach(window)) shape(), held = false, lost = false;
+            else if (!lost) lost = true, std::fprintf(stderr, "[window] sin superficie todavia\n");
+            if (held) {
+                platform::sleep_until(platform::seconds() + 0.02);
+                continue;
+            }
+        }
+#endif
         const bool match = play && play->in_match();
+#ifdef __ANDROID__
+        ps2::set_window_turn(platform::android::turn());
+        platform::android::fast_network(play && play->on_network());
+        if (const std::string asked = platform::android::take_options(); !asked.empty()) {
+            std::vector<std::string> problems;
+            const app::Settings before = settings;
+            settings = app::parse_settings(app::settings_text(settings) + asked, problems);
+            for (const std::string &p : problems) std::fprintf(stderr, "[opciones] %s\n", p.c_str());
+            if (match) settings.aspect = before.aspect, settings.menus = before.menus;  // los dos lados juegan con el aspecto de la sala
+            if (settings.aspect != before.aspect) shape();
+            ps2::g_picture_fill = settings.menus == app::Menus::fill;
+            ps2::set_video_options(app::look_code(settings.look));
+            if (!settings.fps_counter) platform::android::notice("");
+            smooth();
+            platform::android::tell_options(app::settings_text(settings));
+            if (platform::android::menu_open() && !match) ps2::gs::gpu::present_again();  // el juego espera: el cambio se ve igual
+        }
+#endif
         if (play && !match) {
             if (const std::string typed = window.typed(); !typed.empty()) play->type(typed);
-            if (const std::string copy = play->take_copy(); !copy.empty()) platform::copy_text(copy);
+            if (const std::string copy = play->take_copy(); !copy.empty()) {
+                platform::copy_text(copy);
+#ifdef __ANDROID__
+                if (play->shares()) platform::android::share(copy);
+#endif
+            }
+            if (play->take_wish()) play->offer(platform::copied_text());
             settings.online_address = play->address();
         }
         if (matched && !match) {
             shape();
             ps2::g_picture_fill = settings.menus == app::Menus::fill;
         }
+        if (matched != match || (app::kPhone && smoothed != interpolating())) smooth();  // la pelea ONLINE va a 60 pasos por segundo: el ritmo de las imagenes se vuelve a medir
         matched = match;
+        // ONLINE detenido por un corte: el juego no dibuja, asi que se repite la ultima imagen con el aviso. El titulo sirve para cualquier API.
+        if (const int left = match ? play->waiting() : 0; left != waiting) {
+            waiting = left;
+            const std::string text = "SIN CONEXION: ESPERANDO AL OTRO " + std::to_string(left) + " S";
+            window.title(left ? options.title + " - sin conexión: esperando al otro jugador (" + std::to_string(left) + " s)" : options.title);
+            if (!picture) {
+                if (left) show_text(text.c_str());
+                else hide_text();
+                if (left) ps2::gs::gpu::present_again();
+            }
+        }
         if (window.key_pressed("F10") && !match) {
             settings.aspect = settings.aspect == app::Aspect::wide ? app::Aspect::classic : app::Aspect::wide;
             shape();
@@ -483,7 +583,7 @@ int run_window(const Args &args, Watcher *watcher, online::Play *play) {
             if (ps2::render_pending(false, show, nullptr, 8.0) == ps2::Rendered::idle) ps2::wait_render_work(4);
         } else if (ps2::render_pending(true, nullptr, nullptr, interpolating() ? 2.0 : 8.0) == ps2::Rendered::idle)
             ps2::wait_render_work(std::min(4, static_cast<int>(next * 1000)));
-        if (const double now = platform::seconds(); settings.fps_counter && now - fps_at >= 1) {
+        if (const double now = platform::seconds(); settings.fps_counter && !waiting && now - fps_at >= 1) {
             const std::uint64_t shown = pictures_shown();
             show_fps(static_cast<double>(shown - fps_shown) / (now - fps_at));
             fps_at = now, fps_shown = shown;
@@ -495,7 +595,29 @@ int run_window(const Args &args, Watcher *watcher, online::Play *play) {
                 gap_at = now, gap_shown = shown;
             }
         }
+        if (telemetry) {
+            if (const std::uint64_t shown = pictures_shown(); shown != pace_shown) {
+                const double now = platform::seconds();
+                gap_list.push_back((now - pace_at) * 1000.0);
+                pace_at = now, pace_shown = shown;
+            }
+        }
         if (const double now = platform::seconds(); now - told_at >= 5) {
+            if (telemetry && !gap_list.empty()) {
+                // p50/p95 de lo que tarda en llegar cada imagen; lento: más de tres V-blanks de 20 ms
+                std::sort(gap_list.begin(), gap_list.end());
+                const auto at = [&](double part) { return gap_list[static_cast<std::size_t>(part * static_cast<double>(gap_list.size() - 1))]; };
+                const auto late = std::count_if(gap_list.begin(), gap_list.end(), [](double ms) { return ms > 60.0; });
+                std::fprintf(stderr, "[ritmo] cuadro %llu: %zu imagenes, p50 %.1f ms, p95 %.1f ms, p99 %.1f ms, maximo %.1f ms, %lld lentas, cortes de sonido %llu\n", static_cast<unsigned long long>(ps2::frames_run()),
+                             gap_list.size(), at(0.5), at(0.95), at(0.99), gap_list.back(), static_cast<long long>(late), static_cast<unsigned long long>(audio.dry()));
+                gap_list.clear();
+#ifdef __ANDROID__
+                platform::android::tell_threads(ps2::frames_run());
+#endif
+#ifdef PS2_PGO_GEN
+                platform::android::write_profile();
+#endif
+            }
             if (interp_log && gaps) {
                 const double mean = gap_sum / static_cast<double>(gaps), sd = std::sqrt(std::max(0.0, gap_sq / static_cast<double>(gaps) - mean * mean));
                 std::fprintf(stderr, "[interp] cuadro %llu: %llu imagenes, intervalo medio %.2f ms, desvio %.2f ms, maximo %.2f ms\n", static_cast<unsigned long long>(ps2::frames_run()),
@@ -505,11 +627,14 @@ int run_window(const Args &args, Watcher *watcher, online::Play *play) {
             const std::uint64_t frames = ps2::frames_run();
             const std::uint64_t shown = pictures_shown();
             std::fprintf(stderr, "[window] cuadro %llu: %.2f por segundo, %.1f imágenes por segundo en pantalla, %.0f ms de sonido en espera\n", static_cast<unsigned long long>(frames),
-                         static_cast<double>(frames - told_frames) / (now - told_at), static_cast<double>(shown - told_shown) / (now - told_at), audio.queued_ms());
+                         static_cast<double>(frames > told_frames ? frames - told_frames : 0) / (now - told_at), static_cast<double>(shown - told_shown) / (now - told_at), audio.queued_ms());
             told_at = now, told_frames = frames, told_shown = shown;
         }
     }
     game.join();
+#ifdef __ANDROID__
+    platform::android::on_background({});
+#endif
     ps2::set_audio_sink(nullptr);
     return result;
 }
@@ -529,6 +654,7 @@ int platform_main(int argc, char **argv) {
     std::optional<platform::Backend> backend;
     std::optional<bool> interpolation;
     std::optional<app::Limit> limit;
+    std::optional<std::uint32_t> hz;
     std::optional<app::Scale> scale;
     std::optional<app::Look> look;
     std::optional<bool> sheen, damage, blood;
@@ -575,6 +701,10 @@ int platform_main(int argc, char **argv) {
             const std::string v = argv[++i];
             if (v != "on" && v != "off") return usage(2);
             interpolation = v == "on";
+        } else if (a == "--hz" && more) {
+            const std::string v = argv[++i];
+            if (v != "50" && v != "60") return usage(2);
+            hz = v == "60" ? 60 : 50;
         } else if (a == "--fps-limit" && more) {
             limit = app::parse_limit(argv[++i]);
             if (!limit) return usage(2);
@@ -645,6 +775,7 @@ int platform_main(int argc, char **argv) {
     if ((args.worker || args.benchmark) && args.saves == home / "saves") args.saves = work / "saves";
     if (!ps2::g_options.frames_dir.empty() && !args.setup.headless) return usage(2);
     platform::log_to(args.saves / "saintseiya.log");
+    std::fprintf(stderr, "[version] %s (para los mods, %s)\n", mods::kReleaseName, mods::kModsVersion);
 
     std::error_code error;
     const fs::path options_file = args.saves / "saintseiya.ini";
@@ -652,13 +783,15 @@ int platform_main(int argc, char **argv) {
     args.settings = app::load_settings(options_file, problems);
     for (const std::string &line : problems) std::fprintf(stderr, "[opciones] %s: no se entiende «%s»\n", assets::utf8(options_file.filename()).c_str(), line.c_str());
     // Lo pedido en la línea de órdenes manda, y entonces nada de esta corrida se guarda.
-    if (!fullscreen && !aspect && !menus && !backend && !interpolation && !limit && !scale && !look && !sheen && !damage && !blood && !mod_names && !online_port && !online_delay && online_address.empty()) args.settings_file = options_file;
+    if (!fullscreen && !aspect && !menus && !backend && !interpolation && !limit && !hz && !scale && !look && !sheen && !damage && !blood && !mod_names && !online_port && !online_delay && online_address.empty()) args.settings_file = options_file;
     if (fullscreen) args.settings.fullscreen = *fullscreen;
     if (aspect) args.settings.aspect = *aspect;
     if (menus) args.settings.menus = *menus;
     if (backend) args.settings.backend = *backend;
     if (interpolation) args.settings.interpolation = *interpolation;
     if (limit) args.settings.limit = *limit;
+    if (hz) args.settings.hz = *hz;
+    ps2::g_options.sixty = args.settings.hz == 60;
     if (scale) args.settings.scale = *scale;
     if (look) args.settings.look = *look;
     if (sheen) args.settings.armor_sheen = *sheen;
@@ -677,6 +810,18 @@ int platform_main(int argc, char **argv) {
     try {
         if (!app::ensure_assets(args.setup)) return 1;
         if (args.install_only) return 0;
+#ifdef __ANDROID__
+        platform::android::on_mods([names = args.settings.mods, folder = args.mods, config = args.saves / "mods_config.json"](const std::string &asked) mutable {
+            const std::vector<std::string> before = names;
+            const std::string list = app::phone_mods(folder, config, names, asked);
+            if (names != before) {
+                std::string line = "mods = ";
+                for (std::size_t i = 0; i < names.size(); ++i) line += (i ? ", " : "") + names[i];
+                platform::android::ask_options(line);
+            }
+            return list;
+        });
+#endif
         if (args.export_base) return app::export_mods(args.setup, *args.export_base) ? 0 : 1;
         // El proceso auxiliar de ONLINE comparte los sonidos ya convertidos del que lo llamó (saves/online/<sala>).
         const bool helper = !args.online_prepare.empty();
@@ -770,6 +915,17 @@ int platform_main(int argc, char **argv) {
         // Vulkan o Direct3D 12 elegidos en el launcher: se le pasan a WebGPU (PS2_GPU_BACKEND se respeta si ya viene puesto).
         if ((args.setup.backend == platform::Backend::vulkan || args.setup.backend == platform::Backend::dx12) && ps2::os::env("PS2_GPU_BACKEND").empty())
             ps2::os::set_env("PS2_GPU_BACKEND", platform::backend_name(args.setup.backend));
+        // En un telefono dibuja siempre la placa: el pintor exacto por computo tarda medio segundo por imagen en una Adreno 610.
+        if constexpr (app::kPhone)
+            for (const char *name : {"PS2_GPU_HW", "PS2_NATIVE_RENDER", "PS2_NATIVE_RENDER_TEX", "PS2_NATIVE_MALLAS", "PS2_NATIVE_VIF"})
+                if (ps2::os::env(name).empty()) ps2::os::set_env(name, "1");
+        // Y cada programa se arma cuando hace falta: mientras se arma en otro hilo dibujaria ese pintor.
+        if (app::kPhone && ps2::os::env("PS2_GPU_HW_ASYNC").empty()) ps2::os::set_env("PS2_GPU_HW_ASYNC", "0");
+        if (app::kPhone && ps2::os::env("PS2_DEFER_LATE").empty()) ps2::os::set_env("PS2_DEFER_LATE", "1");  // los destellos responden una imagen despues; en ONLINE no se usa
+#ifdef __ANDROID__
+        if (ps2::os::env("PS2_INTERP_WARP").empty()) ps2::os::set_env("PS2_INTERP_WARP", "1");  // los cuadros intermedios salen de las dos imagenes terminadas (gs/gpu/warp.inc del motor)
+        if (!helper && ps2::os::env("PS2_HW_PIPELINES").empty()) ps2::os::set_env("PS2_HW_PIPELINES", assets::utf8(platform::android::card_programs(args.saves, !app::armor_switches(shown).empty())));
+#endif
         // Graficos mejorados: solo con la placa dibujando. Una variable que ya viene puesta manda, como en las demas opciones.
         if (const auto switches = app::armor_switches(shown); !switches.empty()) {
             const std::string gs = ps2::os::env("PS2_GS");
@@ -806,6 +962,7 @@ int platform_main(int argc, char **argv) {
         if (!args.online_prepare.empty()) {
             prepare = std::make_unique<online::Prepare>(args.online_prepare);
             ps2::netplay::set_host(prepare.get());
+            ps2::netplay::together(true);  // el estado comun tiene que salir igual en las dos maquinas
         } else if ((!args.setup.headless || args.online_menu) && (play = make_online(args))) {
             ps2online::g_panel = play.get();
             ps2::netplay::set_host(play.get());
@@ -822,6 +979,10 @@ int platform_main(int argc, char **argv) {
         watcher.recorder.reset();
         ps2::flush_memory_card();
         std::fflush(nullptr);
+#ifdef __ANDROID__
+        if (!args.setup.headless) platform::android::leave();
+        platform::android::log_flush();
+#endif
         std::_Exit(result);  // el hilo del VU1 no termina nunca: no se lo puede esperar
     } catch (const std::exception &e) {
         std::fprintf(stderr, "error: %s\n", e.what());

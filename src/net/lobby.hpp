@@ -15,7 +15,7 @@
 namespace net {
 
 struct Rules {
-    std::optional<std::uint8_t> delay;  // cuadros de 20 ms, 0 a kMostDelay; vacio: cada lado segun su ping
+    std::optional<std::uint8_t> delay;  // cuadros de la pelea (1/60 de segundo), 0 a kMostDelay; vacio: cada lado segun su ping
     std::uint8_t minutes = 0;           // la sesion termina a los tantos minutos (desde la seleccion de personaje); 0: sin limite
     std::uint8_t team = 1;              // luchadores por jugador: 1 (1V1) o 3 (3V3, relevos; F-0171)
     std::uint8_t revives = 0;           // resurrecciones por jugador (una bolsa por lado), 0 (OFF) a kMostRevives
@@ -31,7 +31,7 @@ enum class Stage { waiting, joined, started, ended };
 class Lobby {
 public:
     // En segundos (kAsks es una cantidad de intentos STUN). MOD-HOOK: paciencia y frecuencia de envios de la sala.
-    static constexpr double kEvery = 0.25, kTimeout = 6.0, kJoinTimeout = 30.0, kPunchEvery = 0.5, kAskEvery = 1.0;
+    static constexpr double kEvery = 0.25, kTimeout = 6.0, kJoinTimeout = 60.0, kPunchEvery = 0.5, kAskEvery = 1.0, kKeepOpen = 15.0;
     static constexpr int kAsks = 5;
 
     // `host` vacio: crea la sala. Con direccion: se une a esa. `characters`: el resumen de mods/characters (0 sin ninguno). Va aparte de `build`
@@ -66,6 +66,9 @@ public:
     void ask(const Address &stun, double now);      // preguntar la direccion publica de este puerto
     std::optional<Address> public_address() const { return public_; }
     bool asking() const { return stun_ && !public_ && asks_ < kAsks; }
+    // Quien se une: preguntar tambien por esa misma sala en la red local. Con los dos detras del mismo router, el codigo lleva la direccion publica
+    // y muchos routers no dejan volver a entrar por ahi.
+    void look_near(std::uint16_t port) { near_port_ = port; }
     void punch(std::optional<Address> to) { punch_ = to, punched_ = -1; }  // anfitrion
 
 private:
@@ -91,7 +94,8 @@ private:
     std::string left_;
     std::optional<Address> punch_, stun_, public_, seek_extra_, better_;
     std::uint32_t room_id_ = 0;  // anfitrion: para desempatar dos salas de Quick Match
-    std::uint16_t seek_port_ = 0;
+    Address wanted_{};           // quien se une: la direccion que dice el codigo
+    std::uint16_t seek_port_ = 0, near_port_ = 0;
     double sought_ = -1;
     double punched_ = -1, asked_ = -1;
     int asks_ = 0;

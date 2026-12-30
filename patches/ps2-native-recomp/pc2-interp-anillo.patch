@@ -1,0 +1,38 @@
+diff --git a/runtime/src/gs/gpu/hwdraw.cpp b/runtime/src/gs/gpu/hwdraw.cpp
+--- a/runtime/src/gs/gpu/hwdraw.cpp
++++ b/runtime/src/gs/gpu/hwdraw.cpp
+@@ -4796,8 +4796,12 @@
+     bool mapped = false;  // set by the map callback: the card is done with it and the processor may write it
+     bool lost = false;    // the map failed (the device is gone): never wait for it again
+ };
+-constexpr int kStages = 4;  // the card works up to three submits behind the processor
++constexpr int kStages = 8;
+ Stage g_stage[kStages];
++// How many of them go round. The card works up to three submits behind the processor; with the pictures between made by the card (PS2_INTERP_GPU=1) it can be
++// a whole picture of the game behind, 6 to 8 submits, and the game's own drawing waited up to 8 ms for a buffer.
++std::uint64_t g_stage_long = 0;  // while LV.serial is under it: work was kept for those pictures a moment ago (mix_take)
++int stage_ring() { return LV.serial < g_stage_long ? kStages : 4; }
+ int g_stage_next = 0, g_stage_now = -1;      // the stage to use next; the stage of this submit (copied in live_encode, mapped again in live_submitted)
+ std::uint64_t g_stage_v = 0, g_stage_s = 0, g_stage_p = 0, g_stage_soff = 0, g_stage_poff = 0;
+ bool g_stage_copy = false;                   // the copies of this submit are still to be recorded
+@@ -4859,7 +4863,7 @@
+     if (pb) std::memcpy(p + poff, LV.params.data(), pb);
+     wgpuBufferUnmap(s.buf);
+     s.mapped = false;
+-    g_stage_next = (i + 1) % kStages;
++    g_stage_next = (i + 1) % stage_ring();
+     g_stage_now = i;
+     g_stage_v = vb, g_stage_s = sb, g_stage_p = pb, g_stage_soff = soff, g_stage_poff = poff;
+     g_stage_copy = true;
+@@ -5348,7 +5352,10 @@
+     return on && live::LV.on;
+ }
+ MixSub *mix_new() { return new MixSub; }
+-void mix_take(MixSub *into) { g_mix_into = into; }
++void mix_take(MixSub *into) {
++    g_mix_into = into;
++    if (into) live::g_stage_long = live::LV.serial + 100;
++}
+ const std::vector<std::uint32_t> &mix_origins(const MixSub &m) { return m.origins; }
+ 
+ static void mix_swap_work(MixSub &m) {

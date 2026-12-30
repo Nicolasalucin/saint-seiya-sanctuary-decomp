@@ -9,18 +9,18 @@ Generada por `tools/re/ganchos.py`: no editar a mano. Cómo usarlos: `MODDING_GU
 - **53** `game_exe`: nombre del ejecutable del juego que lanza el launcher (tiene que estar en la misma carpeta).
 - **79** `choose_look`: lo que enciende «Mejorado». La sangre queda aparte: la elige el jugador.
 - **134** `read_options`: claves y valores del ini que entiende el launcher; una opción nueva va acá, en write_options y en Options::operator==.
-- **227** `active_mods`: orden de carga de las carpetas sin mod.json en la clave "mods" del ini (la de texturas va siempre al final).
-- **296** `reserved_key`: teclas que no se pueden asignar a un botón (nombres de SDL): teclas F y sistema del juego, y WASD (palanca izquierda).
-- **319** `install_percent`: formato de las líneas de avance que imprime el juego al instalar; si cambia allá, cambia acá.
+- **228** `active_mods`: orden de carga de las carpetas sin mod.json en la clave "mods" del ini (la de texturas va siempre al final).
+- **298** `reserved_key`: teclas que no se pueden asignar a un botón (nombres de SDL): teclas F y sistema del juego, y WASD (palanca izquierda).
+- **321** `install_percent`: formato de las líneas de avance que imprime el juego al instalar; si cambia allá, cambia acá.
 
 ### `launcher/src/main.cpp`
 
-- **45** `kGold`: colores del texto (acento dorado, apagado, error, correcto); el dorado de los botones está repetido como ImVec4 más abajo.
-- **170** `setup_style`: fuentes y tamaños (px) de la ventana; si falta la regular se usa la incorporada de ImGui.
-- **441** `tab_video`: renderizadores ofrecidos; valores, etiquetas, el tope 6 del bucle y lo que acepta read_options van juntos.
-- **589** `tab_controls`: las tablas indexan kButtons de 0 a 2 * kKeysPerColumn - 1; si cambia la cantidad de botones hay que ajustar esto.
-- **638** `draw_main`: pestañas de la pantalla principal y su orden; cada una dibuja con una función tab_*.
-- **714** `main`: tamaño inicial de la ventana (px); el mínimo se fija más abajo.
+- **46** `kGold`: colores del texto (acento dorado, apagado, error, correcto); el dorado de los botones está repetido como ImVec4 más abajo.
+- **171** `setup_style`: fuentes y tamaños (px) de la ventana; si falta la regular se usa la incorporada de ImGui.
+- **442** `tab_video`: renderizadores ofrecidos; valores, etiquetas, el tope 6 del bucle y lo que acepta read_options van juntos.
+- **598** `tab_controls`: las tablas indexan kButtons de 0 a 2 * kKeysPerColumn - 1; si cambia la cantidad de botones hay que ajustar esto.
+- **647** `draw_main`: pestañas de la pantalla principal y su orden; cada una dibuja con una función tab_*.
+- **723** `main`: tamaño inicial de la ventana (px); el mínimo se fija más abajo.
 
 ### `src/app/cpu_check.cpp`
 
@@ -28,10 +28,10 @@ Generada por `tools/re/ganchos.py`: no editar a mano. Cómo usarlos: `MODDING_GU
 
 ### `src/app/main.cpp`
 
-- **149** `show_fps`: la letra del contador (3x5, fila por fila, 1 = pixel encendido), su tamanio, colores (0xAABBGGRR) y posicion.
-- **174** `Pace`: cuanto sonido se busca tener en cola; mas cola aguanta mejor los tirones y atrasa el sonido.
-- **714** `platform_main`: que opciones puede fijar un preset de mod y quien gana frente a la linea de ordenes y a las variables de entorno.
-- **743** `platform_main`: orden de carga de personajes: config/characters de los mods activos y al final mods/characters.
+- **150** `show_text`: la letra del contador (3x5, fila por fila, 1 = pixel encendido), su tamanio, colores (0xAABBGGRR) y posicion.
+- **182** `Pace`: cuanto sonido se busca tener en cola; mas cola aguanta mejor los tirones y atrasa el sonido.
+- **735** `platform_main`: que opciones puede fijar un preset de mod y quien gana frente a la linea de ordenes y a las variables de entorno.
+- **764** `platform_main`: orden de carga de personajes: config/characters de los mods activos y al final mods/characters.
 
 ### `src/app/mods_host.cpp`
 
@@ -46,8 +46,8 @@ Generada por `tools/re/ganchos.py`: no editar a mano. Cómo usarlos: `MODDING_GU
 ### `src/app/settings.cpp`
 
 - **27** `kLimits`: un limite, escala o modo de imagen nuevo va aqui, en su enum y en limit_rate / scale_code / look_code.
-- **117** `picture_aspect`: proporcion minima y maxima en 16:9; subir kWidest abre mas campo visual en monitores ultra anchos.
-- **131** `parse_settings`: claves que acepta saintseiya.ini; una nueva suma su rama aqui y su linea en settings_text.
+- **118** `picture_aspect`: proporcion minima y maxima en 16:9; subir kWidest abre mas campo visual en monitores ultra anchos.
+- **132** `parse_settings`: claves que acepta saintseiya.ini; una nueva suma su rama aqui y su linea en settings_text.
 
 ### `src/app/settings.hpp`
 
@@ -147,7 +147,7 @@ Generada por `tools/re/ganchos.py`: no editar a mano. Cómo usarlos: `MODDING_GU
 ### `src/net/session.cpp`
 
 - **13** `kProtocol`: subir kProtocol al cambiar cualquier paquete o los bytes de Input.
-- **231**: como reacciona el retraso automatico a las esperas (kMostLate, kForgetLateAfter, kShrinkAfter).
+- **239**: como reacciona el retraso automatico a las esperas (kMostLate, kForgetLateAfter, kShrinkAfter).
 
 ### `src/net/session.hpp`
 
@@ -167,8 +167,8 @@ Generada por `tools/re/ganchos.py`: no editar a mano. Cómo usarlos: `MODDING_GU
 ### `src/online/play.cpp`
 
 - **36** `kMinutes`: limites de tiempo elegibles en la sala, en minutos (0: sin limite).
-- **54** `kRoad`: entrada programada "cuadro:boton[:cuadros]" del estado comun; si cambia, subir kProtocol y revisar kStartFrame.
-- **152**: que esta desbloqueado en las peleas online.
+- **55** `kRoad`: entrada programada "cuadro:boton[:cuadros]" del estado comun; si cambia, subir kProtocol y revisar kStartFrame.
+- **153**: que esta desbloqueado en las peleas online.
 
 ### `src/online/play.hpp`
 
@@ -180,7 +180,8 @@ Generada por `tools/re/ganchos.py`: no editar a mano. Cómo usarlos: `MODDING_GU
 - **37** `kMostZoom`: tope del agrandado de las imagenes a pantalla completa; mas alto recorta mas arriba y abajo.
 - **41** `kTitleZoom`: subirlo acerca los personajes al centro y tapa mas el logo.
 - **45** `kMenuZoom`: zoom del menu principal; se limita a 1/k (ver menu_zoom).
-- **201** `sprite_packet`: rectangulos del marco VS; una textura con otra geometria no se reconoce y se trata como sprite comun.
+- **190** `sprite_packet`: rectangulo del muñeco de carga, en pixeles de 512x512.
+- **232** `sprite_packet`: rectangulos del marco VS; una textura con otra geometria no se reconoce y se trata como sprite comun.
 
 ### `src/overrides/game/ai_cpu/ai_cpu_clean.cpp`
 

@@ -180,6 +180,35 @@ void endings() {
     cut.play(5000, 30);
     CHECK(cut.host.session.end() == End::lost && cut.guest.session.end() == End::lost);
 
+    // Un corte más corto que el margen: la pelea sigue donde estaba y las dos quedan iguales.
+    Match blink;
+    blink.play(100);
+    blink.wire.loss = 1.1;
+    blink.play(1000, blink.wire.now + Session::kTimeout - 2);
+    CHECK(blink.host.frame < 130 && blink.host.session.left_to_wait(blink.wire.now) < 3 && blink.host.session.left_to_wait(blink.wire.now) > 0);
+    blink.wire.loss = 0;
+    blink.play(1000);
+    CHECK(blink.host.frame == 1000 && blink.guest.frame == 1000 && blink.host.toy.state == blink.guest.toy.state);
+
+    // Vuelve del corte con otro puerto: el anfitrión lo reconoce por el número de la pelea y le contesta ahí.
+    Match moved;
+    moved.play(100);
+    moved.b.self = kOther;
+    moved.play(1000);
+    CHECK(moved.host.session.peer() == kOther && moved.host.frame == 1000 && moved.guest.frame == 1000 && moved.host.toy.state == moved.guest.toy.state);
+
+    // Corte de un solo sentido: el que no oye termina por tiempo y el otro se entera enseguida, sin esperar otro tanto.
+    Match half;
+    half.play(100);
+    const double cut_at = half.wire.now;
+    while (half.wire.now < cut_at + 40 && (half.host.session.phase() == Phase::playing || half.guest.session.phase() == Phase::playing)) {
+        half.wire.now += 0.002;
+        std::erase_if(half.wire.mail, [](const Wire::Mail &m) { return m.to == kHost; });  // al anfitrión no le llega nada
+        half.host.run(half.wire.now, 5000), half.guest.run(half.wire.now, 5000);
+    }
+    CHECK(half.host.session.end() == End::lost && half.guest.session.end() == End::lost && half.wire.now - cut_at < Session::kTimeout + 1);
+    CHECK(std::string(describe(End::lost)) == "SE CORTÓ LA CONEXIÓN" && std::string(describe(End::desync)) == "PARTIDA DESINCRONIZADA");
+
     Match split;
     split.play(100);
     split.host.toy.state ^= 1;
@@ -433,7 +462,7 @@ void lobby_endings() {
     r.guest.leave();
     CHECK(r.guest.stage() == Stage::ended && r.guest.end() == End::none);
     r.run(0.5);
-    CHECK(r.host.stage() == Stage::waiting && r.host.left() == "RIVAL LEFT" && !r.host.rival_ready() && r.host.ping() == 0);
+    CHECK(r.host.stage() == Stage::waiting && r.host.left() == "EL RIVAL SE FUE" && !r.host.rival_ready() && r.host.ping() == 0);
     End2 c{r.wire, kOther};
     Lobby next(c, 11, 22, kHost, r.wire.now);
     for (int i = 0; i < 100; ++i) r.wire.now += 0.01, next.poll(r.wire.now), r.host.poll(r.wire.now);
@@ -449,7 +478,7 @@ void lobby_endings() {
     cut.run(1);
     cut.wire.loss = 1.1;
     cut.run(Lobby::kTimeout + 1);
-    CHECK(cut.host.stage() == Stage::waiting && cut.host.left() == "CONNECTION LOST" && cut.guest.end() == End::lost);
+    CHECK(cut.host.stage() == Stage::waiting && cut.host.left() == "SE CORTÓ LA CONEXIÓN" && cut.guest.end() == End::lost);
 
     Wire nobody;
     End2 alone{nobody, kGuest};
@@ -498,6 +527,139 @@ void quick_match() {
     Seeker late(o2, 11, kHost.port, w2.now);
     for (int i = 0; i < 60; ++i) w2.now += 0.05, full.poll(w2.now), in.poll(w2.now), late.poll(w2.now);
     CHECK(full.stage() == Stage::joined && !late.found());  // ocupada: ya no se ofrece
+}
+
+// El anfitrion tiene dos placas en la misma red (cable y Wi-Fi): recibe por una y contesta por la otra. Se entra igual, se empieza igual y el rechazo
+// tambien llega; pero una respuesta con otro numero, o una de cualquiera cuando ya se entro, no cuentan.
+struct TwoCards final : Link {
+    TwoCards(Wire &w, Address in, Address out) : door(w, in), way(w, out) {}
+    End2 door, way;
+    void send(const Address &to, std::span<const std::uint8_t> data) override { way.send(to, data); }
+    bool receive(Address &from, std::vector<std::uint8_t> &data) override { return door.receive(from, data); }
+};
+
+void two_cards() {
+    const Address kWay{0x0A000009, 47201};
+    Wire w;
+    TwoCards h{w, kHost, kWay};
+    End2 g{w, kGuest};
+    Lobby host(h, 11, 22, std::nullopt, 0), guest(g, 11, 22, kHost, 0);
+    for (int i = 0; i < 40; ++i) w.now += 0.05, host.poll(w.now), guest.poll(w.now);
+    CHECK(host.stage() == Stage::joined && guest.stage() == Stage::joined && guest.peer() == kWay);
+
+    Wire w2;
+    TwoCards h2{w2, kHost, kWay};
+    End2 g2{w2, kGuest};
+    Lobby other(h2, 11, 23, std::nullopt, 0), refused(g2, 11, 22, kHost, 0);
+    for (int i = 0; i < 40; ++i) w2.now += 0.05, other.poll(w2.now), refused.poll(w2.now);
+    CHECK(refused.stage() == Stage::ended && refused.end() == End::other_state);
+
+    Wire w3;  // otra sala, en otra direccion, contesta a un pedido que no es este
+    End2 nobody{w3, kOther}, g3{w3, kGuest}, x{w3, {0x0A00000A, 50003}};
+    Lobby stranger(nobody, 11, 22, std::nullopt, 0), asks(x, 11, 22, kOther, 0), waits(g3, 11, 22, kHost, 0);
+    for (int i = 0; i < 20; ++i) {
+        w3.now += 0.05, stranger.poll(w3.now), asks.poll(w3.now), waits.poll(w3.now);
+        for (Wire::Mail &m : w3.mail)
+            if (m.from == kOther) m.to = kGuest;  // le llega lo que era para el otro
+    }
+    CHECK(waits.stage() == Stage::waiting && waits.peer() == kHost);
+}
+
+// Revancha: tres peleas seguidas por los mismos dos extremos, sin otro codigo. Cada lado vuelve a la sala cuando le toca (primero uno, despues el
+// otro), con mensajes de la pelea y de la sala anteriores todavia en camino, y el anfitrion cambia las reglas antes de empezar.
+void rematches() {
+    for (const double late : {-1.5, 0.0, 1.5}) {  // segundos que el anfitrion tarda mas que el otro
+        Wire w;
+        w.trip = 0.04, w.loss = 0.2;
+        End2 a{w, kHost}, b{w, kGuest};
+        std::uint64_t last = 0;
+        for (std::uint8_t round = 0; round < 3; ++round) {
+            const Rules rules{round, 5, static_cast<std::uint8_t>(round == 1 ? 3 : 1), round};
+            const double host_at = w.now + (round ? std::max(late, 0.0) : 0), guest_at = w.now + (round ? std::max(-late, 0.0) : 0), limit = w.now + 90;
+            std::optional<Lobby> host, guest;
+            std::optional<Player> one, two;
+            const std::uint32_t frames = 150 + 40u * round;
+            while (w.now < limit && !(one && two && one->frame >= frames && two->frame >= frames)) {
+                w.now += 0.002;
+                if (!host && w.now >= host_at) {
+                    host.emplace(a, 11, 22, std::nullopt, w.now);
+                    host->set_rules(rules);
+                    if (round) host->punch(kGuest);
+                }
+                if (!guest && w.now >= guest_at) guest.emplace(b, 11, 22, kHost, w.now), guest->set_ready(true);
+                if (host && !one) {
+                    host->poll(w.now);
+                    if (host->can_start()) host->start(w.now), one.emplace(Player{Session(a, kTerms, std::nullopt, w.now), std::mt19937(round + 1u), {}, 0, 0, 0, {}, 0, 0, false}), one->session.set_delay(round);
+                } else if (one && one->session.phase() == Phase::waiting) host->resend_start(w.now);
+                if (guest && !two) {
+                    guest->poll(w.now);
+                    if (guest->stage() == Stage::started) two.emplace(Player{Session(b, kTerms, guest->peer(), w.now), std::mt19937(round + 9u), {}, 0, 0, 0, {}, 0, 0, false}), two->session.set_delay(*guest->rules().delay);
+                }
+                if (one) one->run(w.now, frames);
+                if (two) two->run(w.now, frames);
+            }
+            CHECK(one && two && one->frame == frames && two->frame == frames && one->toy.state == two->toy.state);
+            CHECK(guest && guest->rules() == rules);
+            CHECK(one && one->session.phase() == Phase::playing && one->toy.state != last);
+            if (one) last = one->toy.state;
+        }
+    }
+}
+
+// Una sala abierta un rato largo: vuelve a preguntar su direccion para que el router no la olvide, y si cambio, el codigo nuevo es el bueno.
+void kept_open() {
+    const Address server{0x08080808, 3478};
+    Wire w;
+    End2 h{w, kHost}, s{w, server};
+    Lobby host(h, 11, 22, std::nullopt, 0);
+    host.ask(server, 0);
+    int asked = 0;
+    double last = 0, longest = 0;
+    Address from, seen{0xC6336401, 40000};
+    std::vector<std::uint8_t> data;
+    while (w.now < 200) {
+        w.now += 0.05;
+        while (s.receive(from, data)) {
+            StunId id{};
+            std::copy(data.begin() + 8, data.end(), id.begin());
+            longest = std::max(longest, w.now - last), last = w.now, ++asked;
+            if (w.now > 100) seen.port = 40007;
+            s.send(from, stun_reply(0x0101, id, 0x0020, seen, true));
+        }
+        host.poll(w.now);
+        if (w.now > 1 && w.now < 99) CHECK(host.public_address() == (Address{0xC6336401, 40000}));
+    }
+    CHECK(asked >= 12 && asked <= 15 && longest < 16);
+    CHECK(host.public_address() == seen && seen.port == 40007);
+}
+
+// Los dos detras del mismo router y un codigo con la direccion publica, por la que no se puede volver a entrar: la sala contesta en la red local.
+// Otra sala de la misma red, con otro codigo, no se mete.
+void same_house() {
+    const Address server{0x08080808, 3478}, kStreet{0xC6336401, 40000}, kOtherStreet{0xC6336401, 40001}, kNeighbour{0x0A000005, 47201};
+    for (const bool open : {true, false}) {
+        Wire w;
+        End2 h{w, kHost}, n{w, kNeighbour}, g{w, kGuest}, s{w, server};
+        std::optional<Lobby> host;
+        if (open) host.emplace(h, 11, 22, std::nullopt, 0), host->ask(server, 0);
+        Lobby other(n, 11, 22, std::nullopt, 0), guest(g, 11, 22, kStreet, 0);
+        other.ask(server, 0);
+        guest.look_near(47201);
+        Address from;
+        std::vector<std::uint8_t> data;
+        while (w.now < 5) {
+            w.now += 0.01;
+            while (s.receive(from, data)) {
+                StunId id{};
+                std::copy(data.begin() + 8, data.end(), id.begin());
+                s.send(from, stun_reply(0x0101, id, 0x0020, from == kHost ? kStreet : kOtherStreet, true));
+            }
+            if (host) host->poll(w.now);
+            other.poll(w.now), guest.poll(w.now);
+        }
+        CHECK(other.public_address() == kOtherStreet && other.stage() == Stage::waiting);
+        CHECK(open ? guest.stage() == Stage::joined && guest.peer() == kHost && host->peer() == kGuest : guest.stage() == Stage::waiting);
+    }
 }
 
 // Dos Quick Match que abren sala a la vez en la red local: una sola se va a la otra. Y si se pierde el unico k_room, el k_go igual
@@ -599,6 +761,10 @@ int main() {
     lobby_endings();
     quick_match();
     quick_match_races();
+    two_cards();
+    rematches();
+    same_house();
+    kept_open();
     lobby_hostile();
     lobby_loopback();
     return finish();

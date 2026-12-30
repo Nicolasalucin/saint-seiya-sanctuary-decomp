@@ -1,7 +1,11 @@
 #include "setup.hpp"
 
 #include "assets/install.hpp"
+#ifdef __ANDROID__
+#include "platform/android.hpp"
+#else
 #include "platform/gpu.hpp"
+#endif
 
 #include <atomic>
 #include <cstdio>
@@ -29,6 +33,39 @@ bool install_headless(const std::filesystem::path &iso, const std::filesystem::p
     }
 }
 
+#ifdef __ANDROID__
+// La barra de avance es del sistema (JuegoActivity.progreso): sin placa ni sombreadores antes de que empiece el juego.
+bool bar(platform::Window &window, const std::string &what, const std::function<void(const Progress &)> &work) {
+    std::atomic<double> done{0};
+    std::atomic<bool> stop{false}, finished{false};
+    std::exception_ptr failed;
+    std::thread worker([&] {
+        try {
+            work([&](double d) { return done = d, !stop; });
+        } catch (...) {
+            failed = std::current_exception();
+        }
+        finished = true;
+    });
+    int shown = -1;
+    while (!finished) {
+        if (!window.poll()) stop = true;
+        if (const int now = static_cast<int>(done * 1000); now != shown) platform::android::progress(what, done), shown = now;
+        platform::sleep_until(platform::seconds() + 0.03);
+    }
+    worker.join();
+    platform::android::progress(what, -1);
+    if (stop) return false;
+    if (failed) std::rethrow_exception(failed);
+    return true;
+}
+platform::WindowOptions plain_window() {
+    platform::WindowOptions window;
+    window.title = kTitle;
+    window.fullscreen = true;
+    return window;
+}
+#else
 // El trabajo va en otro hilo y la ventana sigue viva, con una barra de avance. Cerrarla cancela.
 bool bar(platform::Screen &screen, const std::string &what, const std::function<void(const Progress &)> &work) {
     std::atomic<double> done{0};
@@ -90,13 +127,19 @@ platform::Screen small_window(const std::string &title, const SetupOptions &o) {
     if (!screen.note.empty()) std::fprintf(stderr, "[gpu] %s\n", screen.note.c_str());
     return screen;
 }
+#endif
 
 }
 
 bool with_progress(const SetupOptions &o, const std::string &what, const std::function<void(const Progress &)> &work) {
     if (!o.headless) {
+#ifdef __ANDROID__
+        platform::Window window(plain_window());
+        return bar(window, what, work);
+#else
         platform::Screen screen = small_window(std::string(kTitle) + " - " + what, o);
         return bar(screen, what, work);
+#endif
     }
     // Sin ventana: una linea en el registro cada 10 %; no se puede cancelar.
     int shown = 0;
@@ -117,6 +160,27 @@ bool ensure_assets(const SetupOptions &o) {
         std::fprintf(stderr, "[assets] no hay una instalación en %s ni una ISO del juego cerca: indicala con --iso <archivo>\n", assets::utf8(o.assets).c_str());
         return false;
     }
+#ifdef __ANDROID__
+    platform::Window window(plain_window());
+    for (;;) {
+        if (!iso) {
+            platform::message(&window, false, "Hace falta tu copia del juego",
+                              "Elegí la imagen .iso de tu disco de Saint Seiya: The Sanctuary (PS2 europeo, SLES-53201).\n\n"
+                              "Se copia una sola vez a la carpeta de la app (1,7 GB) y después ya no se necesita.");
+            iso = platform::ask_for_iso(window, {});
+            if (!iso) return false;
+        }
+        try {
+            return bar(window, "Instalando el juego", [&](const Progress &progress) {
+                assets::install(*iso, o.assets, assets::saint_seiya(), [&](double d, const std::string &) { return progress(d); });
+            });
+        } catch (const std::exception &e) {  // otra imagen, una copia cortada o sin espacio: se dice y se puede elegir de nuevo
+            std::fprintf(stderr, "[assets] %s\n", e.what());
+            platform::message(&window, true, "No se pudo instalar", e.what());
+            iso.reset();
+        }
+    }
+#else
     platform::Screen screen = small_window(std::string(kTitle) + " - primera vez", o);
     if (!iso) {
         platform::message(screen.window.get(), false, "Hace falta tu copia del juego",
@@ -126,6 +190,7 @@ bool ensure_assets(const SetupOptions &o) {
         if (!iso) return false;
     }
     return install_in_window(*iso, o, screen);
+#endif
 }
 
 }

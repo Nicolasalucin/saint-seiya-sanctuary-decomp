@@ -17,7 +17,8 @@ constexpr int kMostRtt = 5;                         // segundos; una medida mayo
 
 // seek: busqueda por difusion. offer: la sala la contesta. join: quien se une, cada kEvery. room: el anfitrion, cada kEvery.
 // punch: para abrir el NAT del anfitrion hacia el otro, no se contesta. go: empieza la pelea. leave: se fue.
-enum Kind : std::uint8_t { k_seek = 1, k_offer, k_join, k_room, k_punch, k_go, k_leave };
+// near: por difusion, quien se une pregunta si la sala de ese codigo esta en su red local. here: el anfitrion de esa sala, y ninguno mas, contesta.
+enum Kind : std::uint8_t { k_seek = 1, k_offer, k_join, k_room, k_punch, k_go, k_leave, k_near, k_here };
 
 class Writer : public ByteWriter {
 public:
@@ -48,13 +49,13 @@ Rules sane(Rules r) {
 const char *describe_lobby(End why) {
     switch (why) {
     case End::none: return "";
-    case End::left: return "RIVAL LEFT";
-    case End::lost: return "CONNECTION LOST";
+    case End::left: return "EL RIVAL SE FUE";
+    case End::lost: return "SE CORTÓ LA CONEXIÓN";
     case End::no_room: return "NO ROOM FOUND";
     case End::other_build: return "OTHER GAME OR MODS";
     case End::other_state: return "OTHER GAME DATA";
     case End::full: return "ROOM IS FULL";
-    case End::desync: return "OUT OF SYNC";
+    case End::desync: return "PARTIDA DESINCRONIZADA";
     case End::other_characters: return "OTHER CHARACTERS";
     }
     return "";
@@ -62,7 +63,7 @@ const char *describe_lobby(End why) {
 
 Lobby::Lobby(Link &link, std::uint64_t build, std::uint64_t state, std::optional<Address> host, double now, std::uint64_t characters)
     : link_(link), build_(build), state_(state), characters_(characters), hosting_(!host), stage_(Stage::waiting), started_(now), heard_(now) {
-    if (host) peer_ = *host, nonce_ = random_id();
+    if (host) peer_ = wanted_ = *host, nonce_ = random_id();
     else room_id_ = random_id();
 }
 
@@ -156,6 +157,11 @@ void Lobby::poll(double now) {
         asked_ = now, ++asks_;
         link_.send(*stun_, stun_request(stun_id_));
     }
+    // Una sala que espera sin mandar nada pierde su lugar en el router en uno o dos minutos y el codigo deja de servir: se vuelve a preguntar.
+    if (hosting_ && stage_ == Stage::waiting && public_ && now - asked_ >= kKeepOpen) {
+        asked_ = now;
+        link_.send(*stun_, stun_request(stun_id_));
+    }
     if (hosting_) {
         if (stage_ == Stage::joined) {
             if (now - heard_ > kTimeout) drop(describe_lobby(End::lost));
@@ -182,12 +188,19 @@ void Lobby::poll(double now) {
         stage_ = Stage::ended, end_ = End::lost;
         return;
     }
+    if (stage_ == Stage::waiting && near_port_ && (sought_ < 0 || now - sought_ >= Seeker::kEvery)) {
+        sought_ = now;
+        Writer w(k_near);
+        w.u32(nonce_), w.u32(wanted_.ip), w.u16(wanted_.port);
+        link_.send({kBroadcast.ip, near_port_}, w.out);
+    }
     send_join(now);
 }
 
 void Lobby::receive(const Address &from, const std::vector<std::uint8_t> &data, double now) {
     if (is_stun(data)) {
-        if (stun_ && from == *stun_ && !public_) public_ = stun_answer(data, stun_id_);
+        if (stun_ && from == *stun_)
+            if (const auto seen = stun_answer(data, stun_id_)) public_ = seen;  // puede cambiar mientras la sala espera
         return;
     }
     ByteReader r(data);
@@ -215,6 +228,16 @@ void Lobby::receive(const Address &from, const std::vector<std::uint8_t> &data, 
             const std::uint32_t theirs = r.u32();
             if (r.complete() && lan_ && stage_ == Stage::waiting && nonce == room_id_ && build == build_ && theirs != room_id_ && room_id_ < theirs && !better_)
                 better_ = from;
+            return;
+        }
+        if (kind == k_near) {
+            const std::uint32_t nonce = r.u32();
+            Address wanted;
+            wanted.ip = r.u32(), wanted.port = r.u16();
+            if (!r.complete() || !nonce || stage_ != Stage::waiting || !public_ || wanted != *public_) return;
+            Writer w(k_here);
+            w.u32(nonce);
+            link_.send(from, w.out);
             return;
         }
         if (kind == k_join) {
@@ -250,7 +273,18 @@ void Lobby::receive(const Address &from, const std::vector<std::uint8_t> &data, 
         return;
     }
 
-    if (from != peer_) return;
+    if (kind == k_here) {
+        const std::uint32_t nonce = r.u32();
+        if (r.complete() && nonce == nonce_ && stage_ == Stage::waiting && near_port_) peer_ = from, near_port_ = 0, sent_ = -1;
+        return;
+    }
+    if (from != peer_) {
+        // Una PC con cable y Wi-Fi en la misma red contesta por la placa que Windows elige, que puede no ser la que se llamo. Se la reconoce por el
+        // numero del pedido, que solo conocen los dos, y desde ahi se le habla a esa direccion.
+        ByteReader asked = r;
+        if (stage_ != Stage::waiting || (kind != k_room && kind != k_go && kind != k_leave) || asked.u32() != nonce_ || !asked.ok) return;
+        peer_ = from;
+    }
     if (kind == k_room) {
         const std::uint32_t nonce = r.u32();
         const std::uint8_t why = r.u8(), delay = r.u8(), minutes = r.u8(), team = r.u8(), revives = r.u8();

@@ -1,6 +1,7 @@
 #include "net/socket.hpp"
 #include "net/stun.hpp"
 
+#include <algorithm>
 #include <charconv>
 #include <cstring>
 #include <stdexcept>
@@ -12,6 +13,8 @@
 #include <arpa/inet.h>
 #include <cerrno>
 #include <fcntl.h>
+#include <ifaddrs.h>
+#include <net/if.h>
 #include <netdb.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
@@ -153,9 +156,38 @@ UdpSocket::UdpSocket(std::uint16_t port) {
     (void)::setsockopt(h, SOL_SOCKET, SO_BROADCAST, reinterpret_cast<const char *>(&on), sizeof on);
 }
 
+namespace {
+// La difusion de cada red a la que esta conectado el equipo. Windows manda 255.255.255.255 por una sola placa, y con una VPN encendida es la de la VPN.
+std::vector<std::uint32_t> networks([[maybe_unused]] Handle h) {
+    std::vector<std::uint32_t> out;
+    const auto add = [&](std::uint32_t ip, std::uint32_t mask) {
+        const std::uint32_t all = ip | ~mask;
+        if (ip && ~mask > 1 && std::find(out.begin(), out.end(), all) == out.end()) out.push_back(all);
+    };
+#ifdef _WIN32
+    INTERFACE_INFO list[32];
+    DWORD got = 0;
+    if (WSAIoctl(h, SIO_GET_INTERFACE_LIST, nullptr, 0, list, sizeof list, &got, nullptr, nullptr)) return out;
+    for (DWORD i = 0; i < got / sizeof *list; ++i)
+        if ((list[i].iiFlags & IFF_UP) && !(list[i].iiFlags & (IFF_LOOPBACK | IFF_POINTTOPOINT)))
+            add(portable(list[i].iiAddress.AddressIn).ip, portable(list[i].iiNetmask.AddressIn).ip);
+#else
+    ifaddrs *list = nullptr;
+    if (getifaddrs(&list)) return out;
+    for (const ifaddrs *i = list; i; i = i->ifa_next)
+        if (i->ifa_addr && i->ifa_netmask && i->ifa_addr->sa_family == AF_INET && (i->ifa_flags & IFF_UP) && (i->ifa_flags & IFF_BROADCAST))
+            add(portable(*reinterpret_cast<const sockaddr_in *>(i->ifa_addr)).ip, portable(*reinterpret_cast<const sockaddr_in *>(i->ifa_netmask)).ip);
+    freeifaddrs(list);
+#endif
+    return out;
+}
+}  // namespace
+
 UdpSocket::~UdpSocket() { close_handle(static_cast<Handle>(handle_)); }
 
 void UdpSocket::send(const Address &to, std::span<const std::uint8_t> data) {
+    if (to.ip == kBroadcast.ip)
+        for (const std::uint32_t network : networks(static_cast<Handle>(handle_))) send({network, to.port}, data);
     const sockaddr_in s = native(to);
     // Un envío que falla es un paquete perdido más: el protocolo repite.
     (void)::sendto(static_cast<Handle>(handle_), reinterpret_cast<const char *>(data.data()), static_cast<Length>(data.size()), 0, reinterpret_cast<const sockaddr *>(&s), sizeof s);

@@ -27,6 +27,12 @@ enum class Scale { x1, x1_5, x2, x3, x4 };
 // suavizado parejo. Solo cambia lo que se ve en la ventana: las capturas y la pelea son las mismas.
 enum class Look { sharp, pixels, soft };
 
+#ifdef __ANDROID__
+inline constexpr bool kPhone = true;
+#else
+inline constexpr bool kPhone = false;
+#endif
+
 // MOD-HOOK: valores de fabrica de cada opcion; rigen cuando saintseiya.ini no existe o no trae la clave.
 // Una opcion nueva se agrega aca y en parse_settings / settings_text (settings.cpp).
 struct Settings {
@@ -35,11 +41,12 @@ struct Settings {
     Menus menus = Menus::fill;  // no cambia nada con aspecto 4:3
     platform::Backend backend = platform::Backend::automatic;
     bool interpolation = true;  // imágenes intermedias; el juego sigue a su cadencia
-    Limit limit = Limit::vsync;
+    Limit limit = kPhone ? Limit::fps60 : Limit::vsync;
+    std::uint32_t hz = 50;  // pasos de la consola por segundo: 50 el disco europeo, 60 el japones. El juego cuenta el tiempo con ellos: la velocidad es la misma, con mas pasos
     Scale scale = Scale::x1;
     Look look = Look::sharp;
     std::uint16_t online_port = 47201;             // donde espera la sala que crea este jugador (UDP)
-    std::optional<std::uint32_t> online_delay;     // cuadros de 20 ms entre el mando y el juego; vacío: según el ping
+    std::optional<std::uint32_t> online_delay;     // cuadros (60 por segundo) entre el mando y el juego; vacío: según el ping
     std::string online_address = "127.0.0.1:47201";  // la última sala a la que se unió
     std::vector<std::string> mods;                   // carpetas activas de mods/, la de más prioridad primero
     bool fps_counter = false;  // contador de imágenes por segundo arriba a la izquierda
@@ -53,6 +60,7 @@ struct Settings {
     bool armor_damage = false;                  // desgaste, grietas, marcas de los golpes y pedazos que se sueltan
     std::uint32_t armor_damage_percent = 100;   // cuanto se nota, de 0 a 100
     bool blood = false;                         // sangre de los ataques que hacen sangrar
+    bool card_mix = false;                      // experimental (F-0270): la placa mezcla los cuadros intermedios; solo con alguno de los tres y mas de 60 FPS
     std::map<std::string, std::string> keys;  // teclas del jugador 1 cambiadas: botón (platform::kKeyButtons) -> nombre de la tecla en SDL
     friend bool operator==(const Settings &, const Settings &) = default;
 };

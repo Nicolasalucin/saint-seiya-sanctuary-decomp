@@ -1,4 +1,4 @@
-# Saint Seiya: The Sanctuary — port nativo para PC (v1.0, Windows x64)
+# Saint Seiya: The Sanctuary — port nativo para PC y Android (v1.1)
 
 > **Avance de la decompilación a C++20:** 6991 de 10786 funciones escritas a mano en C++ (64,8 %); el resto corre traducido automáticamente. El registro anterior queda en [saint-seiya-sanctuary-decomp-archivo](https://github.com/Nicolasalucin/saint-seiya-sanctuary-decomp-archivo) (archivado).
 
@@ -11,7 +11,7 @@ software; y el chip gráfico (GS), con un programa de cómputo en la placa, o en
 
 Código fuente y descargas: <https://github.com/Nicolasalucin/saint-seiya-sanctuary-decomp>
 
-**Se puede jugar, pero falta probarla en muchos equipos.** Novedades, instalación paso a paso y problemas conocidos: [`docs/RELEASE_v1.0.md`](docs/RELEASE_v1.0.md).
+**Se puede jugar, pero falta probarla en muchos equipos.** Novedades y problemas conocidos: [`docs/RELEASE_v1.1.md`](docs/RELEASE_v1.1.md). Instalación en Windows, paso a paso: [`docs/RELEASE_v1.0.md`](docs/RELEASE_v1.0.md). En un teléfono: [`docs/ANDROID.md`](docs/ANDROID.md).
 Cambios de todas las versiones: [`CHANGELOG.md`](CHANGELOG.md). Ver también el [roadmap](#roadmap).
 
 ## Modos de juego
@@ -134,6 +134,7 @@ También reconoce mandos, aunque con mandos físicos se probó poco. Todo lo de 
 | `mods` | Carpetas de `mods/` en uso, separadas por comas; ver [Mods](#mods) |
 | `contador_fps`, `audio_hd`, `teclado_2p` | `si` / `no`: contador de FPS arriba a la izquierda, Audio HD, jugador 2 en teclado |
 | `tecla_<boton>` | Tecla del jugador 1 con el nombre de SDL (`tecla_cruz = K`); botones: `arriba`, `abajo`, `izquierda`, `derecha`, `cruz`, `circulo`, `cuadrado`, `triangulo`, `l1`, `r1`, `l2`, `r2`, `l3`, `r3`, `start`, `select` |
+| `mezcla_en_placa` | `no` (por omisión) / `si`: experimental, solo con Mejorado a 120 FPS; ver [opciones](docs/OPCIONES-DE-JUEGO.md) |
 | `online_puerto`, `online_direccion`, `online_retraso` | Ver [ONLINE](#online) |
 
 `saintseiya.exe --help` muestra las mismas opciones por línea de comandos.
@@ -149,24 +150,30 @@ En **Batalla de los 1000 Días**, debajo de `CPU vs CPU`, está la opción **ONL
 
 - **QUICK MATCH**: busca una sala en la **red local** y entra; si no hay ninguna, abre una y espera (si dos abren a la vez, una se pasa a la
   otra). Empieza sola cuando llega el otro.
-- **LOBBY**: abre una sala y muestra su **código** de 11 caracteres (por ejemplo `5ZAM-CFQE-31H`), que se copia con Equis (o Intro).
-- **JOIN**: se escribe el código del otro, o su dirección (`192.168.0.10` o `IP:puerto`). Con el teclado se escribe y se pega (Ctrl+V);
-  con el mando, izquierda y derecha eligen la letra y arriba y abajo la cambian.
+- **LOBBY**: abre una sala y muestra su **código** de 11 caracteres (por ejemplo `6B01-RGFE-316`), que se copia con Equis (o Intro).
+- **JOIN**: si copiaste el código del otro, o el mensaje donde te lo mandó, ya aparece escrito: alcanza con confirmar. Si no, se escribe el código o su
+  dirección (`192.168.0.10` o `IP:puerto`). Con el teclado también se pega (Ctrl+V);
+  con el mando, izquierda y derecha eligen la letra y arriba y abajo la cambian. El mismo código sirve por Internet y en la misma casa.
 
-En la sala se ven los dos jugadores con su ping, el código y las reglas que elige el que la abrió: **TIME LIMIT** (sin límite, 5, 10, 15 o
-30 minutos de sesión, contados desde la selección de personaje; al cumplirse, el juego corta en las dos PC en el mismo cuadro y vuelve
-al menú ONLINE) e **INPUT DELAY** (`AUTO` según el ping, o de 0 a 8 cuadros). El que se une marca
+En la sala se ven los dos jugadores con su ping, el código y las reglas que elige el que la abrió: **BATTLE** (`1V1` o `3V3`), **REVIVES** (cuántas veces puede volver un caído: `OFF` o de 1 a 3 por jugador), **TIME LIMIT** (sin límite, 5, 10, 15 o
+30 minutos de sesión, contados desde la selección de personaje; al cumplirse, el juego corta en los dos lados en el mismo cuadro y vuelve
+a la sala) e **INPUT DELAY** (`AUTO` según el ping, o de 0 a 8 cuadros). El que se une marca
 **READY** y el que abrió la sala aprieta **START**.
 
+**Revancha:** al terminar la pelea los dos vuelven solos a la misma sala, también después de QUICK MATCH. No hace falta otro código: se confirma otra vez con
+READY y START, y el anfitrión puede cambiar las reglas antes. Círculo sale de la sala.
+
 **No hay servidor:** el código es la dirección pública de la sala (IP y puerto) escrita en letras. Para conocerla, el juego pregunta a dos
-servidores STUN públicos (`stun.l.google.com` y `stun.cloudflare.com`), que solo ven esa consulta. Si el router del que abre la sala no deja
+servidores STUN públicos (`stun.l.google.com` y `stun.cloudflare.com`), que solo ven esa consulta (una cada 15 segundos mientras la sala espera, para que el router no la olvide). Si el router del que abre la sala no deja
 pasar al otro, el anfitrión escribe en el renglón de los jugadores el código que le muestra el otro (**YOUR CODE**) y las dos PC se abren paso
 (*hole punching*). Si aun así no conectan, el que abre la sala tiene que abrir el puerto UDP `47201` en su router. No hay contraseña: **entra el
 primero que llegue con el mismo juego**, así que pasale el código solo a quien corresponda. Los dos necesitan la misma versión del programa, la
 misma edición del disco y los mismos mods de sonido o de archivos (las texturas pueden ser distintas).
 
 Por la red viajan solo los botones y sumas de control. El juego aplica los botones unos cuadros después para que las dos PC calculen lo mismo.
-**Está incluido, pero se probó solo con dos copias en una misma PC; entre dos PC y por Internet, todavía no.** Faltan reportes de partidas reales.
+**Si se corta la conexión**, la pelea se detiene con un aviso y sigue sola cuando vuelve, también si el router le dio otro puerto al otro. A los 12 segundos sin
+noticias termina y el menú ONLINE lo dice en español.
+La pelea va a 60 pasos por segundo en los dos lados, y cada uno elige cuántas imágenes ve. **Se probó entre una PC y un teléfono en la misma red Wi-Fi, con cada uno de anfitrión.** Entre dos PC y por Internet faltan reportes.
 
 **Idioma:** en ONLINE la voz es siempre la de fábrica del juego (`French`) y los textos van en inglés, aunque hayas elegido otra cosa en las
 opciones. Cada PC reproduce su propio sonido desde sus archivos. Un mod de doblaje se usa también ahí si los dos tienen activo el mismo; tiene que
@@ -174,8 +181,8 @@ reemplazar los sonidos que se usan con la voz francesa.
 
 ### Mods
 
-`mods/` carga **textos, texturas, sombreadores, audio y configuraciones** con soltar una carpeta, sin recompilar. Los ganchos `MOD-HOOK` son otra cosa: marcan lugares del código C++ y **para usarlos hay que recompilar**. Son 593:
-580 están en el código que se publica (lista en [`docs/v2/MOD_HOOKS.md`](docs/v2/MOD_HOOKS.md)) y 13, en funciones traducidas automáticamente que no se publican. Guía de código: [`MODDING_GUIDE.md`](MODDING_GUIDE.md).
+`mods/` carga **textos, texturas, sombreadores, audio y configuraciones** con soltar una carpeta, sin recompilar. Los ganchos `MOD-HOOK` son otra cosa: marcan lugares del código C++ y **para usarlos hay que recompilar**. Son 594:
+581 están en el código que se publica (lista en [`docs/v2/MOD_HOOKS.md`](docs/v2/MOD_HOOKS.md)) y 13, en funciones traducidas automáticamente que no se publican. Guía de código: [`MODDING_GUIDE.md`](MODDING_GUIDE.md).
 
 Los mods de carpeta no tocan `assets/` ni la imagen, y son para `saintseiya.exe`.
 
@@ -259,19 +266,19 @@ cada dos. La mejora es chica. Medido solo en una i7-7500U, en ventana y con entr
 de 31 a 34 cuadros por segundo en la GeForce 940MX (dos corridas) y de 12,5 a 14 en la Intel HD 620 (una corrida); en otra ruptura no mejoró.
 En la HD 620 los menús 3D siguen en unos 17. Detalle en [docs/OPCIONES-DE-JUEGO.md](docs/OPCIONES-DE-JUEGO.md).
 
-## Problemas conocidos (v1.0)
+## Problemas conocidos (v1.1)
 
 - **Micro-tirones al romperse los pilares del escenario.** Están diagnosticados: los provocan los 39 microprogramas de VU1 que el juego
   usa para el polvo y los trozos, que hoy se ejecutan en el procesador. Pasarlos a la GPU sigue pendiente.
   Mientras tanto, en `ps2run` y en placas de entrada ayuda el modo `fast` o `--light-particles` (ver arriba).
-- Lista completa en [`docs/RELEASE_v1.0.md`](docs/RELEASE_v1.0.md#problemas-conocidos-known-issues).
+- Los de esta versión, en [`docs/RELEASE_v1.1.md`](docs/RELEASE_v1.1.md#problemas-conocidos); los que siguen de antes, en [`docs/RELEASE_v1.0.md`](docs/RELEASE_v1.0.md#problemas-conocidos-known-issues).
 
 ## Alcance y limitaciones
 
 - Las pruebas manuales se hicieron solo en parte.
 
 - Lo que sigue se midió con `ps2run`, salvo donde dice otra cosa.
-- Solo **Windows x64**.
+- **Windows x64** y **Android arm64** ([`docs/ANDROID.md`](docs/ANDROID.md)); el teléfono se probó en un solo modelo.
 - Probado casi siempre con entrada automática (guiones). Hay muy poco juego de una persona registrado (dos corridas, unos 15 minutos en total). No está probado el
   juego completo.
 - La instalación desde el paquete (ISO → `assets/`) se probó en la PC de desarrollo, con el modo de prueba del launcher y sin
@@ -287,7 +294,7 @@ En la HD 620 los menús 3D siguen en unos 17. Detalle en [docs/OPCIONES-DE-JUEGO
   pasó de 31 a 39 cuadros por segundo (no llega a 50). En otras placas no se midió.
 - `--smooth-fps` en pantallas de más de 60 Hz no se pudo medir.
 - La comparación con PCSX2 es parcial.
-- **Linux, macOS y Android: todavía no hay versión.** Hoy solo existe la de Windows x64.
+- **Linux y macOS: todavía no hay versión.**
 
 ## Roadmap
 
@@ -335,7 +342,7 @@ El orden puede cambiar y no hay fechas comprometidas.
 - [x] Opción de idioma «Latino» (textos).
 - [ ] Linux.
 - [ ] macOS.
-- [ ] Android.
+- [x] Android (arm64), probado en un solo teléfono; los mods de texturas todavía van lentos ahí.
 - [x] Juego en línea 1 contra 1 (`saintseiya.exe`), probado en una sola PC.
 - [ ] Probar el juego en línea entre dos PC y por Internet.
 - [x] Interpolación, 16:9 completo y mods de doblaje y texturas (`saintseiya.exe`).
@@ -371,11 +378,11 @@ and the GS as a compute program on the GPU (on the CPU with OpenGL 3.3 and GDI).
 translated to x86-64 (a derivative of the game); it needs your own verified disc image (PCSX2 CRC `BE2213F9`), from which `launcher.exe`
 copies the game data in one step. Requires a CPU with SSE4.1: `saintseiya.exe` uses AVX2 and opens `saintseiya_sse41.exe` by itself on CPUs without it. Direct3D 12 or Vulkan is recommended; OpenGL 3.3, GDI and an experimental OpenGL 1.1 renderer are available. No developer tools are needed.
 `saintseiya.exe` adds frame interpolation (`F8`, frame cap `F7`), 16:9 everywhere (`F9` menus, `F10` aspect, `F11` fullscreen), 1v1 **ONLINE** inside
-the Thousand Days Battle menu (direct connection, UDP port 47201, no room password; tested only between two copies on one PC) and a `mods/` folder for
+the Thousand Days Battle menu (direct connection, UDP port 47201, no room password; tested between a PC and a phone on the same Wi-Fi) and a `mods/` folder for
 voice packs (`.wav`, `.ogg`) and HD textures (`.png`); `--export-mod-base` writes templates from your own copy. The launcher has four tabs (Video, Enhanced graphics, Audio & Mods, Controls with keyboard remapping).
 `ps2run.exe` (developer build, not shipped) has a `normal` mode that is bit-exact against this port's own reference captures (comparison with PCSX2 is only partial) and a non-exact `fast` mode, HD audio,
 16:9, texture dump/replacement, custom audio, an optional Latin American Spanish text option, and `--smooth-fps`, which keeps gameplay and audio at original speed with frame caps of 60 or higher
-(it does not add displayed frames). v1.0 is playable (Story, Versus with `--teclado-2p` for 1P vs 2P on one gamepad, 3v3 Team Battle and Online); known issue: micro-stutters when stage pillars break, caused by 39 VU1 microprograms, not fixed yet. Windows only (no Linux, macOS or Android builds yet) and lightly tested; known slowdowns on low-end GPUs. See the roadmap above. Licensed under GPL-3.0.
+(it does not add displayed frames). v1.1 is playable (Story, Versus with `--teclado-2p` for 1P vs 2P on one gamepad, 3v3 Team Battle and Online); known issue: micro-stutters when stage pillars break, caused by 39 VU1 microprograms, not fixed yet. Windows x64 and Android arm64 (`docs/ANDROID.md`, tested on one phone); no Linux or macOS builds and lightly tested; known slowdowns on low-end GPUs. See the roadmap above. Licensed under GPL-3.0.
 In the **Enhanced graphics** tab, `PS2 fiel` (default) keeps the original picture and `Mejorado` adds shine (70 %) and damage (100 %) to the armours only: auras and Big Bang Attack effects stay as in the original, with no separate control. Changing it, in either direction, requires closing and reopening the
 game. `Mejorado` used 160 to 242 MB more video memory in the two Gold Saint fights measured, so keep `PS2 fiel` on integrated or low-memory GPUs. Mod guides: `docs/MODS_V091.md` (folder mods) and `MODDING_GUIDE.md` (code).
 The documentation is written in Spanish.

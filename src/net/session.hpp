@@ -13,10 +13,11 @@
 
 namespace net {
 
-struct Input {  // lo que hace falta de un mando, ya redondeado: los dos lados ven los mismos 8 bytes
+struct Input {  // lo que hace falta de un mando, ya redondeado: los dos lados ven los mismos bytes
     std::uint16_t buttons = 0;
     std::array<std::uint8_t, 4> axes{128, 128, 128, 128};
     std::uint8_t l2 = 0, r2 = 0;
+    std::uint32_t covered = 0;  // que destellos estan tapados segun la placa de este lado (un bit cada uno); los dos usan los del anfitrion
     friend bool operator==(const Input &, const Input &) = default;
 };
 
@@ -34,9 +35,9 @@ class Session {
 public:
     static constexpr std::uint32_t kHistory = 256;       // cuadros que se recuerdan
     // MOD-HOOK: tope del retraso de entrada; mas alto tolera peor conexion a costa de respuesta.
-    static constexpr std::uint32_t kLargestDelay = 12;   // en cuadros de 20 ms
+    static constexpr std::uint32_t kLargestDelay = 12;   // en cuadros de la pelea
     // MOD-HOOK: segundos sin noticias antes de dar la pelea por perdida (kTimeout) o la sala por inexistente (kJoinTimeout).
-    static constexpr double kTimeout = 8.0,kJoinTimeout = 120.0;  // el otro puede estar armando la sala por primera vez
+    static constexpr double kTimeout = 12.0, kJoinTimeout = 120.0;  // el otro puede estar armando la sala por primera vez
 
     // `peer` vacío: crea la sala y espera. Con dirección: se une. El puerto 0 del juego es siempre de quien crea la sala.
     Session(Link &link, const Terms &terms, std::optional<Address> peer, double now);
@@ -50,6 +51,7 @@ public:
     const Terms &terms() const { return terms_; }        // las de la sala, una vez jugando
     const Address &peer() const { return peer_; }
     double ping() const { return rtt_; }                 // segundos, ida y vuelta; 0 si no se sabe
+    double left_to_wait(double now) const;               // segundos que quedan, sin noticias del otro, antes de End::lost
 
     // Un cuadro: primero press() con lo que marca el mando ahora, después ready() hasta que dé true (poll() mientras tanto) y los inputs.
     void press(std::uint32_t frame, const Input &local);
@@ -101,6 +103,6 @@ private:
     std::uint32_t desync_frame_ = 0;
 };
 
-const char *describe(End why);  // en inglés y corto, para la pantalla del juego
+const char *describe(End why);  // corto, para la pantalla del juego; como terminó una pelea va en español
 
 }

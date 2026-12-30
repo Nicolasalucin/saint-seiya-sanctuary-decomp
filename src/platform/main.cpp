@@ -8,13 +8,20 @@
 #ifdef _WIN32
 #include <io.h>
 #endif
+#ifdef __ANDROID__
+#include "android.hpp"
+#endif
 
 namespace platform {
 
 std::filesystem::path program_folder() {
+#ifdef __ANDROID__
+    return android::files();
+#else
     const char *base = SDL_GetBasePath();
     const std::string text = base ? base : "./";
     return std::filesystem::path(std::u8string(text.begin(), text.end()));
+#endif
 }
 
 void log_to(const std::filesystem::path &file) {
@@ -24,6 +31,8 @@ void log_to(const std::filesystem::path &file) {
     std::error_code error;
     std::filesystem::create_directories(file.parent_path(), error);
     if (_wfreopen(file.c_str(), L"w", stderr)) std::setvbuf(stderr, nullptr, _IONBF, 0);
+#elif defined(__ANDROID__)
+    android::log_to(file);
 #else
     (void)file;
 #endif

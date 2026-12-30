@@ -35,13 +35,24 @@ std::uint32_t ld32(std::uint32_t p) { return load<std::uint32_t>(p); }
 std::uint16_t ld16(std::uint32_t p) { return load<std::uint16_t>(p); }
 void st16(std::uint32_t p, std::uint16_t v) { store(p, v); }
 void st8(std::uint32_t p, std::uint8_t v) { store(p, v); }
+void st32(std::uint32_t p, std::uint32_t v) { store(p, v); }
 
 struct Box { int left, right, top, bottom; };  // en dieciseisavos de pixel, desde el origen de la pantalla
 constexpr std::uint32_t kContext = 0x200000u, kPacket = 0x210000u, kSprite = 0x220000u, kTexture = 0x221000u, kRound = 0x222000u;
 constexpr int kOrigin = 0x7000;
 std::vector<Box> g_apart;  // lo que mando por su cuenta: las franjas negras
 Box box() { return {ld16(kPacket + 64) - kOrigin, ld16(kPacket + 88) - kOrigin, ld16(kPacket + 66) - kOrigin, ld16(kPacket + 90) - kOrigin}; }
+struct Corner { int x, y; float t; bool operator==(const Corner &) const = default; };
+using Mesh = std::vector<Corner>;
+bool g_mesh = false;
+std::vector<Mesh> g_copies;  // las mallas que mando por su cuenta
+Mesh corners() {
+    Mesh m;
+    for (std::uint32_t p = kPacket + 64; p < kPacket + 160; p += 24) m.push_back({ld16(p) - kOrigin, ld16(p + 2) - kOrigin, load<float>(p - 12)});
+    return m;
+}
 void call(Cpu &, std::uint32_t, std::uint32_t) {
+    if (g_mesh) return g_copies.push_back(corners());
     g_apart.push_back(box());
     CHECK(ld16(kPacket + 80) == 0 && g_ram[kPacket + 82] == 0 && g_ram[kPacket + 83] == 0x80);  // negro, con la transparencia del original
 }
@@ -77,6 +88,27 @@ Box textured(int left, int right, int top, int bottom, bool screen = false, std:
     store(kPacket + 80, 0x80808080u);
     enter(aspect::kSendPacket, aspect::kTextured);
     return box();
+}
+// Una malla de cuatro vertices con textura (S y T decimales), como las piezas del marco VS. T va de 0 arriba a 1 abajo.
+Mesh mesh(int left, int right, int top, int bottom) {
+    g_copies.clear();
+    for (std::uint32_t i = 0; i < 4; ++i) {
+        const std::uint32_t p = kPacket + 64 + i * 24;
+        st16(p, static_cast<std::uint16_t>((i & 1 ? right : left) * 16 + kOrigin)), st16(p + 2, static_cast<std::uint16_t>((i & 2 ? bottom : top) * 16 + kOrigin));
+        store(p - 12, i & 2 ? 1.0f : 0.0f);
+    }
+    g_mesh = true;
+    g_cpu.r[a0].w[0] = kContext, g_cpu.r[a1].w[0] = kPacket, g_cpu.r[a2].w[0] = 48 + 4 * 24, g_cpu.r[ra].w[0] = aspect::kTextureMesh;
+    aspect::entry(g_cpu, aspect::kSendPacket);
+    g_mesh = false;
+    return corners();
+}
+bool same(const Mesh &m, double left, double right, double top, double bottom, float above, float below) {
+    bool good = m.size() == 4;
+    for (std::size_t i = 0; good && i < 4; ++i) {
+        good = std::abs(m[i].x - (i & 1 ? right : left) * 16) <= 1.0 && m[i].y == (i & 2 ? bottom : top) * 16 && std::abs(m[i].t - (i & 2 ? below : above)) < 1e-6f;
+    }
+    return good;
 }
 Box flat(int left, int right, int top, int bottom) {
     const auto p = [&](std::uint32_t o, int v) { st16(kPacket + o, static_cast<std::uint16_t>(v * 16 + kOrigin)); };
@@ -177,6 +209,27 @@ int main() {
     CHECK(same(flat(0, 512, 0, 512), 0, 512, 0, 512) && same(flat(64, 128, 0, 512), 64, 128, 0, 512) && same(flat(0, 128, 10, 20), 64, 160, 10, 20));
     // Lo que usa de textura la propia pantalla no se toca.
     CHECK(same(textured(0, 512, 0, 512, true), 0, 512, 0, 512) && same(textured(10, 500, 10, 500, true), 10, 500, 10, 500));
+
+    // Marco de la pantalla VS, igual en Versus y en la historia: cada columna sigue pegada a su borde, llega hasta la mitad de la pantalla y una copia en
+    // espejo completa el lado. Los escalones no se duplican.
+    for (const std::uint32_t m : {aspect::kSelect, aspect::kStory}) {
+        mode(m);
+        const float left_cut = 247 / 292.0f, right_cut = 46 / 292.0f;
+        CHECK(same(mesh(8, 112, 9, 301), 6, 84, 9, 256, 0, left_cut) && g_copies.size() == 1 && same(g_copies[0], 6, 84, 503, 256, 0, left_cut));
+        CHECK(same(mesh(400, 504, 210, 502), 428, 506, 256, 502, right_cut, 1) && g_copies.size() == 1 && same(g_copies[0], 428, 506, 256, 10, right_cut, 1));
+        CHECK(same(mesh(72, 328, 9, 146), 54, 310, 9, 146, 0, 1) && g_copies.empty());
+        CHECK(same(mesh(8, 112, 20, 301), 70, 148, 20, 301, 0, 1) && g_copies.empty());  // otro rectangulo: malla comun
+        // El Seiya de las pantallas de carga conserva su margen con el borde derecho.
+        CHECK(same(textured(420, 484, 342, 489), 443, 491, 342, 489) && same(textured(420, 484, 300, 447), 379, 427, 300, 447));
+        g_picture_fill = false;  // clasico: todo como en 4:3
+        CHECK(same(mesh(8, 112, 9, 301), 70, 148, 9, 301, 0, 1) && g_copies.empty() && same(textured(420, 484, 342, 489), 379, 427, 342, 489));
+        g_picture_fill = true;
+        g_picture_aspect = 4.0f / 3.0f;
+        CHECK(same(mesh(8, 112, 9, 301), 8, 112, 9, 301, 0, 1) && g_copies.empty() && same(textured(420, 484, 342, 489), 420, 484, 342, 489));
+        g_picture_aspect = 16.0f / 9.0f;
+    }
+    mode(15);
+    CHECK(same(mesh(8, 112, 9, 301), 70, 148, 9, 301, 0, 1) && g_copies.empty());
 
     // Titulo: los personajes se reparten; el que toca un borde lo sigue tocando. Sin fondo en el mismo fotograma, es interfaz.
     mode(8);

@@ -74,7 +74,7 @@ Ejemplo mínimo:
 |---|---|---|
 | `id` | Sí | Único y sin espacios: letras sin tilde, números, `.`, `-` y `_` (hasta 64) |
 | `name`, `version`, `author`, `description` | Sí | Lo que muestra el launcher |
-| `game_version` | Sí | `">=0.9.1"`, o varias condiciones: `">=0.9.1, <2.0"`. Esta versión es la `1.0`: un mod que pida `<1.0` no carga |
+| `game_version` | Sí | `">=0.9.1"`, o varias condiciones: `">=0.9.1, <2.0"`. Esta versión es la `1.1`: un mod que pida `<1.1` no carga |
 | `category` | Sí | `audio`, `text`, `textures`, `graphics`, `gameplay_visual`, `performance`, `video` o `bundle`. Solo informa |
 | `priority` | No (100) | De 0 a 1000. El más alto entra más arriba en la lista, hasta que el jugador la ordene |
 | `requires_renderer` | No (`["any"]`) | `vulkan`, `d3d12`, `opengl`, `gdi`, `gl1` o `any`. Con el renderizador en Auto carga si están `vulkan` y `d3d12` |

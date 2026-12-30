@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.nicolasalucin.saintseiya" android:installLocation="auto">
+    <uses-feature android:name="android.hardware.vulkan.version" android:version="0x400003" android:required="true" />
+    <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
+    <uses-feature android:name="android.hardware.gamepad" android:required="false" />
+    <uses-feature android:name="android.hardware.bluetooth" android:required="false" />
+    <!-- Solo la opción ONLINE usa la red. No se pide permiso de almacenamiento: la ISO la elige el usuario con el selector del sistema. -->
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
+    <!-- Solo para WifiLock: con la radio en ahorro cada paquete tarda hasta 300 ms. Se pide al entrar a una sala y se suelta al salir. -->
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.VIBRATE" />
+    <application android:label="@string/nombre" android:icon="@drawable/icono" android:allowBackup="false" android:appCategory="game" android:isGame="true"
+        android:hardwareAccelerated="true" android:extractNativeLibs="true" android:theme="@android:style/Theme.Material.NoActionBar.Fullscreen">
+        <profileable android:shell="true" />
+        <activity android:name=".JuegoActivity" android:exported="true" android:launchMode="singleInstance" android:screenOrientation="sensorLandscape" android:resizeableActivity="false"
+            android:configChanges="layoutDirection|locale|orientation|uiMode|screenLayout|screenSize|smallestScreenSize|keyboard|keyboardHidden|navigation|density|touchscreen">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+        <!-- Reiniciar desde el menú: otro proceso, que espera al que se cierra y lo vuelve a abrir. -->
+        <activity android:name=".ReabreActivity" android:exported="false" android:process=":reabre" android:excludeFromRecents="true" android:noHistory="true" android:taskAffinity=""
+            android:screenOrientation="sensorLandscape" />
+        <!-- El estado común de ONLINE se arma en otro proceso, sin ventana, como en Windows. -->
+        <service android:name=".PreparaService" android:exported="false" android:process=":prepara" />
+    </application>
+</manifest>

@@ -3527,7 +3527,7 @@ bool run_clean(Cpu *c, std::uint32_t pc, [[maybe_unused]] std::uint32_t depth = 
     case 0x0013B260u: CLEAN(clean::pad_port_state(*c));
     case 0x0013B280u: CLEAN(clean::pad_port_byte_3(*c));
     case 0x003526C0u: CLEAN(clean::video_mode_float(*c, 0x44000000u, 0x43E00000u));
-    case 0x00352790u: CLEAN(clean::video_mode_float(*c, 0x42480000u, 0x42700000u));
+    case 0x00352790u: CLEAN(clean::video_mode_float(*c, ps2::g_options.sixty ? 0x42700000u : 0x42480000u, 0x42700000u));
     case 0x001027D0u: CLEAN(clean::push_list_4ee4c8(*c));
     case 0x001388A0u: CLEAN(clean::table_8_entry_byte_1(*c));
     case 0x00139F80u: CLEAN(clean::shift_u16_1272_00139F80(*c));

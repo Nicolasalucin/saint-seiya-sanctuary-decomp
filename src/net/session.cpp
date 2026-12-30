@@ -11,8 +11,8 @@ namespace {
 
 constexpr std::uint32_t kMagic = 0x4E4F5353;  // "SSON"
 // MOD-HOOK: subir kProtocol al cambiar cualquier paquete o los bytes de Input.
-constexpr std::uint8_t kProtocol = 1;
-constexpr double kGreetEvery = 0.2, kSendEvery = 0.01, kFrame = 0.02;  // segundos
+constexpr std::uint8_t kProtocol = 2;
+constexpr double kGreetEvery = 0.2, kSendEvery = 0.01, kFrame = 1.0 / 60;  // segundos
 constexpr std::uint32_t kMostInputs = 64;                              // cuadros de mandos por paquete
 constexpr int kMostPackets = 256;                                      // lecturas por poll()
 constexpr int kByes = 3;                                               // copias de la despedida, por si alguna se pierde
@@ -20,6 +20,7 @@ constexpr int kMostRtt = 5;                                            // segund
 constexpr int kMostHashes = 64;                                        // sumas de control guardadas por lado
 constexpr int kShrinkAfter = 250;                                      // cuadros (5 s) sobrando retraso antes de bajar uno
 constexpr int kForgetLateAfter = 1500;                                 // cuadros (30 s) sin esperar antes de bajar el margen
+constexpr double kMoveAfter = 0.5;                                     // segundos de silencio antes de creer que el otro cambió de dirección
 constexpr std::uint32_t kMostLate = 4u;                                // margen extra maximo, en cuadros
 
 enum Kind : std::uint8_t { hello = 1, welcome, play, bye };
@@ -30,7 +31,7 @@ public:
     void input(const Input &i) {
         u16(i.buttons);
         for (const std::uint8_t a : i.axes) u8(a);
-        u8(i.l2), u8(i.r2);
+        u8(i.l2), u8(i.r2), u32(i.covered);
     }
 };
 
@@ -41,7 +42,7 @@ public:
         Input i;
         i.buttons = u16();
         for (std::uint8_t &a : i.axes) a = u8();
-        i.l2 = u8(), i.r2 = u8();
+        i.l2 = u8(), i.r2 = u8(), i.covered = u32();
         return i;
     }
 };
@@ -51,13 +52,13 @@ public:
 const char *describe(End why) {
     switch (why) {
     case End::none: return "";
-    case End::left: return "The other player left";
-    case End::lost: return "Connection lost";
+    case End::left: return "EL RIVAL SE FUE";
+    case End::lost: return "SE CORTÓ LA CONEXIÓN";
     case End::no_room: return "No room found";
     case End::other_build: return "Different game or mods";
     case End::other_state: return "Different game data";
     case End::full: return "The room is full";
-    case End::desync: return "Out of sync";
+    case End::desync: return "PARTIDA DESINCRONIZADA";
     case End::other_characters: return "Different characters";
     }
     return "";
@@ -124,8 +125,11 @@ void Session::poll(double now) {
         else send_greeting(now);
         break;
     case Phase::playing:
-        if (now - heard_ > kTimeout) finish(End::lost);
-        else send_inputs(now);
+        if (now - heard_ > kTimeout) {
+            // Si el corte es de ida sola, el otro todavía nos oye... o nosotros a él: que no espere otro tanto.
+            for (int i = 0; i < kByes; ++i) send_end(peer_, id_, End::lost);
+            finish(End::lost);
+        } else send_inputs(now);
         break;
     }
 }
@@ -160,7 +164,10 @@ void Session::receive(const Address &from, const std::vector<std::uint8_t> &data
         phase_ = Phase::playing;
         return;
     }
-    if (from != peer_) return;
+    // En plena pelea el otro puede volver de un corte con otra dirección (el router le dio otro puerto, pasó de Wi-Fi a cable): se lo reconoce
+    // por el número de la pelea, que solo tienen los dos, y recién cuando la dirección de antes se calló.
+    const bool moved = from != peer_;
+    if (moved && !(kind == play && phase_ == Phase::playing && now - heard_ > kMoveAfter)) return;
     if (kind == welcome && phase_ == Phase::joining) {
         const std::uint32_t id = r.u32(), nonce = r.u32();
         Terms terms;
@@ -190,6 +197,7 @@ void Session::receive(const Address &from, const std::vector<std::uint8_t> &data
     std::array<Input, kMostInputs> got;
     for (std::uint32_t i = 0; i < count; ++i) got[i] = r.input();
     if (!r.complete() || ack > local_end_ || first > remote_end_) return;
+    if (moved) peer_ = from;
     heard_ = now;
     their_time_ = time, their_time_at_ = now;
     if (echo) {
@@ -232,6 +240,8 @@ void Session::waited(double seconds) {
     if (seconds > kFrame) late_ = std::min(late_ + 1, kMostLate), calm_ = 0;
     else if (++calm_ > kForgetLateAfter && late_)--late_, calm_ = 0;  // treinta segundos sin esperar
 }
+
+double Session::left_to_wait(double now) const { return std::max(0.0, kTimeout - (now - heard_)); }
 
 bool Session::ready(std::uint32_t frame, std::uint32_t guesses) const { return frame < local_end_ && frame < remote_end_ + guesses; }
 

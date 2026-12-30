@@ -34,6 +34,7 @@ using namespace launcher;
 namespace {
 
 const char *const kTitle = "Saint Seiya: The Sanctuary";
+const std::string kWindowTitle = std::string(kTitle) + " - " + mods::kReleaseName;
 
 constexpr float kToggleHeightRatio = 0.85f;  // alto del interruptor respecto del alto de un control
 constexpr float kToggleWidthRatio = 1.9f;    // ancho del interruptor respecto de su alto
@@ -482,6 +483,14 @@ void tab_look(App &app, float right) {
     toggle_row("Daño de las armaduras", "Desgaste, grietas, marcas de los golpes y pedazos que se sueltan.", o.armor_damage, right);
     percent_row("Intensidad del daño", "##danio", o.damage_percent, o.armor_damage);
     toggle_row("Sangre en los ataques que hacen sangrar", nullptr, o.blood, right);
+    ImGui::Separator();
+    ImGui::BeginDisabled(faithful(o));
+    toggle_row("Mezcla en placa (experimental)", nullptr, o.card_mix, right);
+    ImGui::EndDisabled();
+    // Medido en F-0271: con menos de tres imágenes por cada una del juego (60 FPS) el motor no la usa.
+    ImGui::PushTextWrapPos(right);
+    ImGui::TextColored(kGold, "Solo con Mejorado a 120 FPS (en el juego, F7). Usa hasta ~1,8 GB de memoria de video en peleas de dorados. Reabrí el juego.");
+    ImGui::PopTextWrapPos();
     ImGui::EndDisabled();
 }
 
@@ -712,7 +721,7 @@ int main(int argc, char **argv) {
         return 1;
     }
     // MOD-HOOK: tamaño inicial de la ventana (px); el mínimo se fija más abajo.
-    SDL_Window *window = SDL_CreateWindow(kTitle, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, 900, 620, SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI);
+    SDL_Window *window = SDL_CreateWindow(kWindowTitle.c_str(), SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, 900, 700, SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI);
     SDL_Renderer *renderer = window ? SDL_CreateRenderer(window, -1, SDL_RENDERER_PRESENTVSYNC | SDL_RENDERER_ACCELERATED) : nullptr;
     if (!renderer && window) renderer = SDL_CreateRenderer(window, -1, SDL_RENDERER_SOFTWARE);
     if (!renderer) {

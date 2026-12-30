@@ -29,10 +29,10 @@ struct Pad {
 std::uint8_t axis_byte(int value);
 
 struct NativeWindow {
-    enum Kind { none, x11, wayland, win32, metal } kind = none;
+    enum Kind { none, x11, wayland, win32, metal, android } kind = none;
     void *display = nullptr;   // Display*, wl_display* o HINSTANCE
     std::uint64_t window = 0;  // ventana de X11
-    void *surface = nullptr;   // wl_surface*, HWND o CAMetalLayer*
+    void *surface = nullptr;   // wl_surface*, HWND, CAMetalLayer* o ANativeWindow*
 };
 
 // Los botones que se pueden pasar a otra tecla del teclado (el jugador 1), por su nombre en saintseiya.ini (tecla_<nombre>).
@@ -79,7 +79,8 @@ private:
     std::unique_ptr<Impl> impl_;
 };
 
-// Cuadro del sistema para elegir la ISO. Vacío si se cancela o no hay cuadro disponible.
+// Cuadro del sistema para elegir la ISO. Vacío si se cancela o no hay cuadro disponible. En Android es el selector de archivos y la respuesta,
+// "fd:<n>": el archivo ya abierto, porque la app no puede abrirlo por su ruta (la entiende assets::IsoImage).
 std::optional<std::filesystem::path> ask_for_iso(Window &window, const std::filesystem::path &folder);
 void message(Window *window, bool error, const std::string &title, const std::string &text);
 
@@ -92,6 +93,7 @@ public:
     const std::string &why() const;  // por qué no hay sonido
     void push(const std::int16_t *samples, std::size_t frames);
     double queued_ms() const;
+    std::uint64_t dry() const;  // veces que llegó sonido nuevo con la cola ya vacía (un corte)
 
 private:
     struct Impl;
@@ -99,6 +101,7 @@ private:
 };
 
 void copy_text(const std::string &text);  // al portapapeles
+std::string copied_text();                 // lo que hay en el portapapeles
 
 double seconds();               // reloj monótono
 void sleep_until(double when);  // en la escala de seconds()

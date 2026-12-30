@@ -1,0 +1,271 @@
+diff --git a/runtime/src/gs/gpu/gpu.cpp b/runtime/src/gs/gpu/gpu.cpp
+--- a/runtime/src/gs/gpu/gpu.cpp
++++ b/runtime/src/gs/gpu/gpu.cpp
+@@ -556,6 +556,11 @@
+ 
+ int g_mix_open = -1;             // PS2_INTERP_GPU: the scene whose picture is being drawn (mix_open), -1 none
+ bool g_mix_paused = false;
++struct Batch;
++void mix_uploads(std::size_t from, std::size_t end);  // below, with MixPart: what the picture being kept does to graphics memory (g_pre's uploads, a batch, a local copy)
++void mix_batch(const Batch &b);
++void mix_copied(const Range &from, const Range &to);
++std::uint64_t g_clut_total = 0;  // palette loads since the start
+ constexpr int kMixReach = 161;   // pixels: motion_match.hpp pairs nothing that moved more (Matcher::kFar), so nothing farther away can come in
+ std::uint32_t g_mix_origin = 0;  // of the shape draw() gets now; 0: unknown, it stays where the later picture has it
+ struct SetupCache {
+@@ -3850,6 +3855,7 @@
+         if (nativetex::g_want && b.route == 1)
+             for (std::size_t i = 0; i + kSetupWords <= b.setups.size(); i += kSetupWords) nativetex::resolve(b.setups.data() + i);
+         hw::live_position(static_cast<std::uint32_t>(g_commands.size()));
++        mix_batch(b);
+         const hw::LiveBatch lb{b.prims.data(), prims, b.setups.data(), static_cast<std::uint32_t>(b.setups.size() / kSetupWords), b.fbp, b.fbw, b.fpsm, b.zbp, b.zpsm, b.zte, b.zwrite,
+                                b.minx, b.miny, b.maxx, b.maxy, reinterpret_cast<const std::uint64_t *>(g_batch_reads.data()), static_cast<std::uint32_t>(g_batch_reads.size()), frame_count(),
+                                b.origins.size() == prims ? b.origins.data() : nullptr, b.origins.empty() ? 0 : kMixReach,
+@@ -4026,6 +4032,7 @@
+                     hw::live_position(static_cast<std::uint32_t>(g_commands.size()));
+                     for (std::size_t k = i; k < j; ++k) hw::live_writer(g_pre[k].range.lo, g_pre[k].range.hi);
+                 }
++                mix_uploads(i, j);
+                 if (squares) g_commands.push_back({kUpload, std::min(squares, 1024u), (squares + 1023) / 1024, push_params({offset, count, squares, 1})});
+                 i = j;
+                 continue;
+@@ -4050,6 +4057,7 @@
+             }
+         }
+         const std::size_t before = g_commands.size();
++        mix_uploads(i, j);
+         if (clut) g_commands.push_back({kLoadClut, (count + 15) / 16, 1, push_params({offset, count})});  // one workgroup per 16 palette loads (CLUT_CHUNK in gs.wgsl)
+         else dispatch_linear(kUpload, total, push_params({offset, count, total}));
+         if (g_bench.capturing && hw::enabled() && g_commands.size() > before) {
+@@ -4585,13 +4593,101 @@
+     WGPUBuffer data = nullptr, params = nullptr;
+     std::uint64_t data_size = 0, params_size = 0;
+     WGPUBindGroup group = nullptr;
++    std::vector<std::uint8_t> idle;  // of each command: 1, an upload the pictures between leave out (MixMemory)
+ };
+ struct MixPicture {
+     std::vector<MixPart> parts;
+     std::size_t used = 0;
++    std::uint64_t cluts = 0;  // g_clut_total when it began
++    std::size_t uploads = 0, idle_uploads = 0;
+     bool ready = false, filled = false;
+     std::uint32_t clut_slot = 0;
+ } g_mix[2];
++// Which uploads of the picture being kept the pictures between have to repeat. The game sends most of its textures one after the other to the same place of graphics
++// memory, and what the card draws mostly reads its own copy of them (nativetex): an upload is left out when everything it wrote is written over before anything
++// reads it. The palette loads read too, but they are left out themselves: their colours are still in the palette buffer.
++struct MixMemory {
++    static constexpr std::uint32_t kBlocks = kMemorySize / 256;
++    struct Upload { std::uint32_t part, command; bool needed; };
++    struct Write { std::uint32_t upload; std::int32_t before; bool whole; };  // before: the write under this one, of the same block
++    std::vector<Upload> uploads;
++    std::vector<Write> writes;
++    std::int32_t last[kBlocks];
++    bool page[kBlocks / 32];  // something was uploaded there
++    void clear() { std::memset(last, -1, sizeof last), std::memset(page, 0, sizeof page), uploads.clear(), writes.clear(); }
++    void read(std::uint32_t block) {
++        for (std::int32_t k = last[block]; k >= 0; k = writes[k].before) {
++            uploads[writes[k].upload].needed = true;
++            if (writes[k].whole) break;
++        }
++    }
++    void read(const Range &r) {
++        for (std::uint64_t b = r.lo / 256; b * 256 < r.hi;) {
++            const std::uint32_t at = b & (kBlocks - 1);
++            if (page[at / 32]) read(at), ++b;
++            else b = (b | 31u) + 1;
++        }
++    }
++} g_mix_memory;
++void mix_upload(const std::uint32_t *rec) {  // rec: as queue_upload() makes it, for the command that is queued next
++    MixMemory &m = g_mix_memory;
++    const std::uint32_t rrw = rec[5], done = rec[6], pixels = rec[7], psm = rec[2], upload = static_cast<std::uint32_t>(m.uploads.size());
++    m.uploads.push_back({static_cast<std::uint32_t>(g_mix[g_mix_open].used), static_cast<std::uint32_t>(g_commands.size()), false});
++    if (!rrw || !pixels) return;
++    const std::uint32_t x0 = rec[3], x1 = x0 + rrw - 1, y0 = rec[4] + done / rrw, y1 = rec[4] + (done + pixels - 1) / rrw;
++    if (x1 > 2047 || y1 > 2047) {  // it goes round the 2048 x 2048 space: not followed, it stays
++        m.uploads.back().needed = true;
++        return;
++    }
++    const std::uint32_t full0 = rec[4] + (done + rrw - 1) / rrw, full_end = rec[4] + (done + pixels) / rrw;  // the rows written whole (id_upload)
++    const bool words = psm != PSMCT24 && psm != PSMZ24 && psm != PSMT8H && psm != PSMT4HL && psm != PSMT4HH;
++    std::uint32_t f[5];
++    fmt_words(psm, rec[0], rec[1], f);
++    for_cells(f, x0, y0, x1, y1, [&](std::uint32_t b, std::uint32_t cx0, std::uint32_t cy0, std::uint32_t cx1, std::uint32_t cy1) {
++        b &= MixMemory::kBlocks - 1;
++        m.writes.push_back({upload, m.last[b], words && cx0 >= x0 && cx1 <= x1 && cy0 >= full0 && cy1 < full_end});
++        m.last[b] = static_cast<std::int32_t>(m.writes.size() - 1);
++        m.page[b / 32] = true;
++    });
++}
++[[gnu::noinline]] void mix_uploads(std::size_t from, std::size_t end) {
++    if (g_mix_open < 0 || g_mix_paused || g_pre[from].clut) return;
++    for (std::size_t k = from; k < end; ++k) mix_upload(g_pre[k].rec);
++}
++[[gnu::noinline]] void mix_batch(const Batch &b) {  // its set-ups already say which textures the card has outside graphics memory (word 24)
++    if (g_mix_open < 0 || g_mix_paused) return;
++    MixMemory &m = g_mix_memory;
++    for (const Range &r : g_batch_reads) {
++        bool memory = b.route != 1;
++        for (std::size_t i = 0; !memory && i + kSetupWords <= b.setups.size(); i += kSetupWords) {
++            const std::uint32_t *w = b.setups.data() + i, *f = w + 25;
++            if (!(w[0] & 2u) || w[24] != 0xFFFFFFFFu) continue;
++            const std::uint32_t tw = 1u << (w[15] & 0xFFu), th = 1u << (w[15] >> 8);
++            const std::uint64_t many = ((tw - 1) >> (f[3] & 15u)) + ((th - 1) >> ((f[3] >> 4) & 15u)) * std::uint64_t{f[1]} + 1;
++            memory = ((w[7] >> 24) & 15u) != 0 || r.overlaps(f[0], f[0] + many * 8192);  // clamped or windowed: not worked out
++        }
++        if (memory) m.read(r);
++    }
++    m.read(pages(b.fbp, b.fbw, b.fpsm, b.minx, b.miny, b.maxx, b.maxy));  // what it draws over is read as well
++    if (b.zte) m.read(pages(b.zbp, b.fbw, b.zpsm, b.minx, b.miny, b.maxx, b.maxy));
++}
++[[gnu::noinline]] void mix_copied(const Range &from, const Range &to) {
++    if (g_mix_open >= 0 && !g_mix_paused) g_mix_memory.read(from), g_mix_memory.read(to);
++}
++void mix_find_idle(MixPicture &p) {  // after the picture's last submit
++    MixMemory &m = g_mix_memory;
++    m.read(Range{0, kMemorySize});  // what is left at the end may be shown
++    for (std::size_t i = 0; i < p.used; ++i) p.parts[i].idle.assign(p.parts[i].commands.size(), 0);
++    p.uploads = m.uploads.size(), p.idle_uploads = 0;
++    for (std::size_t i = 0, j; i < m.uploads.size(); i = j) {  // those of one command follow one another: all of them stay, or none
++        const MixMemory::Upload &u = m.uploads[i];
++        bool needed = false;
++        for (j = i; j < m.uploads.size() && m.uploads[j].part == u.part && m.uploads[j].command == u.command; ++j) needed = needed || m.uploads[j].needed;
++        if (needed || u.part >= p.used || u.command >= p.parts[u.part].idle.size()) continue;
++        p.parts[u.part].idle[u.command] = 1;
++        p.idle_uploads += j - i;
++    }
++}
+ MixPart *mix_part() {  // where this submit is kept, or nowhere
+     if (g_mix_open < 0 || g_mix_paused) return nullptr;
+     MixPicture &p = g_mix[g_mix_open];
+@@ -6591,6 +6687,7 @@
+     const int sx = static_cast<int>(pos) & 0x7FF, sy = static_cast<int>(pos >> 16) & 0x7FF, dx = static_cast<int>(pos >> 32) & 0x7FF, dy = static_cast<int>(pos >> 48) & 0x7FF;
+     const Range from = pages(static_cast<std::uint32_t>(buf) & 0x3FFFu, static_cast<std::uint32_t>(buf >> 16) & 0x3Fu, static_cast<std::uint32_t>(buf >> 24) & 0x3Fu, sx, sy, sx + static_cast<int>(w) - 1, sy + static_cast<int>(h) - 1);
+     const Range to = pages(static_cast<std::uint32_t>(buf >> 32) & 0x3FFFu, static_cast<std::uint32_t>(buf >> 48) & 0x3Fu, static_cast<std::uint32_t>(buf >> 56) & 0x3Fu, dx, dy, dx + static_cast<int>(w) - 1, dy + static_cast<int>(h) - 1);
++    mix_copied(from, to);
+     bool on_card = false;  // the card copied it from one of its pictures to another: memory is not touched
+     if (g_live) {  // the copy reads the source rectangle and overwrites the destination rectangle
+         hw::live_position(static_cast<std::uint32_t>(g_commands.size()));
+@@ -6700,6 +6797,7 @@
+     if (g_live) hw::pal_clut(g_clut_slot, next, cbp, cpsm, csm, static_cast<std::uint32_t>(tex0 >> 56) & 0x1Fu, psm == PSMT8 || psm == PSMT8H);  // after queue_pre (a pending batch that overwrites the palette was flushed by it)
+     if (hwcache::g_on) hwcache::clut_load(g_clut_slot, next, cbp, cpsm, csm, static_cast<std::uint32_t>(tex0 >> 56) & 0x1Fu, (psm == PSMT8 || psm == PSMT8H) ? 1u : 0u, cbw, cou, cov);
+     g_clut_slot = next;
++    ++g_clut_total;
+     ++g_clut_loads;
+ }
+ 
+@@ -7105,16 +7203,26 @@
+ void mix_release();
+ namespace {
+ std::FILE *g_interp_file = nullptr;
+-void mix_encode(WGPUCommandEncoder enc, MixPart &m) {  // as submit() encoded it, without the steps that made a picture for the screen
+-    hw::mix_enter(*m.card, kMixReach);
++void mix_encode(WGPUCommandEncoder enc, MixPart &m, bool palettes) {  // as submit() encoded it, without the steps that made a picture for the screen
++    const auto left_out = [&](const Command &c) {
++        const std::size_t i = static_cast<std::size_t>(&c - m.commands.data());
++        return c.pipeline == kDisplay || (!palettes && (c.pipeline == kLoadClut || (i < m.idle.size() && m.idle[i])));
++    };
++    static std::vector<std::uint32_t> before;  // how many commands are encoded before each one: the card's draws with none between them share a pass
++    before.assign(1, 0);
++    for (const Command &c : m.commands) before.push_back(before.back() + !left_out(c));
++    hw::mix_enter(*m.card, kMixReach, before.data(), static_cast<std::uint32_t>(m.commands.size()));
+     WGPUComputePassEncoder pass = nullptr;
+     Pipeline current = kPipelines;
+     bool mip = false, strips = false;
+     std::uint32_t at = 0;
+     for (const Command &c : m.commands) {
++        if (left_out(c)) {
++            ++at;
++            continue;
++        }
+         if (hw::live_before(at)) pass = hw::live_encode(enc, at, pass), current = kPipelines;
+         ++at;
+-        if (c.pipeline == kDisplay) continue;
+         if (!pass) pass = wgpuCommandEncoderBeginComputePass(enc, nullptr), current = kPipelines;
+         if (c.pipeline != current || c.mip != mip || c.strips != strips) {
+             wgpuComputePassEncoderSetPipeline(pass, pipeline_of(c));
+@@ -7156,12 +7264,15 @@
+     if (g_mix_open >= 0) g_mix[g_mix_open].ready = true;  // scene_save() has just sent its last work
+     MixPicture &p = g_mix[scene];
+     p.used = 0, p.ready = p.filled = false, p.clut_slot = g_clut_slot;
++    p.cluts = g_clut_total, p.uploads = p.idle_uploads = 0;
++    g_mix_memory.clear();
+     g_mix_open = scene;
+     hw::live_memory_replaced();  // the kept work starts from memory alone, not from what the card's pictures happen to hold
+ }
+ void mix_close(int scene) {
+     if (g_mix_open != scene || g_mix_paused) return;
+     mix_settle();
++    mix_find_idle(g_mix[scene]);
+     g_mix[scene].ready = true;
+     g_mix_open = -1;
+ }
+@@ -7206,7 +7317,9 @@
+     for (std::size_t i = 0; i < p.used; ++i) hw::mix_blend(pass, *p.parts[i].card);
+     wgpuComputePassEncoderEnd(pass);
+     wgpuComputePassEncoderRelease(pass);
+-    for (std::size_t i = 0; i < p.used; ++i) mix_encode(enc, p.parts[i]);
++    // The palettes the picture loaded are still in their slots, unless so many came after them that the slots went round
++    const bool palettes = g_clut_total - p.cluts + 16 >= kClutSlots;
++    for (std::size_t i = 0; i < p.used; ++i) mix_encode(enc, p.parts[i], palettes);
+     const WGPUCommandBuffer cmd = wgpuCommandEncoderFinish(enc, nullptr);
+     wgpuCommandEncoderRelease(enc);
+     return cmd;
+@@ -7249,7 +7362,7 @@
+             for (const Command &c : p.parts[i].commands) painter += c.pipeline == kRaster, decode += c.pipeline == kDecode;
+             for (const std::uint32_t o : hw::mix_origins(*p.parts[i].card)) ++vertices, moved += o >> 31;
+         }
+-        std::fprintf(stderr, "[interp] mezcla en la placa: %zu envios, %zu vertices (%zu con origen), %zu lotes del pintor, %zu decode\n", p.used, vertices, moved, painter, decode);
++        std::fprintf(stderr, "[interp] mezcla en la placa: %zu envios, %zu vertices (%zu con origen), %zu lotes del pintor, %zu decode, %zu de %zu subidas sin repetir\n", p.used, vertices, moved, painter, decode, p.idle_uploads, p.uploads);
+     }
+     return true;
+ }
+diff --git a/runtime/src/gs/gpu/hwdraw.cpp b/runtime/src/gs/gpu/hwdraw.cpp
+--- a/runtime/src/gs/gpu/hwdraw.cpp
++++ b/runtime/src/gs/gpu/hwdraw.cpp
+@@ -4993,6 +4993,11 @@
+ // Off by default: on an Intel laptop it saved no measurable time.
+ bool g_mix_again = false;  // live_encode encodes kept work
+ int g_mix_reach = 0;       // LiveBatch::reach of that work
++const std::uint32_t *g_mix_before = nullptr;  // of each of its compute commands: how many are encoded before it
++std::uint32_t g_mix_commands = 0;
++static bool mix_follows(std::uint32_t from, std::uint32_t to, std::uint32_t upto) {  // nothing is encoded between these two points of kept work
++    return g_mix_again && to <= upto && g_mix_before[std::min(from, g_mix_commands)] == g_mix_before[std::min(to, g_mix_commands)];
++}
+ bool share_pass() { static const bool on = os::env("PS2_GPU_HW_SHARE") == "1"; return on; }  // read on first use, so switches.txt can set it
+ 
+ WGPUComputePassEncoder live_encode(WGPUCommandEncoder enc, std::uint32_t upto, WGPUComputePassEncoder pass) {
+@@ -5220,7 +5225,7 @@
+                     piece(first, at - first);
+                 }
+             }
+-            if (g_merge_passes && LV.cursor < LV.ops.size() && LV.ops[LV.cursor].kind == LOp::Draw && LV.ops[LV.cursor].g == op.g && LV.ops[LV.cursor].src == op.src && LV.ops[LV.cursor].after == cur_op->after) {
++            if (g_merge_passes && LV.cursor < LV.ops.size() && LV.ops[LV.cursor].kind == LOp::Draw && LV.ops[LV.cursor].g == op.g && LV.ops[LV.cursor].src == op.src && (LV.ops[LV.cursor].after == cur_op->after || mix_follows(cur_op->after, LV.ops[LV.cursor].after, upto))) {
+                 cur_op = &LV.ops[LV.cursor++];
+                 continue;
+             }
+@@ -5447,8 +5452,8 @@
+     wgpuComputePassEncoderSetBindGroup(pass, 0, m.mix_group, 0, nullptr);
+     wgpuComputePassEncoderDispatchWorkgroups(pass, static_cast<std::uint32_t>((m.vertices.size() + 63) / 64), 1, 1);
+ }
+-void mix_enter(MixSub &m, int reach) {
+-    g_mix_reach = reach;
++void mix_enter(MixSub &m, int reach, const std::uint32_t *before, std::uint32_t commands) {
++    g_mix_reach = reach, g_mix_before = before, g_mix_commands = commands;
+     mix_swap_work(m);
+     mix_swap_buffers(m);
+     std::swap(live::LV.vbuf, m.mixed);
+diff --git a/runtime/src/gs/gpu/hwdraw.hpp b/runtime/src/gs/gpu/hwdraw.hpp
+--- a/runtime/src/gs/gpu/hwdraw.hpp
++++ b/runtime/src/gs/gpu/hwdraw.hpp
+@@ -150,7 +150,8 @@
+ void mix_upload(MixSub &m, const std::uint32_t *deltas);  // 12 words per vertex of the submit (any thread)
+ void mix_rest(float rest);                      // how far back every vertex goes: 0 the later picture, 1 the earlier one
+ void mix_blend(WGPUComputePassEncoder pass, MixSub &m);
+-void mix_enter(MixSub &m, int reach);                      // live_before/live_encode then speak of this work
++// live_before/live_encode then speak of this work. before[i]: how many of the submit's compute commands ahead of the i-th are encoded (`commands` + 1 of them)
++void mix_enter(MixSub &m, int reach, const std::uint32_t *before, std::uint32_t commands);
+ void mix_leave(MixSub &m);
+ void mix_submitted();
+ // PS2_GPU_HW_TIME=1: the window thread's time in wgpu's finish and submit, split by submits with and without card work. live_clock is 0 when the switch is off.

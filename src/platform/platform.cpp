@@ -1,9 +1,14 @@
 #include "platform.hpp"
 
 #include <SDL3/SDL.h>
+#ifdef __ANDROID__
+#include "android.hpp"
+#endif
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
+#include <cstdio>
 #include <mutex>
 #include <set>
 #include <stdexcept>
@@ -100,6 +105,9 @@ struct Window::Impl {
     bool resized = false, typing = false, keyboard_p2 = false;
     std::vector<std::pair<SDL_Scancode, Bit>> keys{std::begin(kKeys), std::end(kKeys)};
     std::string typed;
+#ifdef __ANDROID__
+    std::uint64_t enter_until = 0;  // el Enter del teclado en pantalla baja y sube en el mismo instante: se sostiene un poco para que el juego lo vea
+#endif
     SDL_MetalView metal = nullptr;
 
     void open(SDL_JoystickID id) {
@@ -141,6 +149,9 @@ struct Window::Impl {
                                                                     {SDL_SCANCODE_ESCAPE, kCircle}};
                 for (const auto &[from, to] : kTyping)
                     if (keys[from]) p.buttons |= bit(to);
+#ifdef __ANDROID__
+                if (SDL_GetTicks() < enter_until) p.buttons |= bit(kCross);
+#endif
             } else if (port == keyboard && !(keyboard == 1 && typing)) {
                 const bool *keys = SDL_GetKeyboardState(nullptr);
                 const bool alt = keys[SDL_SCANCODE_LALT] || keys[SDL_SCANCODE_RALT];
@@ -152,12 +163,19 @@ struct Window::Impl {
                 if (x) p.axes[2] = x < 0 ? 0x00 : 0xFF;
                 if (y) p.axes[3] = y < 0 ? 0x00 : 0xFF;
             }
+#ifdef __ANDROID__
+            if (port == 0) android::touch(p);
+#endif
             state[port] = p;
         }
     }
 };
 
 Window::Window(const WindowOptions &o) : impl_(std::make_unique<Impl>()) {
+#ifdef __ANDROID__
+    SDL_SetHint(SDL_HINT_ORIENTATIONS, "LandscapeLeft LandscapeRight");  // si no, SDL deja girar la ventana con el telefono
+    SDL_SetHint(SDL_HINT_ANDROID_TRAP_BACK_BUTTON, "1");
+#endif
     if (!SDL_InitSubSystem(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) fail("no se puede iniciar SDL");
     SDL_WindowFlags flags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY;
     if (o.fullscreen) flags |= SDL_WINDOW_FULLSCREEN;
@@ -210,11 +228,11 @@ bool Window::poll() {
         case SDL_EVENT_KEY_DOWN:
             if (impl_->typing && e.key.scancode == SDL_SCANCODE_BACKSPACE) impl_->typed += '\b';  // también al repetir
             if (impl_->typing && e.key.scancode == SDL_SCANCODE_V && (e.key.mod & SDL_KMOD_CTRL) && !e.key.repeat) {
-                if (char *text = SDL_GetClipboardText()) {
-                    impl_->typed += text;
-                    SDL_free(text);
-                }
+                impl_->typed += copied_text();
             }
+#ifdef __ANDROID__
+            if (impl_->typing && (e.key.scancode == SDL_SCANCODE_RETURN || e.key.scancode == SDL_SCANCODE_KP_ENTER)) impl_->enter_until = SDL_GetTicks() + 100;
+#endif
             if (e.key.repeat) break;
             impl_->pressed.insert(e.key.scancode);
             if (e.key.scancode == SDL_SCANCODE_F11 || (e.key.scancode == SDL_SCANCODE_RETURN && (e.key.mod & SDL_KMOD_ALT)))
@@ -248,6 +266,13 @@ void Window::typing(bool on) {
     if (on == impl_->typing) return;
     impl_->typing = on;
     impl_->typed.clear();
+#ifdef __ANDROID__
+    // El teclado del telefono tapa la mitad de abajo: el sistema sube la imagen hasta que se vea esta parte, la del aviso que esta debajo del renglon de JOIN.
+    int w = 0, h = 0;
+    SDL_GetWindowSize(impl_->window, &w, &h);
+    const SDL_Rect visible{w / 4, h * 6 / 10, w / 2, h / 10};
+    if (on) SDL_SetTextInputArea(impl_->window, &visible, 0);
+#endif
     if (on) SDL_StartTextInput(impl_->window);
     else SDL_StopTextInput(impl_->window);
 }
@@ -257,10 +282,23 @@ bool Window::typing() const { return impl_->typing; }
 std::string Window::typed() { return std::exchange(impl_->typed, {}); }
 
 void copy_text(const std::string &text) { SDL_SetClipboardText(text.c_str()); }
+std::string copied_text() {
+    std::string out;
+    if (char *text = SDL_GetClipboardText()) {
+        out = text;
+        SDL_free(text);
+    }
+    return out;
+}
 
 void Window::size(std::uint32_t &width, std::uint32_t &height) const {
     int w = 0, h = 0;
     SDL_GetWindowSizeInPixels(impl_->window, &w, &h);
+#ifdef __ANDROID__
+    // La imagen del juego tiene 512x448: con 720 renglones alcanza, y el sistema la estira a toda la pantalla sin costo para la placa.
+    constexpr int kLines = 720;
+    if (h > kLines) w = (w * kLines / h + 4) / 8 * 8, h = kLines;
+#endif
     width = static_cast<std::uint32_t>(w), height = static_cast<std::uint32_t>(h);
 }
 
@@ -276,6 +314,10 @@ double Window::refresh_rate() const {
 NativeWindow Window::native() {
     NativeWindow n;
     const SDL_PropertiesID p = SDL_GetWindowProperties(impl_->window);
+#ifdef __ANDROID__
+    if (void *surface = SDL_GetPointerProperty(p, SDL_PROP_WINDOW_ANDROID_WINDOW_POINTER, nullptr)) n = {NativeWindow::android, nullptr, 0, surface};
+    return n;
+#endif
     if (void *hwnd = SDL_GetPointerProperty(p, SDL_PROP_WINDOW_WIN32_HWND_POINTER, nullptr)) {
         n = {NativeWindow::win32, SDL_GetPointerProperty(p, SDL_PROP_WINDOW_WIN32_INSTANCE_POINTER, nullptr), 0, hwnd};
     } else if (void *surface = SDL_GetPointerProperty(p, SDL_PROP_WINDOW_WAYLAND_SURFACE_POINTER, nullptr)) {
@@ -304,6 +346,11 @@ std::optional<std::filesystem::path> ask_for_iso(Window &window, const std::file
     auto answer = std::make_shared<Answer>();
     static const SDL_DialogFileFilter filters[] = {{"Imagen de disco (*.iso)", "iso"}, {"Todos los archivos", "*"}};
     const std::u8string where = folder.u8string();
+#ifdef __ANDROID__
+    constexpr int kFilters = 0;  // hay administradores de archivos que no conocen el tipo de una .iso y la dejan gris
+#else
+    constexpr int kFilters = 2;
+#endif
     SDL_ShowOpenFileDialog(
         [](void *data, const char *const *files, int) {
             const std::unique_ptr<std::shared_ptr<Answer>> a(static_cast<std::shared_ptr<Answer> *>(data));
@@ -311,13 +358,22 @@ std::optional<std::filesystem::path> ask_for_iso(Window &window, const std::file
             if (files && files[0]) (*a)->path = files[0];
             (*a)->done = true;
         },
-        new std::shared_ptr<Answer>(answer), window.sdl(), filters, 2, reinterpret_cast<const char *>(where.c_str()), false);
+        new std::shared_ptr<Answer>(answer), window.sdl(), kFilters ? filters : nullptr, kFilters, reinterpret_cast<const char *>(where.c_str()), false);
     for (;;) {
         const bool open = window.poll();
         {
             const std::lock_guard guard(answer->lock);
             if (answer->done) {
                 if (answer->path.empty()) return std::nullopt;
+#ifdef __ANDROID__
+                SDL_IOStream *stream = SDL_IOFromFile(answer->path.c_str(), "rb");  // content://...; queda abierto hasta que termina el programa
+                auto *file = stream ? static_cast<std::FILE *>(SDL_GetPointerProperty(SDL_GetIOProperties(stream), SDL_PROP_IOSTREAM_STDIO_FILE_POINTER, nullptr)) : nullptr;
+                if (!file) {
+                    std::fprintf(stderr, "[assets] no se pudo abrir lo elegido: %s\n", SDL_GetError());
+                    return std::nullopt;
+                }
+                return std::filesystem::path("fd:" + std::to_string(fileno(file)));
+#endif
                 return std::filesystem::path(std::u8string(answer->path.begin(), answer->path.end()));
             }
         }
@@ -333,6 +389,7 @@ void message(Window *window, bool error, const std::string &title, const std::st
 struct Audio::Impl {
     SDL_AudioStream *stream = nullptr;
     std::string why;
+    std::atomic<std::uint64_t> pushed{0}, dry{0};
 };
 
 Audio::Audio() : impl_(std::make_unique<Impl>()) {
@@ -345,8 +402,12 @@ bool Audio::ok() const { return impl_->stream && impl_->why.empty(); }
 const std::string &Audio::why() const { return impl_->why; }
 void Audio::push(const std::int16_t *samples, std::size_t frames) {
     // Con más de un cuarto de segundo en espera el juego viene adelantado (una carga): se descarta en vez de sumar retraso.
-    if (ok() && queued_ms() < 250) SDL_PutAudioStreamData(impl_->stream, samples, static_cast<int>(frames * 4));
+    if (!ok()) return;
+    const int waiting = SDL_GetAudioStreamQueued(impl_->stream);
+    if (impl_->pushed.fetch_add(1, std::memory_order_relaxed) && waiting <= 0) impl_->dry.fetch_add(1, std::memory_order_relaxed);
+    if (waiting / 4 / 48.0 < 250) SDL_PutAudioStreamData(impl_->stream, samples, static_cast<int>(frames * 4));
 }
+std::uint64_t Audio::dry() const { return impl_->dry.load(std::memory_order_relaxed); }
 double Audio::queued_ms() const { return ok() ? SDL_GetAudioStreamQueued(impl_->stream) / 4 / 48.0 : 0.0; }
 
 double seconds() { return static_cast<double>(SDL_GetTicksNS()) * 1e-9; }
