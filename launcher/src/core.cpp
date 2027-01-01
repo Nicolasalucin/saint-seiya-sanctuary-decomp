@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstdlib>
 #include <fstream>
 #include <sstream>
 
@@ -67,20 +68,20 @@ bool installed(const fs::path &home) {
 }
 
 bool Options::operator==(const Options &o) const {
-    return fullscreen == o.fullscreen && wide == o.wide && scale == o.scale && sixty == o.sixty && fps_counter == o.fps_counter && audio_hd == o.audio_hd && light_particles == o.light_particles &&
-           textures == o.textures && mods == o.mods && keyboard_p2 == o.keyboard_p2 && renderer == o.renderer && keys == o.keys &&
-           armor_sheen == o.armor_sheen && armor_damage == o.armor_damage && blood == o.blood && card_mix == o.card_mix && sheen_percent == o.sheen_percent && damage_percent == o.damage_percent;
+    return fullscreen == o.fullscreen && wide == o.wide && scale == o.scale && sixty == o.sixty && fps_counter == o.fps_counter && audio_hd == o.audio_hd && particles == o.particles && saving == o.saving && goal == o.goal && skip_pictures == o.skip_pictures &&
+           textures == o.textures && mods == o.mods && keyboard_p2 == o.keyboard_p2 && renderer == o.renderer && steps == o.steps && keys == o.keys &&
+           armor_sheen == o.armor_sheen && armor_damage == o.armor_damage && blood == o.blood && bba_colors == o.bba_colors && sheen_percent == o.sheen_percent && damage_percent == o.damage_percent;
 }
 
-bool faithful(const Options &o) { return !o.armor_sheen && !o.armor_damage && !o.blood; }
+bool faithful(const Options &o) { return !o.armor_sheen && !o.armor_damage; }
 
 void choose_look(Options &o, bool improved) {
     if (improved == !faithful(o)) return;
-    // MOD-HOOK: lo que enciende «Mejorado». La sangre queda aparte: la elige el jugador.
-    constexpr int kSheen = 70, kDamage = 100;
+    // MOD-HOOK: lo que enciende «Mejorado».
+    constexpr int kSheen = 70, kDamage = 100, kBlood = 2;
     o.armor_sheen = o.armor_damage = improved;
     if (improved) o.sheen_percent = kSheen, o.damage_percent = kDamage;
-    else o.blood = false;
+    o.blood = improved ? kBlood : 0;
 }
 
 namespace {
@@ -130,21 +131,39 @@ std::string yes_no(bool b) { return b ? "si" : "no"; }
 
 }  // namespace
 
+Advice read_advice(const std::string &text, const std::string &saving_now) {
+    Advice a;
+    for (const auto &[key, value] : entries(text)) {
+        if (key == "sugerido" && (value == "medio" || value == "maximo")) a.saving = value;
+        if (key == "imagenes") a.pictures = std::clamp(std::atoi(value.c_str()), 0, 999);
+    }
+    if (saving_now == "no" || saving_now == "maximo" || saving_now == a.saving) a = {};
+    return a;
+}
+
 // Lo que no se reconoce (clave o valor) se ignora y queda el valor de fábrica.
 // MOD-HOOK: claves y valores del ini que entiende el launcher; una opción nueva va acá, en write_options y en Options::operator==.
 Options read_options(const std::string &ini) {
     Options o;
     for (const auto &[key, value] : entries(ini)) {
         if (key == "pantalla" && (value == "completa" || value == "ventana")) o.fullscreen = value == "completa";
-        else if (key == "aspecto" && (value == "16:9" || value == "4:3")) o.wide = value == "16:9";
+        else if (key == "aspecto" && (value == "16:9" || value == "auto" || value == "4:3")) o.wide = value != "4:3";
         else if (key == "escala" && (value == "1x" || value == "1.5x" || value == "2x" || value == "3x" || value == "4x")) o.scale = value;
         else if (key == "interpolacion" && (value == "si" || value == "no")) o.sixty = value == "si";
-        else if (key == "graficos" && (value == "auto" || value == "vulkan" || value == "dx12" || value == "opengl" || value == "gdi" || value == "gl1")) o.renderer = value;
-        else if ((key == "contador_fps" || key == "audio_hd" || key == "efectos_ligeros" || key == "teclado_2p") && (value == "si" || value == "no"))
-            (key == "contador_fps" ? o.fps_counter : key == "audio_hd" ? o.audio_hd : key == "efectos_ligeros" ? o.light_particles : o.keyboard_p2) = value == "si";
-        else if ((key == "brillo_armaduras" || key == "danio_armaduras" || key == "sangre") && (value == "si" || value == "no"))
-            (key == "brillo_armaduras" ? o.armor_sheen : key == "danio_armaduras" ? o.armor_damage : o.blood) = value == "si";
-        else if (key == "mezcla_en_placa" && (value == "si" || value == "no")) o.card_mix = value == "si";
+        else if (key == "graficos" && (value == "auto" || value == "vulkan" || value == "dx12" || value == "opengl" || value == "gl2" || value == "gdi" || value == "gl1")) o.renderer = value == "gdi" ? "gl1" : value;  // gdi: de cuando dibujaba el procesador
+        else if (key == "frecuencia" && (value == "auto" || value == "50" || value == "60")) o.steps = value;
+        else if ((key == "contador_fps" || key == "audio_hd" || key == "teclado_2p") && (value == "si" || value == "no"))
+            (key == "contador_fps" ? o.fps_counter : key == "audio_hd" ? o.audio_hd : o.keyboard_p2) = value == "si";
+        else if (key == "particulas" && (value == "auto" || value == "todas" || value == "menos" || value == "pocas")) o.particles = value;
+        else if (key == "ahorro" && (value == "auto" || value == "no" || value == "medio" || value == "maximo")) o.saving = value;
+        else if (key == "fps_objetivo" && (value == "auto" || value == "60" || value == "50" || value == "25")) o.goal = value;
+        else if (key == "saltar_imagenes" && (value == "auto" || value == "no")) o.skip_pictures = value == "auto";
+        else if (key == "efectos_ligeros" && (value == "si" || value == "no")) o.particles = value == "si" ? "menos" : "auto";  // como se llamaba antes
+        else if ((key == "brillo_armaduras" || key == "danio_armaduras") && (value == "si" || value == "no"))
+            (key == "brillo_armaduras" ? o.armor_sheen : o.armor_damage) = value == "si";
+        else if (key == "sangre" && (value == "0" || value == "1" || value == "2")) o.blood = value[0] - '0';
+        else if (key == "sangre" && (value == "no" || value == "si" || value == "sí")) o.blood = value == "no" ? 0 : 2;  // como se guardaba antes
+        else if (key == "bba_colores" && (value == "si" || value == "no")) o.bba_colors = value == "si";
         else if ((key == "brillo_intensidad" || key == "danio_intensidad") && !value.empty() && value.size() <= 3 && value.find_first_not_of("0123456789") == std::string::npos && std::stoi(value) <= kMaxLookPercent)
             (key == "brillo_intensidad" ? o.sheen_percent : o.damage_percent) = std::stoi(value);
         else if (key.rfind("tecla_", 0) == 0 && find_button(key.substr(6)) && !value.empty()) o.keys[key.substr(6)] = value;
@@ -166,7 +185,7 @@ std::vector<std::string> mod_folders(const fs::path &home) {
     for (fs::directory_iterator it(home / "mods", error), end; !error && it != end; it.increment(error)) {
         std::error_code bad;
         const std::string name = utf8(it->path().filename());
-        if (it->is_directory(bad) && !name.empty() && name[0] != '.' && name.find(',') == std::string::npos && !fs::exists(it->path() / mods::kManifest, bad)) out.push_back(name);
+        if (it->is_directory(bad) && !name.empty() && name[0] != '.' && name.find(',') == std::string::npos && mods::manifest_file(it->path()).empty()) out.push_back(name);
     }
     std::sort(out.begin(), out.end(), [](const std::string &a, const std::string &b) { return lower(a) < lower(b); });
     return out;
@@ -246,16 +265,20 @@ std::string write_options(const std::string &ini, const Options &o, const std::v
         if (o.sixty) set.emplace_back("limite_fps", "60");
     }
     if (o.renderer != was.renderer) set.emplace_back("graficos", o.renderer);
+    if (o.steps != was.steps) set.emplace_back("frecuencia", o.steps);
     if (o.fps_counter != was.fps_counter) set.emplace_back("contador_fps", yes_no(o.fps_counter));
     if (o.audio_hd != was.audio_hd) set.emplace_back("audio_hd", yes_no(o.audio_hd));
-    if (o.light_particles != was.light_particles) set.emplace_back("efectos_ligeros", yes_no(o.light_particles));
+    if (o.particles != was.particles) set.emplace_back("particulas", o.particles);
+    if (o.goal != was.goal) set.emplace_back("fps_objetivo", o.goal);
+    if (o.saving != was.saving) set.emplace_back("ahorro", o.saving);
+    if (o.skip_pictures != was.skip_pictures) set.emplace_back("saltar_imagenes", o.skip_pictures ? "auto" : "no");
     if (o.keyboard_p2 != was.keyboard_p2) set.emplace_back("teclado_2p", yes_no(o.keyboard_p2));
     if (o.armor_sheen != was.armor_sheen) set.emplace_back("brillo_armaduras", yes_no(o.armor_sheen));
     if (o.sheen_percent != was.sheen_percent) set.emplace_back("brillo_intensidad", std::to_string(o.sheen_percent));
     if (o.armor_damage != was.armor_damage) set.emplace_back("danio_armaduras", yes_no(o.armor_damage));
     if (o.damage_percent != was.damage_percent) set.emplace_back("danio_intensidad", std::to_string(o.damage_percent));
-    if (o.blood != was.blood) set.emplace_back("sangre", yes_no(o.blood));
-    if (o.card_mix != was.card_mix) set.emplace_back("mezcla_en_placa", yes_no(o.card_mix));
+    if (o.blood != was.blood) set.emplace_back("sangre", std::to_string(o.blood));
+    if (o.bba_colors != was.bba_colors) set.emplace_back("bba_colores", yes_no(o.bba_colors));
     std::string names;
     for (const std::string &name : active_mods(o, folders)) names += (names.empty() ? "" : ", ") + name;
     set.emplace_back("mods", names);

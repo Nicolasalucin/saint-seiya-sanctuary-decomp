@@ -420,6 +420,10 @@ Task hud_clock_place_hidden_001C6D50(Guest &g) {
     co_return result;
 }
 
+// Los cuadros por segundo con los que cuenta el reloj de la ronda. El paso de tiempo ya viene en sesentavos de segundo (2,4 a 50 Hz y 2,0 a 60), y el original lo divide otra vez por los cuadros del modo de
+// video: por segundo descuenta 0,6 a 50 Hz y 0,5 a 60, y una ronda de 90 duraba 180 s en lugar de 150 (F-0277). A 60 Hz se cuenta con los 50 del disco; a 50 Hz es la cuenta del original.
+Float clock_rate(Float of_video) { return ps2::g_options.sixty ? Float{f32(50.0f)} : of_video; }
+
 // hud_clock_update_digits_001C6790(a0 = reloj_combate): un cuadro del reloj: descuenta el tiempo si anda, lo hace desaparecer o aparecer de a poco y, si cambio el segundo, elige las dos cifras.
 // Parado no descuenta, pero sigue sumando en transcurridos.
 // MOD-HOOK: que tan rapido corre: dato::reloj_velocidad (0 lo detiene). No baja de 1 segundo: ahi hud_clock_expired_001C6D00 dice que se acabo. Lo mas que muestra: kMost. El tiempo del comienzo lo pone
@@ -440,7 +444,7 @@ Task hud_clock_update_digits_001C6790(Guest &g) {
         const Result rate = co_await g.invoke(fn::video_mode_frames_per_second_00352790, 0x001C6920u);
         result = rate.v0;
         const Float speed = g.read_float(dato::reloj_velocidad);
-        const Float spent = g.mul(speed, g.mul(g.div(clean::kOne, rate.f0), step));
+        const Float spent = g.mul(speed, g.mul(g.div(clean::kOne, clock_rate(rate.f0)), step));
         g.cycles(10);
         if ((clock.flags() & Clock::kStopped) != 0u) {
             const Float total = g.add(g.read_float(elapsed), spent);

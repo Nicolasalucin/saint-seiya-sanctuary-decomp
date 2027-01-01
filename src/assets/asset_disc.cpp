@@ -16,6 +16,7 @@
 #include <mutex>
 #include <set>
 #include <sstream>
+#include <system_error>
 #include <thread>
 
 namespace assets {
@@ -345,7 +346,10 @@ AssetDisc::AssetDisc(const fs::path &folder, const Replacements &first) : impl_(
             mods.erase(found);
         }
         f.now = fs::file_size(f.path, error);
-        if (error) throw Error("falta " + utf8(f.path) + ": borrá la carpeta assets (guardá mods/) y volvé a instalar");
+        // En un teléfono viejo la memoria compartida contesta mal por un momento (un Galaxy J2 Prime dijo que faltaba un archivo que estaba): se pregunta de nuevo antes de creerle.
+        for (int again = 0; error && again < 10; ++again) std::this_thread::sleep_for(std::chrono::milliseconds(50)), f.now = fs::file_size(f.path, error);
+        if (error == std::errc::no_such_file_or_directory) throw Error("falta " + utf8(f.path) + ": borrá la carpeta assets (guardá mods/) y volvé a instalar");
+        if (error) throw Error("no se puede leer " + utf8(f.path) + " (" + error.message() + "): cerrá el juego y volvé a abrirlo");
         if (f.now > kMostFile) throw Error(utf8(f.path) + ": demasiado grande (más de 1 GB)");
         ++d.files;
         if (!mod && f.now == f.size) continue;

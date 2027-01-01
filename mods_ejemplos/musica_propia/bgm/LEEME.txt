@@ -1,0 +1,6 @@
+Poné acá tus temas: .ogg (Vorbis), .flac o .wav. Con eso alcanza: cada archivo aparece con su nombre en la franja de la selección de escenario.
+
+Para elegir el título, el orden, dónde vuelve a empezar y el volumen, copiá tracks_ejemplo.json como tracks.json y cambiá los datos. Con tracks.json
+aparecen solo las pistas que nombra.
+
+La guía está en docs/NATIVE_MODS_GUIDE.md, sección 6. Antes de publicar el mod, que la música sea tuya o tenga una licencia que lo permita.

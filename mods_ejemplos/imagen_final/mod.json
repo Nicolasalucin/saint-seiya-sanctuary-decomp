@@ -1,0 +1,13 @@
+{
+  "id": "imagen_final",
+  "name": "Imagen final",
+  "version": "1.0.0",
+  "author": "Tu nombre",
+  "description": "Un halo suave en lo que más brilla y un poco más de contraste y de color, sin escribir ningún sombreador.",
+  "category": "graphics",
+  "priority": 100,
+  "features": [
+    "graphics"
+  ],
+  "conflict_group": "imagen_final"
+}

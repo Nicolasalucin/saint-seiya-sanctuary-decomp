@@ -229,7 +229,7 @@ std::vector<std::int16_t> resample(const std::vector<std::int16_t> &in, std::uin
             weight += w;
             if (k >= 0 && k < size) sum += w * in[static_cast<std::size_t>(k)];
         }
-        out[i] = static_cast<std::int16_t>(std::clamp<long>(std::lround(sum / weight), -32768, 32767));
+        out[i] = static_cast<std::int16_t>(std::clamp<std::int64_t>(std::llround(sum / weight), -32768, 32767));
     }
     return out;
 }

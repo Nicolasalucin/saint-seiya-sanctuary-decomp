@@ -5,8 +5,9 @@ Uso:  python tools/run/iop_native.py <salida.cpp> <grupo>=<modulo.IRX>[,<modulo.
 
 La salida es codigo derivado de los modulos del juego del usuario: se genera en su PC, junto al runtime, y no se versiona.
 Cada funcion del modulo queda como una funcion de C++ con los mismos bloques, la misma cuenta de ciclos y los mismos accesos a
-memoria que el interprete (runtime/src/iop/cpu.cpp). Lo que no se puede traducir (llamadas al sistema, COP0, bibliotecas del
-sistema, registros de hardware) sale al interprete, que ejecuta esa instruccion y vuelve a entrar.
+memoria que el interprete (runtime/src/iop/cpu.cpp). Las bibliotecas del sistema y los registros de hardware de HARDWARE se
+atienden desde aca (SYSTEM, HLOAD, HSTORE). Lo que no se puede traducir (syscall, COP0, otro registro de hardware) sale al
+interprete, que ejecuta esa instruccion y vuelve a entrar.
 """
 import struct
 import sys
@@ -48,6 +49,17 @@ def fnv(data):
     return h
 
 
+# Instrucciones que en el juego tocan siempre un registro de hardware (direccion adentro del modulo), contadas del arranque a la pelea: se hacen sin
+# salir al interprete (HLOAD, HSTORE). Una que falte, o un modulo de otra edicion, anda igual: sale, como todas las demas.
+HARDWARE = {
+    'libsd': (0x130, 0x1D4, 0x204, 0x234, 0x264, 0x294, 0x2C4, 0x2F4, 0x324, 0x610, 0x63C, 0xC14, 0xF68, 0xF88, 0xFFC, 0x1040, 0x10A0, 0x1114, 0x1574, 0x1594,
+              0x15D0, 0x1614, 0x1660, 0x167C, 0x16A0, 0x17E0, 0x1EA8, 0x1EBC, 0x1F08, 0x1F34, 0x1F94, 0x200C, 0x2080, 0x220C, 0x2220, 0x223C, 0x2290, 0x22C4,
+              0x2390, 0x2834, 0x285C, 0x2884, 0x2AA8, 0x2BA0, 0x2BDC, 0x2D38, 0x2D74, 0x2DB8, 0x2DFC, 0x36B8, 0x3710, 0x373C, 0x37CC, 0x37E4, 0x3AF4, 0x3B98,
+              0x3BE8, 0x4058, 0x409C, 0x40D0, 0x414C, 0x4178, 0x4244, 0x4284, 0x42C0, 0x4454),
+    'sio2man': (0x8, 0x1C, 0x30, 0x48, 0x78, 0xA4, 0xBC, 0xE8, 0x148, 0x158, 0x16C, 0x180),
+}
+
+
 class Module:
     def __init__(self, path, group):
         self.group = group
@@ -68,6 +80,7 @@ class Module:
                 load = (u32(ph + 4), u32(ph + 16))
         off, size = load
         self.hash = fnv(d[off:off + size])
+        self.hardware = set(HARDWARE.get(self.tag, ()))
         self.size = size
         self.entry = u32(iopmod + 4)
         self.text = u32(iopmod + 12)
@@ -184,6 +197,7 @@ class Module:
 
     def plain(self, i, left, pc, npc):
         """una instruccion que no salta; `left` = las del bloque que faltan contando esta"""
+        direct = i * 4 in self.hardware
         w, op = self.words[i], decode(self.words[i])
         rs, rt, rd, sa = (w >> 21) & 31, (w >> 16) & 31, (w >> 11) & 31, (w >> 6) & 31
         r = lambda n: f'r[{n}]' if n else '0u'
@@ -228,10 +242,12 @@ class Module:
         loads = {'lb': 'std::int8_t', 'lbu': 'std::uint8_t', 'lh': 'std::int16_t', 'lhu': 'std::uint16_t', 'lw': 'std::uint32_t'}
         if op in loads:
             out = f'r[{rt}] = U(std::int32_t(v));' if op in ('lb', 'lh') else f'r[{rt}] = v;'
+            if direct:
+                return f'HLOAD({loads[op]}, {a}, {left}, {npc}, {give}, {out if rt else "(void)v;"});'
             return f'{{ LOAD({loads[op]}, {a}, {give}); {out if rt else "(void)v;"} }}'
         stores = {'sb': 'std::uint8_t', 'sh': 'std::uint16_t', 'sw': 'std::uint32_t'}
         if op in stores:
-            return f'STORE({stores[op]}, {a}, {r(rt)}, {give});'
+            return f'{"HSTORE" if direct else "STORE"}({stores[op]}, {a}, {r(rt)}, {give}{f", {left}, {npc}" if direct else ""});'
         if op in ('lwl', 'lwr'):
             return f'{{ const std::uint32_t a = {a}; LOAD(std::uint32_t, a & ~3u, {give}); {f"r[{rt}] = {op}_(a, v, r[{rt}]);" if rt else "(void)v;"} }}'
         if op in ('swl', 'swr'):
@@ -244,6 +260,7 @@ class Module:
         lines = [f'L_{at:X}:']
         if end == 'stub':
             i = at // 4
+            lines.append(f'    if ((S[{i}] >> 26) == kHleOpcode) SYSTEM({k}, S[{i}], 0x{at:X}u);')
             lines.append(f'    if ((S[{i}] >> 26) != 2u || S[{i + 1}]) OUT(B + 0x{at:X}u, kStep);')
             lines.append(f'    HEAD({k}, 2, 0x{at:X}u);')
             lines.append(f'    JUMP((S[{i}] & 0x3FFFFFFu) << 2);')
@@ -303,11 +320,11 @@ class Module:
         out = [f'// {self.tag}: {len(self.func)} funciones, {len(self.order)} bloques', f'namespace {self.tag} {{', 'namespace {',
                f'std::uint32_t B, S[{len(self.words)}];', f'std::uint64_t E[{len(self.order)}];',
                f'extern const Block kBlocks[{len(self.order)}];', '']
-        out += [f'void f_{f:X}(Cpu &__restrict c, std::int64_t budget, std::uint32_t k);' for f in sorted(self.func)]
+        out += [f'void f_{f:X}(Cpu &__restrict c, Budget budget, std::uint32_t k);' for f in sorted(self.func)]
         out.append('')
         for f in sorted(self.func):
             blocks = self.func[f]
-            out.append(f'void f_{f:X}(Cpu &__restrict c, std::int64_t budget, std::uint32_t k) {{')
+            out.append(f'void f_{f:X}(Cpu &__restrict c, Budget budget, std::uint32_t k) {{')
             out.append('    std::uint32_t *const r = c.r;')
             if len(blocks) > 1:
                 out.append('    switch (k) {')
@@ -416,7 +433,41 @@ inline std::uint32_t swr_(std::uint32_t a, std::uint32_t mem, std::uint32_t rt) 
         std::memcpy(g_ram + q_, &v_, sizeof v_); \
         if (code_) [[unlikely]] ++g_epoch; \
     } while (0)
+// Una funcion de las bibliotecas del sistema, que son C++: lo mismo que hace el interprete (op_hle), un ciclo, y se sigue en r31
+#define SYSTEM(k, word, at) \
+    do { \
+        if (budget < 1 || !g_direct) [[unlikely]] OUT(B + (at), kStep); \
+        if (E[k] != g_epoch && !check(B, S, E, kBlocks[k], k)) [[unlikely]] OUT(B + (at), kBlock); \
+        budget -= 1; \
+        system_call(c, (word) & 0x03FFFFFFu); \
+        if (g_after != kGoOn) [[unlikely]] { leave(c, c.pc, c.npc, budget, g_after); return; } \
+        JUMP(c.pc); \
+    } while (0)
+// Los lugares de HARDWARE (mas abajo): ahi el juego siempre toca un registro, y se lo toca desde aca (native.hpp, hardware_load)
+#define HARDWARE_DONE(left) if (g_after != kGoOn) [[unlikely]] { leave(c, c.pc, c.npc, budget + (left) - 1, g_after); return; }
+#define HLOAD(type, where, left, npc, give, out) \
+    do { \
+        const std::uint32_t a_ = (where), p_ = phys(a_); \
+        if (p_ < 0x00800000u) [[unlikely]] { \
+            type v; \
+            std::memcpy(&v, g_ram + (p_ & (kRamSize - 1)), sizeof v); \
+            out \
+            break; \
+        } \
+        if (!g_direct) [[unlikely]] give; \
+        const type v = static_cast<type>(hardware_load(c, a_, sizeof(type), npc)); \
+        out \
+        HARDWARE_DONE(left) \
+    } while (0)
+#define HSTORE(type, where, value, give, left, npc) \
+    do { \
+        const std::uint32_t a_ = (where); \
+        if (phys(a_) < 0x00800000u || !g_direct) [[unlikely]] { STORE(type, a_, value, give); break; } \
+        hardware_store(c, a_, static_cast<type>(value), sizeof(type), npc); \
+        HARDWARE_DONE(left) \
+    } while (0)
 '''
+
 
 
 def main():

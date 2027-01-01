@@ -1,0 +1,6 @@
+{
+  "attacks": [
+    {"character": 0, "color": "#ff3030", "core": "#fff0d0", "dark": "#200000"},
+    {"character": 3, "attack": 1, "color": "#40ffb0", "strength": 60}
+  ]
+}

@@ -143,9 +143,9 @@ fs::path usable_gs_shader(const SetupOptions &options, const std::vector<fs::pat
                 refuse(file, code ? "esta vacio" : why);
                 continue;
             }
-            // La marca de "probado" depende del contenido del archivo, el backend y la version de mods: si cambia uno, se repite la prueba.
+            // La marca de "probado" depende del contenido del archivo, el backend y la version del juego: si cambia uno, se repite la prueba.
             char name[80];
-            std::snprintf(name, sizeof name, "%016llx-%s-%s.ok", static_cast<unsigned long long>(mods::file_sum(file)), platform::backend_name(options.backend), mods::kModsVersion);
+            std::snprintf(name, sizeof name, "%016llx-%s-%s.ok", static_cast<unsigned long long>(mods::file_sum(file)), platform::backend_name(options.backend), mods::kReleaseName);
             std::error_code error;
             if (!fs::is_regular_file(cache / name, error)) {
                 fs::create_directories(cache, error);

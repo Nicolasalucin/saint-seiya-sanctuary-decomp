@@ -17,7 +17,6 @@ import android.widget.TextView;
 
 import java.util.HashMap;
 import java.util.Map;
-import java.util.function.IntConsumer;
 
 /** El menú del teléfono: las secciones a la izquierda y las opciones a la derecha. Se maneja con el dedo o con la cruceta de un mando. */
 final class Panel extends FrameLayout {
@@ -136,6 +135,8 @@ final class Panel extends FrameLayout {
             final int igual = renglon.indexOf('=');
             if (igual > 0 && !renglon.startsWith("#")) out.put(renglon.substring(0, igual).trim(), renglon.substring(igual + 1).trim());
         }
+        // Con `auto` decide el programa: queda marcado lo que rige.
+        if ("auto".equals(out.get("frecuencia"))) out.put("frecuencia", "50");
         return out;
     }
 
@@ -150,27 +151,36 @@ final class Panel extends FrameLayout {
                 encabeza("Juego", "Mientras este menú está abierto el juego espera, salvo en una partida ONLINE.");
                 accion("Volver al juego", "También con el botón o el gesto de atrás.", "Volver", juego::cierraMenu);
                 accion("Reiniciar", "Cierra y vuelve a abrir el juego. Lo que guardaste en la tarjeta de memoria queda.", "Reiniciar", juego::reinicia);
+                if (ModoJuego.sirve()) marca("Modo juego", "Para teléfonos con poca memoria: cierra lo que las demás aplicaciones dejaron andando y le da paso primero al juego. " + ModoJuego.AVISO,
+                    new String[] {"Sí", "No"}, juego.modo().prendido() ? 0 : 1, i -> juego.modo().prende(i == 0));
                 accion("Salir", "Cierra el juego del todo.", "Salir", juego::sale);
                 break;
             case 1:
                 encabeza("Imagen", "Se ven al momento.");
                 elige("Fluidez", "60 FPS suma imágenes entre las del juego, que sigue a su velocidad. Original muestra solo las suyas (30 como mucho) y responde antes. Con 60 pasos y en ONLINE va siempre Original.", o, "interpolacion",
                     new String[] {"60 FPS", "Original"}, new String[] {"si", "no"}, false);
+                elige("FPS objetivo", "Automático busca 60 y, si el teléfono no llega, en la pelea baja a 25 parejas, una cada dos pasos del juego; vuelve a subir cuando sobra. 25 es lo que menos gasta. Los menús y las cargas no se frenan. El juego va siempre a la misma velocidad.", o, "fps_objetivo",
+                    new String[] {"Automático", "60", "50", "25"}, new String[] {"auto", "60", "50", "25"}, false);
                 elige("Pasos por segundo", "50 es lo del disco europeo. Con 60 el juego va a la misma velocidad y contesta antes, sin imágenes agregadas. ONLINE va siempre a 60. Vale al reiniciar el juego.", o,
                     "frecuencia", new String[] {"50", "60"}, new String[] {"50", "60"}, true);
-                elige("Proporción", "16:9 abre más el escenario; 4:3 es la de la consola. En ONLINE manda la de la sala.", o, "aspecto", new String[] {"16:9", "4:3"}, new String[] {"16:9", "4:3"}, false);
+                elige("Si el teléfono no llega", "Saltear imágenes: el juego sigue a su velocidad y muestra menos. Todas: las muestra todas y va en cámara lenta. En ONLINE van siempre todas. Vale al reiniciar el juego.", o,
+                    "saltar_imagenes", new String[] {"Saltear imágenes", "Todas"}, new String[] {"auto", "no"}, true);
+                elige("Ahorro", "Para un teléfono viejo. Medio achica la imagen a 3/4 (sin Vulkan) y dibuja menos partículas. Máximo la deja en la mitad, con pocas partículas y 25 imágenes por segundo. Automático lo elige según el teléfono. El juego va siempre a la misma velocidad. Vale al reiniciar el juego.", o,
+                    "ahorro", new String[] {"Automático", "No", "Medio", "Máximo"}, new String[] {"auto", "no", "medio", "maximo"}, true);
+                elige("Proporción", "16:9 abre más el escenario; 4:3 es la de la consola. Automática llena la pantalla del teléfono durante la pelea. En ONLINE manda la de la sala.", o, "aspecto", new String[] {"16:9", "Automática", "4:3"}, new String[] {"16:9", "auto", "4:3"}, false);
                 elige("Menús", "Cómo entran los menús del juego en 16:9.", o, "menus", new String[] {"Pantalla completa", "4:3 con bandas"}, new String[] {"completa", "clasico"}, false);
                 elige("Al agrandar", "Cómo se lleva la imagen a la pantalla.", o, "imagen", new String[] {"Nítida", "Suave", "Píxeles"}, new String[] {"nitida", "suave", "pixeles"}, false);
                 elige("Contador de FPS", "Arriba a la izquierda.", o, "contador_fps", new String[] {"Sí", "No"}, new String[] {"si", "no"}, false);
                 break;
             case 2:
-                encabeza("Gráficos mejorados", "Con los tres apagados el juego se ve como en la consola (PS2 fiel). Encendidos, el teléfono trabaja y se calienta más. Valen al reiniciar el juego.");
+                encabeza("Gráficos mejorados", "Con el daño y el brillo apagados el juego se ve como en la consola (PS2 fiel). Encendidos, el teléfono trabaja y se calienta más. Valen al reiniciar el juego.");
                 elige("Daño en las armaduras", "Desgaste, grietas, marcas de los golpes y pedazos que se sueltan.", o, "danio_armaduras", new String[] {"Sí", "No"}, new String[] {"si", "no"}, true);
                 elige("Cuánto daño", "", o, "danio_intensidad", new String[] {"Poco", "Medio", "Todo"}, new String[] {"35", "70", "100"}, true);
-                elige("Sangre", "La de los ataques que hacen sangrar.", o, "sangre", new String[] {"Sí", "No"}, new String[] {"si", "no"}, true);
+                elige("Sangre", "Heridas y gotas de sangre en los golpes fuertes, el Big Bang Attack y cuando la armadura está rota. Va con el daño o el brillo.", o, "sangre", new String[] {"No", "Sutil", "Intensa"}, new String[] {"0", "1", "2"}, true);
                 elige("Brillo de las armaduras", "Reflejo metálico.", o, "brillo_armaduras", new String[] {"Sí", "No"}, new String[] {"si", "no"}, true);
                 elige("Cuánto brillo", "", o, "brillo_intensidad", new String[] {"Poco", "Medio", "Todo"}, new String[] {"35", "70", "100"}, true);
-                elige("Efectos más livianos", "Menos polvo y escombros: ayuda si baja la fluidez.", o, "efectos_ligeros", new String[] {"Sí", "No"}, new String[] {"si", "no"}, true);
+                elige("Colores del Big Bang Attack", "La luz de cada ataque con el color de su personaje. Va con el brillo.", o, "bba_colores", new String[] {"Sí", "No"}, new String[] {"si", "no"}, true);
+                elige("Partículas", "Polvo, humo, chispas y resplandores. Automático: menos en teléfonos con poca memoria o una placa vieja, todas en el resto. No cambia la pelea ni ONLINE.", o, "particulas", new String[] {"Automático", "Todas", "Menos", "Pocas"}, new String[] {"auto", "todas", "menos", "pocas"}, true);
                 break;
             case 3:
                 encabeza("Controles", "Con un mando Bluetooth o USB conectado, los de la pantalla se esconden solos.");
@@ -187,7 +197,7 @@ final class Panel extends FrameLayout {
             case 5: mods(); break;
             default:
                 encabeza("ONLINE", "Se juega desde el menú del juego, contra otro teléfono o una PC con la misma versión, la misma edición del disco y los mismos mods.");
-                nota("Este teléfono en la red de tu casa: " + juego.direccion() + ":" + o.getOrDefault("online_puerto", "47201"));
+                nota("Este teléfono en la red de tu casa: " + juego.direccion() + ":" + (o.containsKey("online_puerto") ? o.get("online_puerto") : "47201"));
                 elige("Retraso", "Cuadros entre el botón y el golpe. Automático lo elige según la conexión.", o, "online_retraso", new String[] {"Automático", "2", "3", "4", "6"}, new String[] {"auto", "2", "3", "4", "6"}, true);
                 nota("La velocidad de la pelea es la misma en los dos lados. Los FPS de la pantalla los elige cada uno.");
                 break;
@@ -195,7 +205,7 @@ final class Panel extends FrameLayout {
     }
 
     private void mods() {
-        encabeza("Mods", "Carpetas o archivos .zip hechos para la versión de PC. Valen al reiniciar el juego. Por ahora, los que cambian texturas hacen ir lento al teléfono. En ONLINE los dos tienen que tener los mismos.");
+        encabeza("Mods", "Carpetas o archivos .zip hechos para la versión de PC. Valen al reiniciar el juego. En ONLINE los dos tienen que tener los mismos.");
         ficha(accion("Agregar un mod", "Elegí un .zip o la carpeta ya descomprimida; se copia adentro de la app.", "Un .zip", () -> juego.traeMod(false)), "Una carpeta", false, () -> juego.traeMod(true));
         int n = 0;
         for (String renglon : JuegoActivity.nativeMods("").split("\n")) {
@@ -269,7 +279,12 @@ final class Panel extends FrameLayout {
         donde.addView(b, m);
     }
 
-    private void marca(String titulo, String ayuda, String[] nombres, int cual, IntConsumer alElegir) {
+    /** java.util.function es de Android 7. */
+    private interface Numero {
+        void accept(int n);
+    }
+
+    private void marca(String titulo, String ayuda, String[] nombres, int cual, Numero alElegir) {
         final LinearLayout f = fila(titulo, ayuda);
         for (int i = 0; i < nombres.length; ++i) {
             final int n = i;
@@ -282,7 +297,7 @@ final class Panel extends FrameLayout {
 
     /** Una clave de saintseiya.ini. `despues`: vale al volver a abrir el juego. */
     private void elige(String titulo, String ayuda, Map<String, String> o, String clave, String[] nombres, String[] valores, boolean despues) {
-        final String ahora = o.getOrDefault(clave, "");
+        final String ahora = o.containsKey(clave) ? o.get(clave) : "";
         final LinearLayout f = fila(titulo, ayuda);
         for (int i = 0; i < nombres.length; ++i) {
             final String valor = valores[i];
@@ -309,7 +324,7 @@ final class Panel extends FrameLayout {
         return f;
     }
 
-    private void barra(String titulo, int desde, int hasta, int ahora, IntConsumer alMover) {
+    private void barra(String titulo, int desde, int hasta, int ahora, Numero alMover) {
         final LinearLayout f = fila(titulo, "");
         final TextView cuanto = texto(ahora + " %", ORO, 14, true);
         cuanto.setGravity(Gravity.CENTER);

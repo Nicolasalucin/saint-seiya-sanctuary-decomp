@@ -1,0 +1,4 @@
+{
+  "comentario": "parametros son los cuatro numeros que lee shaders/blit.wgsl en blit.user: aca, cuanto oscurece el borde y cuanto se enciende con un golpe",
+  "parametros": [0.35, 0.5, 0, 0]
+}

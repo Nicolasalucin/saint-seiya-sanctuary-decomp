@@ -269,6 +269,18 @@ Plan plan(const std::vector<GameFile> &game, const fs::path &folder, const std::
         std::vector<std::size_t> ranks;  // de cada picture.next
     };
     std::vector<Seen> seen;
+    std::map<std::pair<std::string, std::size_t>, std::array<std::pair<fs::path, std::size_t>, 3>> beside;  // archivo e imagen -> sus mapas, cada uno con el lugar de su mod
+    // La imagen del juego que nombra un PNG: por su archivo, o por su archivo y su numero.
+    const auto pictured = [&](const std::string &stem, std::size_t &index) -> const GameFile * {
+        index = 0;
+        if (const auto it = by_picture.find(stem); it != by_picture.end()) return it->second;
+        const Name m = split(stem);
+        if (m.ext.size() < 2 || m.ext.size() > 6 || !std::all_of(m.ext.begin() + 1, m.ext.end(), [](char c) { return c >= '0' && c <= '9'; })) return nullptr;
+        index = static_cast<std::size_t>(std::stoul(m.ext.substr(1)));
+        if (const auto tpl = by_picture.find(m.stem); tpl != by_picture.end()) return tpl->second;
+        const auto any = by_key.find(m.stem);
+        return any == by_key.end() ? nullptr : any->second;
+    };
     struct Shout {
         fs::path file;
         std::size_t rank;
@@ -290,8 +302,7 @@ Plan plan(const std::vector<GameFile> &game, const fs::path &folder, const std::
         }
         if (error) note(names[rank] + ": no se puede leer la carpeta entera (" + error.message() + ")");
         std::size_t used = 0;
-        std::error_code there;
-        const bool described = fs::is_regular_file(root / kManifest, there);  // con mod.json: carpetas por tipo y los archivos dañados se saltean
+        const bool described = !manifest_file(root).empty();  // con mod.json o mod.toml: carpetas por tipo y los archivos dañados se saltean
         const auto whole = [&](const std::string &key, const fs::path &path) {  // el archivo tal cual
             if (from.contains(key)) return;
             if (described)
@@ -308,7 +319,7 @@ Plan plan(const std::vector<GameFile> &game, const fs::path &folder, const std::
             std::string key = found;
             if (described) {
                 // MOD-HOOK: lo que un mod con mod.json trae y no reemplaza archivos del juego
-                if (key == kManifest || key == "voz_latina" || key.starts_with("shaders/") || key.starts_with("config/") || key.starts_with("plugins/") || key.starts_with("latino/")) continue;
+                if (key == kManifest || key == kManifestToml || key == "voz_latina" || key.starts_with("bgm/") || key.starts_with("shaders/") || key.starts_with("config/") || key.starts_with("plugins/") || key.starts_with("latino/")) continue;
                 if (!by_key.contains(key)) key = strip_kind(key);
             }
             for (const char *prefix : {"data/afsdata/", "assets/data/afsdata/"})
@@ -344,18 +355,19 @@ Plan plan(const std::vector<GameFile> &game, const fs::path &folder, const std::
                     }
                 }
             } else if (n.ext == ".png") {
-                const GameFile *file = nullptr;
                 std::size_t index = 0;
-                if (const auto it = by_picture.find(n.stem); it != by_picture.end()) {
-                    file = it->second;
-                } else if (const Name m = split(n.stem); m.ext.size() > 1 && m.ext.size() < 7 && std::all_of(m.ext.begin() + 1, m.ext.end(), [](char c) { return c >= '0' && c <= '9'; })) {
-                    index = static_cast<std::size_t>(std::stoul(m.ext.substr(1)));
-                    if (const auto tpl = by_picture.find(m.stem); tpl != by_picture.end()) file = tpl->second;
-                    else if (const auto any = by_key.find(m.stem); any != by_key.end()) file = any->second;
-                }
-                if (file) {
+                if (const GameFile *const file = pictured(n.stem, index)) {
                     if (const auto [at, fresh] = pictures.emplace(std::pair{lower(file->key), index}, seen.size()); fresh) seen.push_back({{file->key, index, file->path, path, {}}, rank, {}}), ++used;
                     else seen[at->second].picture.next.push_back(path), seen[at->second].ranks.push_back(rank);
+                    continue;
+                }
+                // MOD-HOOK: los mapas que acompañan a una imagen, por el final de su nombre. Una imagen del juego que se llama asi es antes ella misma.
+                static constexpr std::string_view kMaps[] = {"_m", "_r", "_e"};
+                const std::size_t size = n.stem.size();
+                const auto which = size < 3 ? std::end(kMaps) : std::find(std::begin(kMaps), std::end(kMaps), std::string_view(n.stem).substr(size - 2));
+                if (const GameFile *const file = which == std::end(kMaps) ? nullptr : pictured(n.stem.substr(0, size - 2), index)) {
+                    auto &map = beside[{lower(file->key), index}][static_cast<std::size_t>(which - std::begin(kMaps))];
+                    if (map.first.empty()) map = {path, rank}, ++used;
                     continue;
                 }
             } else if (n.ext == ".txt" || n.ext == ".md" || n.ext == ".ini" || n.ext == ".url" || n.ext == ".jpg") {
@@ -366,8 +378,13 @@ Plan plan(const std::vector<GameFile> &game, const fs::path &folder, const std::
         if (std::error_code bad; fs::is_regular_file(root / "VOZ_LATINA", bad)) used += fill_dub(by_sound, sounds, from, out.sounds, first);
         note(names[rank] + ": " + std::to_string(used) + " archivos en uso");
     }
+    for (const auto &[at, maps] : beside)  // sin PNG propio: van sobre la imagen del juego
+        if (pictures.emplace(at, seen.size()).second) seen.push_back({{by_key.at(at.first)->key, at.second, by_key.at(at.first)->path, {}, {}}, 0, {}});
     for (Seen &s : seen) {
         const auto it = from.find(lower(s.picture.key));
+        if (const auto maps = beside.find({lower(s.picture.key), s.picture.index}); maps != beside.end())
+            for (std::size_t k = 0; k < 3; ++k)  // uno de un mod con menos prioridad que el que cambio el archivo entero no vale: era para otra imagen
+                if (it == from.end() || maps->second[k].second <= it->second) s.picture.maps[k] = maps->second[k].first;
         if (it != from.end()) {
             if (it->second < s.rank) continue;  // un mod con mas prioridad ya cambio el archivo entero
             s.picture.source = out.files.at(it->first);
@@ -375,6 +392,7 @@ Plan plan(const std::vector<GameFile> &game, const fs::path &folder, const std::
             while (keep < s.ranks.size() && s.ranks[keep] <= it->second) ++keep;
             s.picture.next.resize(keep);
         }
+        if (s.picture.png.empty() && std::ranges::all_of(s.picture.maps, [](const fs::path &p) { return p.empty(); })) continue;
         out.pictures.push_back(std::move(s.picture));
     }
     for (const auto &[key, samples] : shouts) {

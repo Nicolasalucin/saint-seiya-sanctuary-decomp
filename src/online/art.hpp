@@ -42,6 +42,16 @@ public:
     // Varios textos en la misma placa (la sala: dos columnas).
     std::vector<std::uint8_t> compose(const std::vector<Label> &labels) const;
 
+    // Lo que lleva la franja de la música.
+    struct Strip {
+        std::string title, place;  // UTF-8. place: «3/18», a la derecha; vacío, no va
+        std::string left, right;   // el botón de cada lado («L1», «Q»); vacíos, solo las flechas
+        bool arrows = true;        // sin flechas: ahora no se puede cambiar
+    };
+    // Una franja para poner encima de la imagen del juego, de cualquier tamaño: RGBA de 8 bits, rojo en el byte bajo. Los ladrillos, el filo de piedra, los postes y las flechas salen de las
+    // mismas imágenes que el cartel del escenario; las letras son las de src/online/serif.inc, con los colores de ese cartel.
+    std::vector<std::uint32_t> strip(int width, int height, const Strip &what) const;
+
 private:
     struct Color {
         float r = 0, g = 0, b = 0, a = 0;
@@ -59,7 +69,7 @@ private:
 
     std::vector<std::uint8_t> font_, shell_;  // shell_: la TIM2 de "1P vs 2P", de donde salen el encabezado y la paleta
     std::vector<Color> palette_;
-    Image blank_, title_, letters_;
+    Image blank_, title_, letters_, stage_, post_, arrow_;
 };
 
 }  // namespace online

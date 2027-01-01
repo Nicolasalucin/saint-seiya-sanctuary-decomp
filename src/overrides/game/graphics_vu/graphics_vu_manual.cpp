@@ -8824,6 +8824,9 @@ bool timer_read_for_load_budget_0031E480(Cpu &c, std::uint32_t depth) {
         li(c, v0, reg(c, v0) - reg(c, v1));
         c.budget -= 6;
         c.r[v0].d[0] = c.r[v0].d[0] & 65535ull;
+#ifndef call
+        li(c, v0, ps2::pace::worked(reg(c, v0)));  // MOD-HOOK: la espera de un equipo que hace menos imagenes no le quita tiempo a la carga (F-0308)
+#endif
     } else {
         c.r[v0].d[0] = 0ull;
         c.budget -= 1;
@@ -9721,6 +9724,20 @@ bool packet_append_block_ref(Cpu &c, std::uint32_t) {
     return true;
 }
 
+#if defined(__arm__) || defined(SS_J2_PROBAR)
+// Las vueltas de los dos bucles de abajo que no son la ultima ni gastan el presupuesto, todas de una vez: la ultima corre en el bucle y deja los
+// registros como siempre. `left` = la cuenta que baja.
+void append_all_but_last(Cpu &c, Reg left) {
+    if (c.r[left].sd[0] <= 0 || c.budget < 9) return;
+    const std::uint32_t done = ps2::append_quads(reg(c, a0) + 32u, reg(c, a1), std::min(reg(c, left), u32(c.budget) / 9u));
+    if (!done) return;
+    li(c, a1, reg(c, a1) + done * 16u);
+    li(c, left, reg(c, left) - done);
+    c.budget -= i32(done * 9u);
+}
+
+#endif
+
 // FUN_00325650: escribe una cabecera de paquete de 16 bytes y copia los datos que la siguen
 // (a0 = objeto, a1 = src, a2 = bytes, a3 y t0 = dos palabras de 32 bits que van en la segunda mitad de la cabecera).
 // Cabecera: primera mitad = (bytes / 16) | 0x10000000, segunda = (t0 << 32) | a3. Despues copia bytes / 16 quadwords.
@@ -9750,6 +9767,9 @@ bool packet_append_block(Cpu &c, std::uint32_t) {
     const bool nothing = c.r[t1].sd[0] <= 0;
     st32(reg(c, a0) + kWritePtr, reg(c, v1));
     if (!nothing) {
+#if defined(__arm__) || defined(SS_J2_PROBAR)
+        append_all_but_last(c, t2);
+#endif
         for (;;) {
             li(c, a3, ld32(reg(c, a0) + kWritePtr));
             c.r[v1].d[0] = c.r[t2].d[0];
@@ -9768,6 +9788,44 @@ bool packet_append_block(Cpu &c, std::uint32_t) {
             }
         }
         c.budget -= 1;
+    }
+    c.budget -= 2;
+    c.pc = reg(c, ra);
+    return true;
+}
+
+// ---- copia de datos a un paquete de DMA --------------------------------------------------------------------------
+
+// FUN_00325720: copia `count` quadwords desde src al final del buffer y avanza el puntero que vive en +32 del objeto
+// (a0 = objeto, a1 = src, a2 = cantidad de quadwords; si es <= 0 no hace nada).
+// Evidencia: traduccion de 0x325720. Confianza: media (que +32 sea "puntero de escritura" sale de que lo lee y lo avanza 16).
+bool packet_append_quads(Cpu &c, std::uint32_t) {
+    constexpr std::uint32_t kWritePtr = 32;
+    c.r[v1].d[0] = c.r[a2].d[0];
+    c.budget -= 3;
+    const bool empty = c.r[v1].sd[0] <= 0;
+    li(c, a2, c.r[v1].w[0] - 1u);
+    if (!empty) {
+#if defined(__arm__) || defined(SS_J2_PROBAR)
+        append_all_but_last(c, a2);
+#endif
+        for (;;) {
+            li(c, t0, ld32(reg(c, a0) + kWritePtr));
+            c.r[v1].d[0] = c.r[a2].d[0];
+            ld128(align16(reg(c, a1)), c.r[t1]);
+            li(c, a2, reg(c, a2) - 1u);
+            li(c, a3, reg(c, t0) + 16u);
+            st32(reg(c, a0) + kWritePtr, reg(c, a3));
+            li(c, a1, reg(c, a1) + 16u);
+            c.budget -= 9;
+            const bool more = c.r[v1].sd[0] > 0;
+            st128(align16(reg(c, t0)), c.r[t1]);
+            if (!more) break;
+            if (c.budget < 0 && preempt(c)) {
+                c.pc = 0x0032572Cu | kUnwind;
+                return true;
+            }
+        }
     }
     c.budget -= 2;
     c.pc = reg(c, ra);
@@ -9801,41 +9859,6 @@ bool packet_write_header(Cpu &c, std::uint32_t) {
     const std::uint32_t back = reg(c, ra);
     st32(reg(c, a0) + kWritePtr, reg(c, v1));
     c.pc = back;
-    return true;
-}
-
-// ---- copia de datos a un paquete de DMA --------------------------------------------------------------------------
-
-// FUN_00325720: copia `count` quadwords desde src al final del buffer y avanza el puntero que vive en +32 del objeto
-// (a0 = objeto, a1 = src, a2 = cantidad de quadwords; si es <= 0 no hace nada).
-// Evidencia: traduccion de 0x325720. Confianza: media (que +32 sea "puntero de escritura" sale de que lo lee y lo avanza 16).
-bool packet_append_quads(Cpu &c, std::uint32_t) {
-    constexpr std::uint32_t kWritePtr = 32;
-    c.r[v1].d[0] = c.r[a2].d[0];
-    c.budget -= 3;
-    const bool empty = c.r[v1].sd[0] <= 0;
-    li(c, a2, c.r[v1].w[0] - 1u);
-    if (!empty) {
-        for (;;) {
-            li(c, t0, ld32(reg(c, a0) + kWritePtr));
-            c.r[v1].d[0] = c.r[a2].d[0];
-            ld128(align16(reg(c, a1)), c.r[t1]);
-            li(c, a2, reg(c, a2) - 1u);
-            li(c, a3, reg(c, t0) + 16u);
-            st32(reg(c, a0) + kWritePtr, reg(c, a3));
-            li(c, a1, reg(c, a1) + 16u);
-            c.budget -= 9;
-            const bool more = c.r[v1].sd[0] > 0;
-            st128(align16(reg(c, t0)), c.r[t1]);
-            if (!more) break;
-            if (c.budget < 0 && preempt(c)) {
-                c.pc = 0x0032572Cu | kUnwind;
-                return true;
-            }
-        }
-    }
-    c.budget -= 2;
-    c.pc = reg(c, ra);
     return true;
 }
 

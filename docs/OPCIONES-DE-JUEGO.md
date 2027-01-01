@@ -19,9 +19,11 @@ dibujarlas. **`--mode fast`** (en el launcher, «Modo gráfico») mejora la flui
 en esa PC, en ventana, con entrada automática en el mapa de Tauro: el peor tramo pasó de 31 a 39 cuadros por segundo y otro de 43 a 50.
 Fue una corrida por caso; no siempre llega a 50. No se midió en otras placas (con una de entrada vale la pena probarlo) ni se comparó la imagen en esos tramos.
 
-## Equipos de gama baja / Intel HD: `--light-particles` (F-0110)
+## Equipos de gama baja: `particulas`, y la opción vieja `--light-particles` (F-0110)
 
-En el launcher, casilla «Partículas livianas»; apagada por defecto. En tandas con una masa de partículas translúcidas sueltas (el polvo de una
+Desde la v0.2.1 se elige con `particulas` (`auto`, `todas`, `menos` o `pocas`), en el launcher o en el menú del teléfono; `auto` mira la placa y la memoria.
+
+Lo que sigue es de `--light-particles`, la opción anterior, que solo vale para el dibujador viejo (`ref` y `fast`). En tandas con una masa de partículas translúcidas sueltas (el polvo de una
 ruptura, y también la transición previa a la pelea) dibuja una de cada dos. **No es exacto**: se ve menos polvo, menos rocas y menos chispas. La mejora es chica. Medido en una i7-7500U,
 en ventana y con entrada automática, en el mapa de Tauro (940MX en la primera ruptura: dos corridas; el resto, una):
 
@@ -79,42 +81,37 @@ Todas están **apagadas por defecto en `ps2run`**: sin ellas, el juego es idént
 | `--widescreen` | (sin valor) | | Pantalla ancha 16:9 de verdad: se ve más arena a los lados y los modelos, el marcador y los menús conservan su proporción (F-0159). Hasta el 2026-12-10 solo estiraba la imagen. La pelea es la misma que en 4:3. |
 | `--res-scale` | `1`, `2`, `3`, `4` | `PS2_SCALE` | Resolución interna: 1x es la de la PS2. Más alto da bordes más finos y cuesta mucha GPU. **En la GeForce 940MX de pruebas, 2x y 3x perdieron el dispositivo gráfico en la pelea de Hyoga (fotograma ~6380 y ~6840) y la imagen se quedó negra**: pensado para una GPU potente. |
 | `--audio-hd` | (sin valor) | `PS2_AUDIO_HD=1` | Audio HD: lo que llega al altavoz se mezcla en `float32` con interpolación Catmull-Rom (en vez de la línea recta del chip) y un limitador suave en lugar del recorte de 16 bits. El chip de sonido de la consola (voces, envolventes, reverb, memoria de sonido, avisos al juego) no se toca: el juego ve lo mismo. **No es idéntico a la PS2.** |
-| `--light-particles` | (sin valor) | `PS2_LIGHT_PARTICLES=1` | Partículas livianas: filtra parte del polvo y los escombros que dibuja el juego (menos relleno de pantalla). Mejora los f/s en placas de video viejas (F-0110: GeForce 940MX 31.1 a 34.4, Intel HD 620 12.5 a 14.0 en el pilar de Tauro). En `saintseiya.ini`: `efectos_ligeros = si`; en el launcher: Gráficos > Efectos ligeros. Cambia lo que se ve: es opcional. |
+| `--light-particles` | (sin valor) | `PS2_LIGHT_PARTICLES=1` | Partículas livianas: filtra parte del polvo y los escombros que dibuja el juego (menos relleno de pantalla). Mejora los f/s en placas de video viejas (F-0110: GeForce 940MX 31.1 a 34.4, Intel HD 620 12.5 a 14.0 en el pilar de Tauro). Solo para el dibujador viejo; con `native` se usa `--particles`. `efectos_ligeros = si`, en un `saintseiya.ini` de antes, vale como `particulas = menos`. |
+| `--particles` (`saintseiya.exe`) | `auto`, `todas`, `menos`, `pocas` | `PS2_PARTICLES=auto`, `0`, `1` o `2` | Cuánto polvo, humo, escombros y resplandores se dibuja; `particulas` en `saintseiya.ini`, y en el launcher y el menú del teléfono. `menos` es la mitad de cada nube y `pocas`, una de cada cuatro, y las que quedan se ven más fuertes; las dos dejan afuera las más chicas que tres cuartos de píxel (o uno y cuarto) y, si lo que queda de una nube tapa más de tres cuartos de pantalla (o cuatro décimas), se parte otra vez a la mitad, hasta dos veces. Las sueltas (menos de ocho juntas) quedan todas. `auto`, de fábrica, dibuja todas con Vulkan, Direct3D 12, OpenGL 3.3 y ES 3, `menos` con OpenGL 2.1 y ES 2 y `pocas` con 1.1; en un teléfono con poca memoria, `menos`. |
 | `--fps-counter` | (sin valor) | `PS2_FPS_COUNTER=1` | Contador de cuadros por segundo arriba a la izquierda de la ventana, una vez por segundo. Por lectura del código (no probado en pantalla), se esconde mientras el menú rápido (F1) o un aviso están abiertos. |
 
 **El launcher** (v0.8) guarda en `saintseiya.ini` el contador de FPS (apagado por defecto; `contador_fps`), la resolución interna 1x-4x, 50/60 FPS y el audio HD; no tiene perfiles. Con el contador encendido la imagen no es idéntica en píxeles a la referencia.
 
 ## Gráficos mejorados: brillo, daño y sangre (`saintseiya.exe`, F-0261, F-0268)
 
-Es parte del juego: no necesita ningún mod ni archivos aparte. En el launcher, pestaña **Gráficos mejorados**, el selector **Aspecto** tiene dos posiciones:
+Es parte del juego: no necesita ningún mod ni archivos aparte. Qué cuesta y en qué placas anda: [`NATIVE_NO_GS.md`](NATIVE_NO_GS.md). En el launcher, pestaña **Gráficos mejorados**, el selector **Aspecto** tiene dos posiciones:
 
-- **PS2 fiel** (de fábrica): la imagen original. Apaga los tres interruptores, y el juego no recibe ninguna variable de este apartado.
-- **Mejorado**: enciende el brillo (70 %) y el daño (100 %). La sangre queda aparte. Después se puede cambiar cada parte por separado.
+- **PS2 fiel** (de fábrica): la imagen original. Apaga el brillo, el daño y la sangre, y el juego no recibe ninguna variable de este apartado.
+- **Mejorado**: enciende el brillo (70 %), el daño (100 %) y la sangre (intensa). Después se puede cambiar cada parte por separado.
 
-Para volver a la imagen original: **PS2 fiel** en el launcher, o `brillo_armaduras`, `danio_armaduras` y `sangre` en `no`. Todo vale al volver a abrir el
+Para volver a la imagen original: **PS2 fiel** en el launcher, o `brillo_armaduras` y `danio_armaduras` en `no`: la sangre sola no se dibuja. Todo vale al volver a abrir el
 juego, no a mitad de una pelea.
 
 | Launcher | `saintseiya.ini` | Línea de órdenes | Qué hace |
 |---|---|---|---|
 | Brillo de las armaduras | `brillo_armaduras = si` | `--brillo on` | Reflejo metálico. Solo toca las armaduras: ni el marcador ni el escenario. |
 | Intensidad del brillo | `brillo_intensidad = 0..100` | `--brillo 0..100` | Cuánto de ese reflejo se pone sobre el del juego; 0 lo apaga. |
-| Daño de las armaduras | `danio_armaduras = si` | `--danio on` | Desgaste, grietas según la vida perdida, la marca de cada golpe fuerte y pedazos que se sueltan. |
+| Daño de las armaduras | `danio_armaduras = si` | `--danio on` | Raspones desde la primera vida perdida; al 25, 60 y 90 % perdido, grietas, metal sin baño y pedazos que faltan. La marca de cada golpe fuerte, chispas, esquirlas y pedazos que se sueltan. |
 | Intensidad del daño | `danio_intensidad = 0..100` | `--danio 0..100` | Cuánto se notan el desgaste, las grietas y las marcas; 0 lo apaga. |
-| Sangre | `sangre = si` | `--sangre on` | Gotas y manchas en los ataques que hacen sangrar. |
-| Mezcla en placa (experimental) | `mezcla_en_placa = si` | no tiene | La placa de video arma los cuadros intermedios, en lugar del procesador. Apagada de fábrica. |
+| Colores del Big Bang Attack | `bba_colores = si` o `no` | | De fábrica, `si`. La luz de cada ataque lleva el color de quien lo hace y el blanco queda para el centro. Va con el brillo, y solo con `native`. Un mod los cambia con `config/bba_palettes.json` |
+| Sangre: No / Sutil / Intensa | `sangre = 0`, `1` o `2` | `--sangre 0`, `1` o `2` | De fábrica, `2`. Heridas y gotas de sangre en los golpes fuertes, el Big Bang Attack y cuando la armadura está rota. Se ve con el brillo o el daño encendidos. Los valores de antes siguen valiendo: `no` es `0` y `si`, `2`. |
 
-- **Mezcla en placa** solo actúa con Mejorado y el límite en 120 FPS o más (`F7` en el juego): a 60 y en PS2 fiel no cambia nada. En la PC de pruebas (Radeon
-  integrada) Mejorado a 120 da 112,5 imágenes por segundo (la v1.0 daba 75,5; esta versión sin la opción, unas 90). Usa hasta unos 1,8 GB de memoria de video en peleas de dorados (1,3 sin la opción) y vale al volver a abrir
-  el juego. No se probó en otras placas. Es la variable `PS2_INTERP_GPU=1`; una que ya venga puesta en el entorno manda.
 - **Brillo**: los destellos no titilan cuando la armadura se curva dentro de un píxel, las luces fuertes se doblan antes de llegar al blanco, los degradados no
   hacen escalones y el reflejo toma el color de la luz de la escena. No hay resplandor de pantalla completa: tocaría el marcador y el escenario.
 - **Daño**: antes de la primera grieta el metal se opaca por zonas según la vida perdida, y cada escalón nuevo crece en medio segundo en lugar de aparecer
   de golpe. Las formas se calculan en el momento: no hay texturas nuevas ni archivos del juego en el repositorio.
-- Necesitan Vulkan o Direct3D 12. Con OpenGL 3.3, GDI u OpenGL 1.1 quedan apagados y el registro lo dice.
-- Con cualquiera de los tres encendido el juego se dibuja con `PS2_GPU_HW=1`, `PS2_NATIVE_RENDER=1`, `PS2_NATIVE_VIF=1`, `PS2_NATIVE_MALLAS=1` y
-  `PS2_ARMOR_FINE=1`. Con los tres apagados no se toca ninguna de esas variables. Una que ya venga puesta en el entorno manda (`PS2_ARMOR_FINE=0` da el
-  aspecto de la 0.9).
-- **La resolución interna queda en 1x** mientras alguno esté encendido, aunque se elija 2x o más: la placa dibuja así las armaduras.
+- Necesitan Vulkan o Direct3D 12. Con OpenGL quedan apagados y el registro lo dice.
+- La resolución interna del launcher vale también con ellos encendidos.
 - Son solo dibujo: no cambian la pelea ni la memoria del juego.
 
 ## Texturas HD y vista nítida (F-0099)

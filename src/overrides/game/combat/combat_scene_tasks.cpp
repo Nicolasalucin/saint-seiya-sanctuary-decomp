@@ -41,6 +41,9 @@ struct Part {
         void unhandled_exception() { std::abort(); }
         Noted<Guest::Call> await_transform(Guest::Call wait) { return {wait, waiting}; }
         Noted<Guest::Loop> await_transform(Guest::Loop wait) { return {wait, waiting}; }
+#if defined(__arm__) && !defined(call)
+        template <std::uint32_t target> Noted<Guest::CallAt<target>> await_transform(Guest::CallAt<target> wait) { return {wait, waiting}; }
+#endif
         Part &&await_transform(Part &&part) { return std::move(part); }
     };
     std::coroutine_handle<promise_type> handle;

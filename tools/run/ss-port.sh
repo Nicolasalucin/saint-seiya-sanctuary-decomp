@@ -20,13 +20,17 @@ cp "$here/config/probes.txt" games/saintseiya/probes.txt
 if [ -f "$here/config/pgo/runtime.proftext" ]; then
   mkdir -p runtime/pgo && cp "$here/config/pgo/runtime.proftext" runtime/pgo/runtime.proftext
 fi
+# El de los telefonos de 32 bits, medido en un Galaxy J2 Prime (lo usa solo la compilacion armeabi-v7a)
+if [ -f "$here/config/pgo/runtime_arm32.proftext" ]; then
+  mkdir -p runtime/pgo && cp "$here/config/pgo/runtime_arm32.proftext" runtime/pgo/runtime_arm32.proftext
+fi
 # Funciones reescritas a mano: lista de enganches y codigo (apagado al correr salvo PS2_OVERRIDES; parche function-overrides)
 # El paquete publicado no los trae: sin ellos queda la version vacia del parche.
 if [ -f "$here/src/overrides/overrides.cpp" ]; then
   cp "$here/config/overrides.txt" games/saintseiya/overrides.txt
   cp "$here/src/overrides/overrides.cpp" runtime/src/overrides.cpp
   rm -f runtime/src/overrides_auto*.inc && rm -rf runtime/src/game   # restos de un reparto anterior
-  cp "$here"/src/overrides/overrides_auto*.inc "$here/src/overrides/aspect.inc" "$here"/src/overrides/online_menu.{hpp,inc} \
+  cp "$here"/src/overrides/overrides_auto*.inc "$here"/src/overrides/{aspect,direct_calls}.inc "$here"/src/overrides/online_menu.{hpp,inc} \
     "$here"/src/overrides/team_battle.inc "$here"/src/overrides/voice_latino.inc runtime/src/
   # Funciones limpias (F-0188): overrides.cpp incluye overrides_clean.cpp; sus modulos game/<modulo>/*_clean.cpp van con game/
   if [ -f "$here/src/overrides/overrides_clean.cpp" ]; then cp "$here/src/overrides/overrides_clean.cpp" runtime/src/; fi

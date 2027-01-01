@@ -17,6 +17,7 @@
 //   - Un panel de lado a lado (texto de los menus) y los bordes que el juego dibuja pegados por fuera de la pantalla no se tocan: siguen de lado a lado.
 //   - Los fondos de efecto de las cinematicas (espiral, lineas de velocidad, resplandores) no son sprites sino laminas de cuatro vertices en 3D, del
 //     tamaño justo para 4:3 (F-0163). La que mira a la camara y cubre el cuadro de 4:3 se ensancha hasta cubrir el nuevo.
+//   - En la seleccion de escenario, con g_picture_room, el cartel con el nombre y el marco de la vista suben: abajo queda lugar para la franja de la musica.
 // Apagado salvo que alguien ponga g_picture_aspect: ni una lectura de la memoria del juego.
 // Verificacion: F-0159 (Shun contra Shiryu, 9000 fotogramas: 1652 de 1652 estados de camara y luchadores iguales en 4:3 y 16:9).
 namespace aspect {
@@ -44,6 +45,9 @@ constexpr float kTitleZoom = 1.2f;
 // (con 1,0 se veian 3 cajas; probado en el giro del carrusel, 2700 a 3000, nunca mas de 2). La logica no cambia: mismos ciclos que sin el.
 // MOD-HOOK: zoom del menu principal; se limita a 1/k (ver menu_zoom).
 constexpr float kMenuZoom = 1.18f;
+// MOD-HOOK: la seleccion de escenario: cuanto suben el cartel y el marco, y desde que altura un dibujo es de los de abajo (en pixeles de 512x512; el marco termina en 497).
+constexpr int kRoom = 32, kLowerPart = 230;
+constexpr std::uint32_t kTaskLists = 0x004EE018u, kStageSelection = 0x004BD944u;  // las listas de tareas, y la tabla de la tarea que arma esa pantalla
 constexpr std::uint32_t kLogos = 6u, kTitle = 8u, kSelect = 11u, kStory = 12u;  // modos del juego: logos del arranque; titulo y menu principal; seleccion y VS; historia
 
 struct Camera {
@@ -65,10 +69,8 @@ struct State {
     std::uint64_t backdrop = 0;  // ultimo fotograma con una imagen agrandada, mas uno
     bool inside = false, flat = false, flare = false, screen_copy = false;
 };
-State &state() {
-    static State s;
-    return s;
-}
+State g_state;  // fuera de state(): adentro, cada pregunta pasaba antes por la guarda de la primera vez
+State &state() { return g_state; }
 
 float scale() {
     const float a = g_picture_aspect.load(std::memory_order_relaxed);
@@ -130,6 +132,16 @@ void whole_column(Cpu &c, std::uint32_t at, std::uint32_t step, std::uint32_t co
     }
 }
 
+// La seleccion de escenario existe, tambien mientras entra y sale. La lista de tareas: centinela en +12, primer nodo en +16; cada nodo, el siguiente en +4 y la tarea en +12.
+bool stage_selection() {
+    const auto word = [](std::uint32_t at) { return at &= 0x1FFFFFFFu, at >= 0x1000u && at <= kRamSize - 4u && !(at & 3u) ? ld32(at) : 0u; };
+    const std::uint32_t list = word(word(kTaskLists));
+    std::uint32_t node = list ? word(list + 16u) : 0u;
+    for (int k = 0; k < 64 && node && node != list + 12u; ++k, node = word(node + 4u))
+        if (word(word(node + 12u) + 36u) == kStageSelection) return true;
+    return false;
+}
+
 void sprite_packet(Cpu &c, std::uint32_t kind) {
     State &s = state();
     const bool flare = std::exchange(s.flare, false);
@@ -151,6 +163,12 @@ void sprite_packet(Cpu &c, std::uint32_t kind) {
     }
     const bool full = low <= origin + kPixel && high >= origin + kWidth - kPixel;
     const bool tall = upper <= top + kPixel && lower >= top + kHeight - kPixel;
+    if (g_picture_room.load(std::memory_order_relaxed) && !tall && (upper + lower) / 2 - top >= kLowerPart * kPixel && stage_selection())
+        for (std::uint32_t i = 0; i < count; ++i) {
+            const std::uint32_t at = src + first + i * step + 2u;
+            st16(at, u16(ld16(at) - kRoom * kPixel));
+        }
+    if (!(g_picture_aspect.load(std::memory_order_relaxed) > 0.0f)) return;
     if ((kind == kFlat && (full || tall)) || (kind == kTextured && s.screen_copy)) return;
     const bool covers = full && tall && kind != kFlat;
     const auto at_edge = [](int x, int edge) { return std::abs(x - edge) <= kPixel; };
@@ -373,6 +391,7 @@ void plate(Cpu &c, bool skinned) {
 void entry(Cpu &c, std::uint32_t pc) {
     State &s = state();
     if (s.inside) return;
+    if (!(g_picture_aspect.load(std::memory_order_relaxed) > 0.0f) && pc != kFlat && pc != kSendPacket) return;  // solo g_picture_room: ni camaras ni formas
     if (const std::uint32_t at = std::exchange(s.widened, 0u)) std::memcpy(g_ram + at, s.narrow, sizeof s.narrow);
     if (const std::uint32_t at = std::exchange(s.trimmed, 0u); at && ld16(at) == s.trimmed_was - kHalfTexel) st16(at, s.trimmed_was);
     const std::uint32_t back = c.r[ra].w[0];

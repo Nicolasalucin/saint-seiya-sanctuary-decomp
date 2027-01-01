@@ -17,6 +17,7 @@ const std::filesystem::path &package();  // el .apk instalado
 // Los programas de la placa que el juego va a pedir, para armarlos al abrir: los del .apk (assets/programas.txt) y los que este telefono pidio de mas.
 // Devuelve el archivo que los junta, dentro de `folder`; el motor le suma los nuevos. Solo con ventana: los del .apk los lee SDL.
 std::filesystem::path card_programs(const std::filesystem::path &folder, bool enhanced);
+bool drawable(void *window);              // la superficie sigue ahi: una llamada que entra se la lleva
 void touch(Pad &pad);                    // suma los controles de la pantalla
 int turn();               // cuartos de vuelta de la pantalla respecto de como la hizo el fabricante (Display.getRotation)
 // El menu esta del lado de Java y habla en renglones de saintseiya.ini ("clave = valor"): lo que pidio desde la ultima vez, y lo que rige ahora.
@@ -27,6 +28,10 @@ bool menu_open();  // el menu del telefono esta abierto: el juego espera, salvo 
 void on_mods(std::function<std::string(const std::string &asked)> call);  // la pantalla de mods (src/app/phone_mods.hpp), en el hilo del menu
 void share(const std::string &code);   // la lista de aplicaciones para mandarle el codigo de la sala a alguien
 void notice(const std::string &text);  // un cartel arriba a la izquierda; vacio lo saca
+// La barra de la musica en la seleccion de escenario, con dos botones; sin titulo se va. detail: el lugar en la lista o un aviso. fixed: sin botones (elige el otro).
+struct Place { std::uint32_t width = 0, height = 0, x = 0, y = 0, screen_width = 0, screen_height = 0; };  // de una imagen en una pantalla de ese tamaño
+void track_bar(const std::vector<std::uint32_t> &rgba, const Place &place, bool fixed);  // vacía: no se muestra
+void on_track(std::function<void(int steps)> call);  // los botones de la barra, en el hilo del menu
 void progress(const std::string &text, double done);  // de 0 a 1; negativo lo saca
 void fast_network(bool on);              // Wi-Fi sin ahorro de energia mientras hay sala o pelea ONLINE; repetirlo no cuesta
 void leave();                            // cierra la actividad: despues de esto el proceso termina

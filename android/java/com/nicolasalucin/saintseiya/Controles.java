@@ -78,6 +78,7 @@ final class Controles extends View {
     private float ejeX, ejeY;
     private int apretado;
     private boolean pedidos, mando, vibra;
+    private boolean barra;  // la de la música tapa el lugar de Select y Start, que en esa pantalla no se usan
     private int transparencia, tamano;  // en porcentaje: cuánto se ven y su tamaño, todos juntos
 
     // el editor
@@ -157,6 +158,16 @@ final class Controles extends View {
     void vibra(boolean si) {
         vibra = si;
         guardado.edit().putBoolean("vibra", si).apply();
+    }
+
+    void conBarra(boolean hay) {
+        if (barra == hay) return;
+        barra = hay;
+        invalidate();
+    }
+
+    private boolean tapada(Pieza p) {
+        return barra && (p == cajas[4] || p == cajas[5]);
     }
 
     void suelta() {
@@ -410,7 +421,7 @@ final class Controles extends View {
                 for (Pieza p : frente)
                     if (!p.oculta && Math.hypot(x - p.x, y - p.y) / p.w <= Math.max(corta, 1.3f)) bits |= p.bit;
             for (Pieza p : cajas)
-                if (!p.oculta && sobre(p, x, y, 8 * dp)) bits |= p.bit;
+                if (!p.oculta && !tapada(p) && sobre(p, x, y, 8 * dp)) bits |= p.bit;
         }
         if (vibra && (bits & ~apretado) != 0) performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
         final boolean cambia = bits != apretado || dedoPalanca >= 0 || sube;
@@ -475,7 +486,7 @@ final class Controles extends View {
             figura(c, p);
         }
         for (Pieza p : cajas) {
-            if (p.oculta && !editando) continue;
+            if ((p.oculta || tapada(p)) && !editando) continue;
             color(p, (apretado & p.bit) != 0);
             letra.setTextSize(Math.min(p.h * 0.9f, p.w * 0.5f));
             caja.set(p.x - p.w, p.y - p.h, p.x + p.w, p.y + p.h);

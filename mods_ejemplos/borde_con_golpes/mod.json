@@ -1,0 +1,13 @@
+{
+  "id": "borde_con_golpes",
+  "name": "Borde con golpes",
+  "version": "1.0.0",
+  "author": "Tu nombre",
+  "description": "Un borde oscuro que se enciende con los golpes y con el Big Bang Attack. Ejemplo de shaders/blit.wgsl.",
+  "category": "graphics",
+  "priority": 100,
+  "features": [
+    "screen_shader"
+  ],
+  "conflict_group": "imagen_final"
+}

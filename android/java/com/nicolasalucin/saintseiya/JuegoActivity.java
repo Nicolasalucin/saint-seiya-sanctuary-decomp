@@ -5,8 +5,10 @@ import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.ServiceConnection;
+import android.content.pm.PackageManager;
 import android.hardware.display.DisplayManager;
 import android.hardware.input.InputManager;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.IBinder;
 import android.system.Os;
@@ -16,6 +18,7 @@ import android.view.KeyEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.FrameLayout;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.TextView;
@@ -42,11 +45,14 @@ public class JuegoActivity extends SDLActivity implements InputManager.InputDevi
     private Controles controles;
     private LinearLayout avance;
     private TextView avanceTexto, cartel;
+    private ImageView pista;
+    private final View[] pistaBotones = new View[2];
     private android.net.wifi.WifiManager.WifiLock red;
     private android.net.wifi.WifiManager.MulticastLock difusion;
     private ProgressBar avanceBarra;
     private Panel panel;
     private EditorControles editor;
+    private ModoJuego modo;
     private volatile boolean reabrir;
     private static final int TRAE_ZIP = 7101, TRAE_CARPETA = 7102;
 
@@ -55,6 +61,8 @@ public class JuegoActivity extends SDLActivity implements InputManager.InputDevi
     static native void nativeMando(int botones, int x, int y);
 
     static native void nativePantalla(int giro);
+    /** Los botones de la barra de la musica: cuantas pistas avanza (negativo: hacia atras). */
+    static native void nativePista(int pasos);
 
     static native void nativePide(String renglon);
 
@@ -104,17 +112,20 @@ public class JuegoActivity extends SDLActivity implements InputManager.InputDevi
     protected void onCreate(Bundle estado) {
         // La pantalla entera, tambien el lado de la camara.
         final android.view.WindowManager.LayoutParams ventana = getWindow().getAttributes();
-        ventana.layoutInDisplayCutoutMode = android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+        if (Build.VERSION.SDK_INT >= 28) ventana.layoutInDisplayCutoutMode = android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
         ventana.preferredRefreshRate = 60f;  // con 90 Hz, 60 imagenes por segundo no caen parejas
         getWindow().setAttributes(ventana);
         super.onCreate(estado);
         actual = this;
         if (mLayout == null) return;
         miraGiro();
-        getSystemService(DisplayManager.class).registerDisplayListener(pantallas, null);
+        ((DisplayManager) getSystemService(DISPLAY_SERVICE)).registerDisplayListener(pantallas, null);
+        modo = new ModoJuego(this);
+        modo.pregunta();
+        if (getIntent() == null || !getIntent().hasExtra("args")) new Ahorro(this).pregunta();  // una prueba con argumentos no se tapa
         controles = new Controles(this);
         mLayout.addView(controles, new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-        getSystemService(InputManager.class).registerInputDeviceListener(this, null);
+        ((InputManager) getSystemService(INPUT_SERVICE)).registerInputDeviceListener(this, null);
         miraMandos();
     }
 
@@ -142,13 +153,20 @@ public class JuegoActivity extends SDLActivity implements InputManager.InputDevi
     @Override
     protected void onPause() {
         if (controles != null) controles.suelta();
+        if (modo != null) modo.para();
         super.onPause();
     }
 
     @Override
+    protected void onResume() {
+        super.onResume();
+        if (modo != null) modo.sigue();
+    }
+
+    @Override
     protected void onDestroy() {
-        getSystemService(InputManager.class).unregisterInputDeviceListener(this);
-        getSystemService(DisplayManager.class).unregisterDisplayListener(pantallas);
+        ((InputManager) getSystemService(INPUT_SERVICE)).unregisterInputDeviceListener(this);
+        ((DisplayManager) getSystemService(DISPLAY_SERVICE)).unregisterDisplayListener(pantallas);
         ponRed(false);
         auxiliarCorta();
         actual = null;
@@ -201,6 +219,10 @@ public class JuegoActivity extends SDLActivity implements InputManager.InputDevi
 
     Controles controles() {
         return controles;
+    }
+
+    ModoJuego modo() {
+        return modo;
     }
 
     String version() {
@@ -370,9 +392,9 @@ public class JuegoActivity extends SDLActivity implements InputManager.InputDevi
     private void ponRed(boolean si) {
         if (red == null) {
             if (!si) return;
-            final android.net.wifi.WifiManager w = getApplicationContext().getSystemService(android.net.wifi.WifiManager.class);
+            final android.net.wifi.WifiManager w = (android.net.wifi.WifiManager) getApplicationContext().getSystemService(WIFI_SERVICE);
             if (w == null) return;
-            red = w.createWifiLock(android.net.wifi.WifiManager.WIFI_MODE_FULL_LOW_LATENCY, "saintseiya:online");
+            red = w.createWifiLock(Build.VERSION.SDK_INT >= 29 ? android.net.wifi.WifiManager.WIFI_MODE_FULL_LOW_LATENCY : android.net.wifi.WifiManager.WIFI_MODE_FULL_HIGH_PERF, "saintseiya:online");
             red.setReferenceCounted(false);
             difusion = w.createMulticastLock("saintseiya:sala");  // sin esto el teléfono puede no oír a quien busca su sala en la red local
             difusion.setReferenceCounted(false);
@@ -392,6 +414,69 @@ public class JuegoActivity extends SDLActivity implements InputManager.InputDevi
         if (a == null) return;
         final Intent i = new Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, "Saint Seiya ONLINE: " + codigo);
         a.runOnUiThread(() -> a.startActivity(Intent.createChooser(i, null)));
+    }
+
+    // --- La barra de la musica, abajo en la seleccion de escenario ---
+
+    /** La franja, ya dibujada por el juego (cuatro bytes por punto: rojo, verde, azul y opacidad), o null para sacarla. donde: ancho, alto, x, y, y la pantalla para la que se hizo. */
+    static void pista(java.nio.ByteBuffer puntos, int[] donde, boolean fija) {
+        final JuegoActivity a = actual;
+        if (a == null) return;
+        final android.graphics.Bitmap imagen = puntos == null ? null : android.graphics.Bitmap.createBitmap(donde[0], donde[1], android.graphics.Bitmap.Config.ARGB_8888);
+        if (imagen != null) imagen.copyPixelsFromBuffer(puntos);
+        a.runOnUiThread(() -> a.muestraPista(imagen, donde, fija));
+    }
+
+    private void muestraPista(android.graphics.Bitmap imagen, int[] donde, boolean fija) {
+        if (mLayout == null) return;
+        if (controles != null) controles.conBarra(imagen != null);
+        if (imagen == null) {
+            if (pista != null) {
+                pista.setVisibility(View.GONE);
+                pista.setImageBitmap(null);
+                for (final View b : pistaBotones) b.setVisibility(View.GONE);
+            }
+            return;
+        }
+        final float dp = getResources().getDisplayMetrics().density, escala = mLayout.getHeight() / (float) donde[5];
+        if (pista == null) {
+            pista = new ImageView(this);
+            pista.setScaleType(ImageView.ScaleType.FIT_XY);
+            pista.setContentDescription("Música de la pelea");
+            mLayout.addView(pista, new android.widget.RelativeLayout.LayoutParams(0, 0));
+            // Las flechas estan dibujadas en la franja; lo que se toca es una zona invisible mas alta que ella, en cada punta.
+            for (int lado = 0; lado < 2; ++lado) {
+                final int pasos = lado == 0 ? -1 : 1;
+                final View b = new View(this);
+                b.setContentDescription(lado == 0 ? "Pista anterior" : "Pista siguiente");
+                b.setOnClickListener(v -> nativePista(pasos));
+                b.setOnLongClickListener(v -> {
+                    nativePista(pasos * 10);
+                    return true;
+                });
+                pistaBotones[lado] = b;
+                mLayout.addView(b, new android.widget.RelativeLayout.LayoutParams(0, 0));
+            }
+        }
+        final int ancho = Math.round(donde[0] * escala), alto = Math.round(donde[1] * escala), izquierda = (mLayout.getWidth() - ancho) / 2, arriba = Math.round(donde[3] * escala);
+        coloca(pista, izquierda, arriba, ancho, alto);
+        final int toque = Math.max(alto, Math.round(52 * dp)), zona = Math.max(ancho / 5, Math.round(72 * dp));
+        for (int lado = 0; lado < 2; ++lado) {
+            coloca(pistaBotones[lado], lado == 0 ? izquierda : izquierda + ancho - zona, Math.min(arriba + alto, mLayout.getHeight()) - toque, zona, toque);
+            pistaBotones[lado].setVisibility(fija ? View.GONE : View.VISIBLE);
+            pistaBotones[lado].bringToFront();
+        }
+        pista.setImageBitmap(imagen);
+        pista.setVisibility(View.VISIBLE);
+    }
+
+    private static void coloca(View v, int x, int y, int ancho, int alto) {
+        final android.widget.RelativeLayout.LayoutParams l = (android.widget.RelativeLayout.LayoutParams) v.getLayoutParams();
+        l.width = ancho;
+        l.height = alto;
+        l.leftMargin = x;
+        l.topMargin = y;
+        v.setLayoutParams(l);
     }
 
     static void cartel(String texto) {
@@ -420,7 +505,7 @@ public class JuegoActivity extends SDLActivity implements InputManager.InputDevi
         final CountDownLatch hecho = new CountDownLatch(1);  // después de esto el proceso termina
         a.runOnUiThread(() -> {
             if (a.reabrir) {
-                final Bundle extras = a.getIntent().getExtras();
+                final Bundle extras = a.getIntent().getExtras() == null ? new Bundle() : new Bundle(a.getIntent().getExtras());
                 a.startActivity(new Intent(a, ReabreActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK).putExtra("proceso", android.os.Process.myPid()).putExtra("extras", extras));
             }
             a.finishAndRemoveTask();

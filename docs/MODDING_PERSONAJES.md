@@ -33,7 +33,7 @@ Etiquetas: `impacto`, `pesado`, `aguja`, `rayo`, `fuego`, `hielo`, `corte` y `me
 Un golpe que no se escribe conserva el de `base`, también su forma y su lugar (puños, casco quebrado, corte recto). Uno escrito lleva la forma común de su etiqueta, en el torso.
 
 Un archivo con un error, o con un `id` que ya usó otro, **no se usa**, y la consola dice por qué en una línea `[personajes]`.
-Las marcas se ven con `PS2_ARMOR_DAMAGE=1` y la sangre y los pedazos con `PS2_BBA_BLOOD=1`.
+Las marcas y los pedazos se ven con `PS2_ARMOR_DAMAGE=1`, y la sangre con `PS2_BBA_BLOOD=1` (sutil) o `2` (intensa).
 El agarre no tiene clave: es igual para todos (`pesado 2 1 0 3`: una abolladura y tres pedazos, sin sangre). Como todo golpe, suelta más pedazos si la vida cruza el 25, 60 o 90 % perdido.
 
 ## Dónde van los archivos del personaje

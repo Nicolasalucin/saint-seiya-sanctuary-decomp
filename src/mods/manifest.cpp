@@ -175,6 +175,124 @@ private:
     }
 };
 
+// mod.toml pasado a Json: cada valor se escribe como JSON y lo lee el mismo lector, con sus mismos topes.
+class Toml {
+public:
+    explicit Toml(const std::string &s) : s_(s) {}
+    bool document(Json &out) {
+        if (starts(s_, "\xEF\xBB\xBF")) at_ = 3;
+        out.kind = Json::Kind::object;
+        std::string table;  // las claves que siguen van adentro de esta; "": afuera de todas
+        for (; skip(); ) {
+            if (s_[at_] == '[') {
+                if (at_ + 1 < s_.size() && s_[at_ + 1] == '[') return fail("listas de tablas ([[...]]) no se admiten");
+                ++at_;
+                if (!key(table) || !take(']')) return fail("tabla que no se entiende");
+                if (out.find(table)) return fail("tabla repetida");
+                Json t;
+                t.kind = Json::Kind::object;
+                out.members.emplace_back(table, std::move(t));
+                if (!line_ends()) return fail("sobra texto después de la tabla");
+                continue;
+            }
+            std::string name, json, why;
+            if (!key(name)) return fail("clave que no se entiende");
+            blank();
+            if (!take('=')) return fail("falta el signo igual");
+            const std::size_t line = at_;
+            if (!value(json)) return false;
+            auto v = parse_json(json, why);
+            if (!v) return at_ = line, fail(why.substr(why.find(": ") + 2));
+            Json &to = table.empty() ? out : out.members.back().second;
+            if (to.find(name)) return at_ = line, fail("clave repetida");
+            to.members.emplace_back(name, std::move(*v));
+        }
+        return why_.empty();
+    }
+    std::string why() const { return "línea " + std::to_string(1 + std::count(s_.begin(), s_.begin() + static_cast<std::ptrdiff_t>(std::min(at_, s_.size())), '\n')) + ": " + why_; }
+
+private:
+    const std::string &s_;
+    std::size_t at_ = 0;
+    std::string why_;
+
+    bool fail(const std::string &what) {
+        if (why_.empty()) why_ = what;
+        return false;
+    }
+    void blank() {
+        while (at_ < s_.size() && (s_[at_] == ' ' || s_[at_] == '\t' || s_[at_] == '\r')) ++at_;
+    }
+    void comment() {
+        while (at_ < s_.size() && s_[at_] != '\n') ++at_;
+    }
+    bool skip() {  // hasta lo proximo que diga algo
+        for (;;) {
+            blank();
+            if (at_ < s_.size() && s_[at_] == '#') comment();
+            if (at_ >= s_.size()) return false;
+            if (s_[at_] != '\n') return true;
+            ++at_;
+        }
+    }
+    bool take(char c) {
+        blank();
+        if (at_ >= s_.size() || s_[at_] != c) return false;
+        ++at_;
+        return true;
+    }
+    bool line_ends() {
+        blank();
+        if (at_ < s_.size() && s_[at_] == '#') comment();
+        return at_ >= s_.size() || s_[at_] == '\n';
+    }
+    bool key(std::string &out) {
+        blank();
+        out.clear();
+        if (at_ < s_.size() && (s_[at_] == '"' || s_[at_] == '\'')) {
+            const std::size_t end = s_.find(s_[at_], at_ + 1);
+            if (end == std::string::npos) return false;
+            out = s_.substr(at_ + 1, end - at_ - 1), at_ = end + 1;
+        } else {
+            while (at_ < s_.size() && ((s_[at_] >= 'a' && s_[at_] <= 'z') || (s_[at_] >= 'A' && s_[at_] <= 'Z') || (s_[at_] >= '0' && s_[at_] <= '9') || s_[at_] == '_' || s_[at_] == '-')) out += s_[at_++];
+        }
+        return !out.empty() && out.find('\n') == std::string::npos;
+    }
+    static bool digit(char c) { return c >= '0' && c <= '9'; }
+    bool value(std::string &json) {  // hasta el final del renglon, o de la lista si es una
+        int depth = 0;
+        for (; at_ < s_.size(); ++at_) {
+            const char c = s_[at_];
+            if (c == '#') comment();
+            if (at_ >= s_.size()) break;
+            if (s_[at_] == '\n') {
+                if (!depth) break;
+                json += ' ';
+            } else if (c == '"' || c == '\'') {
+                if (s_.compare(at_, 3, std::string(3, c)) == 0) return fail("los textos van en un solo renglón");
+                std::size_t end = at_ + 1;
+                while (end < s_.size() && s_[end] != c && s_[end] != '\n') end += c == '"' && s_[end] == '\\' ? 2 : 1;
+                if (end >= s_.size() || s_[end] != c) return fail("texto sin cerrar");
+                json += c == '"' ? s_.substr(at_, end + 1 - at_) : json_text(s_.substr(at_ + 1, end - at_ - 1));
+                at_ = end;
+            } else if (c == '[') {
+                ++depth, json += c;
+            } else if (c == ']') {
+                while (!json.empty() && json.back() == ' ') json.pop_back();
+                if (!json.empty() && json.back() == ',') json.pop_back();  // TOML deja una coma al final
+                --depth, json += c;
+            } else if (c == '{') {
+                return fail("tablas en un renglón ({...}) no se admiten");
+            } else if (c == '_' && !json.empty() && digit(json.back()) && at_ + 1 < s_.size() && digit(s_[at_ + 1])) {
+                continue;  // 1_000
+            } else if (c != '\r') {
+                json += c == '\t' ? ' ' : c;
+            }
+        }
+        return depth == 0 || fail("lista sin cerrar");
+    }
+};
+
 // Lo que se muestra en el launcher y en el registro: sin saltos ni caracteres de control, y corto.
 std::string shown(const std::string &s, std::size_t most) {
     std::string out;
@@ -268,6 +386,14 @@ std::optional<Json> parse_json(const std::string &text, std::string &why) {
     return std::nullopt;
 }
 
+std::optional<Json> parse_toml(const std::string &text, std::string &why) {
+    Json out;
+    Toml t(text);
+    if (t.document(out)) return out;
+    why = t.why();
+    return std::nullopt;
+}
+
 std::string json_text(const std::string &s) {
     static const char *const kHex = "0123456789abcdef";
     std::string out = "\"";
@@ -318,9 +444,12 @@ std::optional<bool> version_fits(const std::string &version, const std::string &
 }
 
 std::optional<Manifest> parse_manifest(const std::string &text, std::string &why) {
-    using Kind = Json::Kind;
     const auto json = parse_json(text, why);
-    if (!json) return std::nullopt;
+    return json ? parse_manifest(*json, why) : std::nullopt;
+}
+std::optional<Manifest> parse_manifest(const Json &read, std::string &why) {
+    using Kind = Json::Kind;
+    const Json *const json = &read;
     if (!json->is(Kind::object)) return why = "tiene que empezar con {", std::nullopt;
     const auto bad = [&](const std::string &what) { return why = what, std::nullopt; };
     Manifest m;
@@ -331,8 +460,8 @@ std::optional<Manifest> parse_manifest(const std::string &text, std::string &why
         bool needed;
     };
     // MOD-HOOK: claves de texto de mod.json: clave, destino, tope en bytes (se corta lo que sobra) y si es obligatoria.
-    const Field fields[] = {{"id", &m.id, 64, true},           {"name", &m.name, 80, true},          {"version", &m.version, 32, true},       {"author", &m.author, 80, true},
-                            {"description", &m.description, 400, true}, {"game_version", &m.game_version, 64, true}, {"category", &m.category, 32, true}, {"conflict_group", &m.conflict_group, 64, false}};
+    const Field fields[] = {{"id", &m.id, 64, true},           {"name", &m.name, 80, true},          {"version", &m.version, 32, true},       {"author", &m.author, 80, false},
+                            {"description", &m.description, 400, false}, {"game_version", &m.game_version, 64, false}, {"category", &m.category, 32, false}, {"conflict_group", &m.conflict_group, 64, false}};
     for (const Field &f : fields) {
         const Json *v = json->find(f.key);
         if (!v || v->is(Kind::null)) {
@@ -343,12 +472,12 @@ std::optional<Manifest> parse_manifest(const std::string &text, std::string &why
         *f.to = f.to == &m.id ? v->text : shown(v->text, f.most);
     }
     if (!good_id(m.id)) return bad("id: solo letras sin tilde, números, punto, guion y guion bajo (hasta 64)");
-    if (!version_fits(kModsVersion, m.game_version)) return bad("game_version no se entiende; por ejemplo \">=0.9.1\"");
+    if (!m.game_version.empty() && !version_fits(kModsVersion, m.game_version)) return bad("game_version no se entiende; por ejemplo \">=0.9.1\"");
     if (const Json *v = json->find("priority")) {
         if (!v->is(Kind::number) || v->number < 0 || v->number > kMostPriority ||v->number != static_cast<int>(v->number)) return bad("priority va de 0 a 1000, sin decimales");
         m.priority = static_cast<int>(v->number);
     }
-    const std::pair<const char *, bool *> flags[] = {{"locks_resolution_1x", &m.locks_1x}, {"online_safe", &m.online_safe}};
+    const std::pair<const char *, bool *> flags[] = {{"locks_resolution_1x", &m.locks_1x}, {"online_safe", &m.online_safe}, {"enabled", &m.enabled}};
     for (const auto &f : flags)
         if (const Json *v = json->find(f.first)) {
             if (!v->is(Kind::boolean)) return bad(std::string(f.first) + " tiene que ser true o false");
@@ -365,6 +494,7 @@ std::optional<Manifest> parse_manifest(const std::string &text, std::string &why
         return true;
     };
     if (!words("provides", m.provides) || !words("capabilities", m.provides)) return bad("provides tiene que ser una lista de textos");
+    if (!words("features", m.features)) return bad("features tiene que ser una lista de textos");
     if (!words("requires_renderer", m.renderers)) return bad("requires_renderer tiene que ser una lista de textos");
     bool any = false;
     for (std::string &r : m.renderers) {
@@ -374,6 +504,44 @@ std::optional<Manifest> parse_manifest(const std::string &text, std::string &why
     }
     if (any) m.renderers.clear();
     return m;
+}
+
+fs::path manifest_file(const fs::path &mod) {
+    std::error_code error;
+    for (const char *name : {kManifest, kManifestToml})
+        if (fs::exists(mod / name, error)) return mod / name;
+    return {};
+}
+std::optional<Manifest> read_manifest(const fs::path &mod, std::string &why) {
+    const fs::path file = manifest_file(mod);
+    if (file.empty()) return why = "no está", std::nullopt;
+    const auto text = read_small(file, kMostManifest, why);
+    if (!text) return std::nullopt;
+    if (file.filename() == kManifest) return parse_manifest(*text, why);
+    const auto json = parse_toml(*text, why);
+    return json ? parse_manifest(*json, why) : std::nullopt;
+}
+
+// MOD-HOOK: los nombres que se pueden poner en features; `card`: hace falta Vulkan o Direct3D 12 (y casi todo eso, tambien los graficos mejorados).
+struct Feature {
+    const char *name;
+    bool card;
+};
+constexpr Feature kFeatures[] = {{"textures", false}, {"audio", false},         {"text", false},       {"video", false},       {"voice", false},       {"soundtrack", false}, {"performance", false},
+                                 {"graphics", true},  {"material_maps", true}, {"screen_shader", true}, {"bba_palettes", true}, {"armor_damage", true}};
+std::string limits(const Manifest &m, const std::string &renderer) {
+    const std::string api = renderer_id(renderer);
+    const bool card = api != "opengl" && api != "gdi" && api != "gl1";
+    std::string unseen, strange;
+    for (const std::string &f : m.features) {
+        const auto *const at = std::find_if(std::begin(kFeatures), std::end(kFeatures), [&](const Feature &k) { return lower(f) == k.name; });
+        if (at == std::end(kFeatures)) strange += (strange.empty() ? "" : ", ") + f;
+        else if (at->card && !card) unseen += (unseen.empty() ? "" : ", ") + f;
+    }
+    std::string out;
+    if (!unseen.empty()) out = unseen + ": solo con Vulkan o Direct3D 12; con esta API el resto del mod se usa igual";
+    if (!strange.empty()) out += (out.empty() ? "" : "; ") + std::string("features que esta versión no conoce: ") + strange;
+    return out;
 }
 
 const Mod *Catalog::find(const std::string &folder) const {
@@ -390,24 +558,23 @@ Catalog scan(const fs::path &folder, const std::optional<std::string> &config, c
         std::error_code bad;
         const std::string name = path_utf8(it->path().filename());
         if (it->is_directory(bad) && !name.empty() && name[0] != '.') names.push_back(name);
+        else if (ends(lower(name), ".zip") && it->is_regular_file(bad)) out.notes.push_back(shown(name, 80) + ": está comprimido; hay que sacarlo a una carpeta dentro de mods/");
     }
     std::sort(names.begin(), names.end(), [](const std::string &a, const std::string &b) { return lower(a) != lower(b) ? lower(a) < lower(b) : a < b; });
 
     std::vector<Mod> found;
     std::map<std::string, std::string> ids;  // id -> carpeta
     for (const std::string &name : names) {
-        const fs::path file = folder / utf8_path(name) / kManifest;
-        if (!fs::exists(file, error)) {
+        const fs::path file = manifest_file(folder / utf8_path(name));
+        if (file.empty()) {
             if (good_folder(name)) out.legacy.push_back(name);
             continue;
         }
         Mod m;
         m.folder = name;
         std::string why;
-        const auto text = read_small(file, kMostManifest, why);
-        const auto info = text ? parse_manifest(*text, why) : std::nullopt;
-        if (info) m.info = *info;
-        else m.problem = std::string(kManifest) + ": " + why;
+        if (const auto info = read_manifest(folder / utf8_path(name), why)) m.info = *info;
+        else m.problem = path_utf8(file.filename()) + ": " + why;
         if (m.problem.empty() && !good_folder(name)) m.problem = "el nombre de la carpeta no sirve: sin comas, barras ni puntos en las puntas";
         if (m.problem.empty())
             if (const auto [it, fresh] = ids.emplace(lower(m.info.id), name); !fresh) m.problem = "el id " + m.info.id + " ya lo usa la carpeta " + it->second;
@@ -432,7 +599,7 @@ Catalog scan(const fs::path &folder, const std::optional<std::string> &config, c
         if (std::any_of(list.begin(), list.end(), [&](const Saved &s) { return lower(s.id) == id; })) {
             known.emplace(id, std::move(m));
         } else {
-            m.enabled = std::any_of(ini.begin(), ini.end(), [&](const std::string &n) { return lower(n) == lower(m.folder); });
+            m.enabled = m.info.enabled || std::any_of(ini.begin(), ini.end(), [&](const std::string &n) { return lower(n) == lower(m.folder); });
             fresh.push_back(std::move(m));
         }
     }
@@ -490,7 +657,7 @@ std::string renderer_names(const Manifest &m) {
 
 std::string blocked(const Mod &m, const std::string &renderer) {
     if (!m.problem.empty()) return m.problem;
-    if (!version_fits(kModsVersion, m.info.game_version).value_or(false)) return "pide la versión " + m.info.game_version + " del juego (esta es la " + kModsVersion + ")";
+    if (!m.info.game_version.empty() && !version_fits(kModsVersion, m.info.game_version).value_or(false)) return "pide la versión " + m.info.game_version + " del juego (esta es la " + kReleaseName + ", que para los mods cuenta como " + kModsVersion + ")";
     if (!renderer_fits(m.info, renderer)) return "requiere " + renderer_names(m.info);
     return "";
 }
@@ -499,7 +666,10 @@ std::vector<std::string> active(const Catalog &c, const std::string &renderer, c
     std::vector<std::string> out;
     for (const Mod &m : c.mods) {
         const std::string why = blocked(m, renderer);
-        if (m.enabled && why.empty()) out.push_back(m.folder);
+        if (m.enabled && why.empty()) {
+            out.push_back(m.folder);
+            if (const std::string less = limits(m.info, renderer); notes && !less.empty()) notes->push_back(m.folder + ": " + less);
+        }
         else if (notes && (m.enabled || !m.problem.empty())) notes->push_back(m.folder + ": no se carga, " + why);
     }
     for (const std::string &name : ini)
@@ -522,7 +692,8 @@ std::string target_of(const std::string &path) {
     const std::string name = slash == std::string::npos ? key : key.substr(slash + 1), ext = dot == std::string::npos || (slash != std::string::npos && dot < slash) ? "" : key.substr(dot);
     if (name.empty() || name[0] == '.' || name == "thumbs.db" || name == "desktop.ini") return "";
     if (starts(key, "shaders/") || starts(key, "config/") || starts(key, "latino/")) return ends(key, ".txt") || ends(key, ".md") ? "" : key;
-    if (ext.empty() || ext == ".txt" || ext == ".md" || ext == ".json" || ext == ".ini" || ext == ".url" || ext == ".jpg") return "";
+    if (ext.empty() || ext == ".txt" || ext == ".md" || ext == ".json" || ext == ".ini" || ext == ".url" || ext == ".jpg" || ext == ".toml") return "";
+    if (starts(key, "bgm/")) return "";  // la banda sonora de un mod se suma a la de los otros: no reemplaza nada
     key = strip_kind(key);
     for (const char *prefix : {"assets/", "data/afsdata/"})
         if (starts(key, prefix)) key.erase(0, std::char_traits<char>::length(prefix));

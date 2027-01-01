@@ -1,0 +1,15 @@
+{
+  "id": "musica_propia",
+  "name": "Música propia",
+  "version": "1.0.0",
+  "author": "Tu nombre",
+  "description": "Plantilla para sumar temas a la selección de escenario. Los archivos los ponés vos.",
+  "category": "audio",
+  "priority": 100,
+  "features": [
+    "soundtrack"
+  ],
+  "requires_renderer": [
+    "any"
+  ]
+}

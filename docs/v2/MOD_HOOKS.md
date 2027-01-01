@@ -6,65 +6,94 @@ Generada por `tools/re/ganchos.py`: no editar a mano. Cómo usarlos: `MODDING_GU
 
 ### `launcher/src/core.cpp`
 
-- **53** `game_exe`: nombre del ejecutable del juego que lanza el launcher (tiene que estar en la misma carpeta).
-- **79** `choose_look`: lo que enciende «Mejorado». La sangre queda aparte: la elige el jugador.
-- **134** `read_options`: claves y valores del ini que entiende el launcher; una opción nueva va acá, en write_options y en Options::operator==.
-- **228** `active_mods`: orden de carga de las carpetas sin mod.json en la clave "mods" del ini (la de texturas va siempre al final).
-- **298** `reserved_key`: teclas que no se pueden asignar a un botón (nombres de SDL): teclas F y sistema del juego, y WASD (palanca izquierda).
-- **321** `install_percent`: formato de las líneas de avance que imprime el juego al instalar; si cambia allá, cambia acá.
+- **54** `game_exe`: nombre del ejecutable del juego que lanza el launcher (tiene que estar en la misma carpeta).
+- **80** `choose_look`: lo que enciende «Mejorado».
+- **145** `read_options`: claves y valores del ini que entiende el launcher; una opción nueva va acá, en write_options y en Options::operator==.
+- **247** `active_mods`: orden de carga de las carpetas sin mod.json en la clave "mods" del ini (la de texturas va siempre al final).
+- **321** `reserved_key`: teclas que no se pueden asignar a un botón (nombres de SDL): teclas F y sistema del juego, y WASD (palanca izquierda).
+- **344** `install_percent`: formato de las líneas de avance que imprime el juego al instalar; si cambia allá, cambia acá.
 
 ### `launcher/src/main.cpp`
 
 - **46** `kGold`: colores del texto (acento dorado, apagado, error, correcto); el dorado de los botones está repetido como ImVec4 más abajo.
 - **171** `setup_style`: fuentes y tamaños (px) de la ventana; si falta la regular se usa la incorporada de ImGui.
-- **442** `tab_video`: renderizadores ofrecidos; valores, etiquetas, el tope 6 del bucle y lo que acepta read_options van juntos.
-- **598** `tab_controls`: las tablas indexan kButtons de 0 a 2 * kKeysPerColumn - 1; si cambia la cantidad de botones hay que ajustar esto.
-- **647** `draw_main`: pestañas de la pantalla principal y su orden; cada una dibuja con una función tab_*.
-- **723** `main`: tamaño inicial de la ventana (px); el mínimo se fija más abajo.
+- **446** `tab_video`: las imagenes por segundo que se buscan; valores, etiquetas y lo que acepta read_options van juntos.
+- **452** `tab_video`: renderizadores ofrecidos; valores, etiquetas, el tope 6 del bucle y lo que acepta read_options van juntos.
+- **460** `tab_video`: pasos del juego por segundo; valores, etiquetas y lo que acepta read_options van juntos.
+- **466** `tab_video`: el ahorro para una PC vieja; valores, etiquetas y lo que acepta read_options van juntos.
+- **472** `tab_video`: cuantas particulas se dibujan; valores, etiquetas y lo que acepta read_options van juntos.
+- **632** `tab_controls`: las tablas indexan kButtons de 0 a 2 * kKeysPerColumn - 1; si cambia la cantidad de botones hay que ajustar esto.
+- **681** `draw_main`: pestañas de la pantalla principal y su orden; cada una dibuja con una función tab_*.
+- **757** `main`: tamaño inicial de la ventana (px); el mínimo se fija más abajo.
 
 ### `src/app/cpu_check.cpp`
 
-- **46** `run_other`: nombre del ejecutable de reserva, junto a este; debe coincidir con el que genera la compilacion.
+- **73** `run`: nombre del ejecutable de reserva, junto a este; debe coincidir con el que genera la compilacion.
+
+### `src/app/fps_goal.hpp`
+
+- **21** `FpsGoal`: cuando se baja a 25 (menos de kLow imagenes por segundo durante kLowFor segundos) y cuando se vuelve a subir: con la placa libre (una imagen del juego y las intermedias entran en kRoom del tiempo) durante kClearFor segundos, o al cambiar de escena.
 
 ### `src/app/main.cpp`
 
-- **150** `show_text`: la letra del contador (3x5, fila por fila, 1 = pixel encendido), su tamanio, colores (0xAABBGGRR) y posicion.
-- **182** `Pace`: cuanto sonido se busca tener en cola; mas cola aguanta mejor los tirones y atrasa el sonido.
-- **735** `platform_main`: que opciones puede fijar un preset de mod y quien gana frente a la linea de ordenes y a las variables de entorno.
-- **764** `platform_main`: orden de carga de personajes: config/characters de los mods activos y al final mods/characters.
+- **182** `show_text`: la letra del contador (3x5, fila por fila, 1 = pixel encendido), su tamanio, colores (0xAABBGGRR) y posicion.
+- **220** `Pace`: cuanto sonido se busca tener en cola; mas cola aguanta mejor los tirones y atrasa el sonido.
+- **1073** `run_window`: el dibujador de fabrica, con y sin ventana. Los de antes, solo a pedido (--renderer=ref|fast o SS_RENDERER) y en las corridas del banco del VU1, que los miden.
+- **1128** `run_window`: que opciones puede fijar un preset de mod y quien gana frente a la linea de ordenes y a las variables de entorno.
+- **1179** `run_window`: orden de carga de personajes: config/characters de los mods activos y al final mods/characters.
 
 ### `src/app/mods_host.cpp`
 
-- **76** `decode`: los formatos de sonido son los decodificadores registrados en custom_audio; add_flac muestra como sumar otro.
-- **338** `use_pictures`: solo se reemplazan imagenes RGBA8888 o indexadas con paleta RGBA8888.
-- **386** `latino_voice`: un mod se reconoce como doblaje latino por tener un archivo VOZ_LATINA en su raiz.
+- **77** `decode`: los formatos de sonido son los decodificadores registrados en custom_audio; add_flac muestra como sumar otro.
+- **339** `use_pictures`: solo se reemplazan imagenes RGBA8888 o indexadas con paleta RGBA8888.
+- **393** `latino_voice`: un mod se reconoce como doblaje latino por tener un archivo VOZ_LATINA en su raiz.
 
 ### `src/app/mods_host.hpp`
 
-- **26** `use_pictures`: la preparacion de sonidos, bancos de gritos e imagenes de los mods esta en mods_host.cpp. Le pasa a la GPU las imágenes .png de los mods. Antes de ps2::init_graphics().
+- **34** `use_pictures`: la preparacion de sonidos, bancos de gritos e imagenes de los mods esta en mods_host.cpp. Le pasa a la GPU las imágenes .png de los mods. Antes de ps2::init_graphics().
+
+### `src/app/pacer.hpp`
+
+- **40** `Pacer`: cuanto atraso seguido hace falta para empezar a saltear (unos 6 refrescos muy tarde en poco tiempo, o tiempo perdonado varias veces con menos de dos segundos entre una y otra) y cuanto tarda en dejar de hacerlo (5 segundos a tiempo).
+
+### `src/app/saving_advice.hpp`
+
+- **15** `SavingAdvice`: cuándo se dice que no alcanza: menos de kFew imágenes por segundo o menos de kSlow de la velocidad del juego, en kEnough segundos de pelea.
 
 ### `src/app/settings.cpp`
 
-- **27** `kLimits`: un limite, escala o modo de imagen nuevo va aqui, en su enum y en limit_rate / scale_code / look_code.
-- **118** `picture_aspect`: proporcion minima y maxima en 16:9; subir kWidest abre mas campo visual en monitores ultra anchos.
-- **132** `parse_settings`: claves que acepta saintseiya.ini; una nueva suma su rama aqui y su linea en settings_text.
+- **29** `kLimits`: un limite, escala o modo de imagen nuevo va aqui, en su enum y en limit_rate / scale_code / look_code.
+- **80** `kLittle`: los telefonos vendidos como de 2 GB dicen entre 1.800 y 2.000
+- **176** `picture_aspect`: proporcion minima y maxima en 16:9; subir kWidest abre mas campo visual en monitores ultra anchos. Un telefono queda en 16:9: en 20:9 los menus no llegan a los bordes y se ve lo que el juego deja fuera de cuadro; en las franjas de los lados caen los controles tactiles. En la pelea nada de eso molesta.
+- **196** `parse_settings`: claves que acepta saintseiya.ini; una nueva suma su rama aqui y su linea en settings_text.
 
 ### `src/app/settings.hpp`
 
-- **30** `Settings`: valores de fabrica de cada opcion; rigen cuando saintseiya.ini no existe o no trae la clave. Una opcion nueva se agrega aca y en parse_settings / settings_text (settings.cpp).
-- **49** `Settings`: el valor de fabrica de cada uno; con los tres apagados el juego se dibuja como en la consola («PS2 fiel», F-0261, F-0268). Necesitan dibujar por la placa: no andan con opengl, gdi ni gl1.
+- **51** `Settings`: valores de fabrica de cada opcion; rigen cuando saintseiya.ini no existe o no trae la clave. Una opcion nueva se agrega aca y en parse_settings / settings_text (settings.cpp).
+- **61** `Settings`: la frecuencia de fabrica. Pasos de la consola por segundo: 50 el disco europeo, 60 el japones. El juego cuenta el tiempo con ellos: la velocidad es la misma, con mas pasos. 0 es `auto`: lo decide steps_per_second().
+- **72** `skip_pictures`: de fabrica de fabrica; que quiere decir en cada equipo: particles_variable() de fabrica
+- **78** `Settings`: el valor de fabrica de cada uno; sin brillo ni danio el juego se dibuja como en la consola («PS2 fiel», F-0261, F-0268). Necesitan dibujar por la placa: no andan con opengl, gdi ni gl1.
+- **143** `most_refreshes`: con 6 un telefono de 2016 pelea a velocidad normal con 9 o 10 imagenes por segundo; el juego original no pasa de unos 3 y ahi se vuelve lento (F-0290). `asked`: PS2_FOLLOW.
 
 ### `src/app/setup.cpp`
 
-- **15** `kTitle`: titulo de las ventanas de instalacion y avance.
-- **56** `bar`: colores y medidas de la barra de avance (fondo, marco, hueco y relleno, en ese orden).
-- **86** `small_window`: tamano en pixeles de la ventana de instalacion y avance.
+- **19** `kTitle`: titulo de las ventanas de instalacion y avance.
+- **93** `bar`: colores y medidas de la barra de avance (fondo, marco, hueco y relleno, en ese orden).
+- **123** `small_window`: tamano en pixeles de la ventana de instalacion y avance.
 
 ### `src/app/shader_check.cpp`
 
 - **21** `kMostShader`: tamano maximo en bytes de un .wgsl de mod (4 MiB).
 - **94** `Card`: lo que un blit.wgsl de mod puede usar: binding 0 = storage de solo lectura, 1 = uniform (ambos en fragment), entradas "vs" y "fs", salida BGRA8. Cambiarlo exige cambiar tambien el paso de la ventana del motor.
 - **156** `usable_gs_shader`: la prueba de gs.wgsl: cuantos cuadros corre (--frames) y cuanto se espera (1200 vueltas de 50 ms = 60 s).
+
+### `src/app/track_bar.cpp`
+
+- **22** `bar_picture`: el tamaño y el lugar de la franja: centrada, abajo, en el lugar que dejan el cartel y el marco de la vista (kRoom, en src/overrides/aspect.inc), al ancho de la imagen de 4:3.
+
+### `src/app/track_bar.hpp`
+
+- **14** `TrackKeys`: qué botones cambian la pista y a qué ritmo se repiten.
 
 ### `src/app/viewer.cpp`
 
@@ -81,8 +110,9 @@ Generada por `tools/re/ganchos.py`: no editar a mano. Cómo usarlos: `MODDING_GU
 - **29** `kMostScanned`: tope de bytes de un archivo en el que export_base busca imagenes; subirlo hace exportar mas lento
 - **55** `kReadme`: texto del LEEME.txt que queda junto a la carpeta exportada
 - **199** `take_group`: carpetas cuyas tomas un doblaje puede repetir para completar las que no trae
-- **310** `plan`: lo que un mod con mod.json trae y no reemplaza archivos del juego
-- **321** `plan`: formatos de sonido que se aceptan como reemplazo
+- **321** `plan`: lo que un mod con mod.json trae y no reemplaza archivos del juego
+- **332** `plan`: formatos de sonido que se aceptan como reemplazo
+- **364** `plan`: los mapas que acompañan a una imagen, por el final de su nombre. Una imagen del juego que se llama asi es antes ella misma.
 
 ### `src/mods/characters.cpp`
 
@@ -106,23 +136,25 @@ Generada por `tools/re/ganchos.py`: no editar a mano. Cómo usarlos: `MODDING_GU
 ### `src/mods/manifest.cpp`
 
 - **18** `kMostJsonDepth`: topes de lo que admite un mod.json o un nombre de carpeta; los mensajes de error repiten algunos de estos numeros.
-- **212** `renderer_id`: alias de renderizador que acepta requires_renderer y la opcion de graficos.
-- **333** `parse_manifest`: claves de texto de mod.json: clave, destino, tope en bytes (se corta lo que sobra) y si es obligatoria.
-- **517** `target_of`: que carpetas y extensiones de un mod cuentan para los conflictos; .wav, .ogg y .flac compiten con el .adx del mismo nombre.
+- **330** `renderer_id`: alias de renderizador que acepta requires_renderer y la opcion de graficos.
+- **462** `parse_manifest`: claves de texto de mod.json: clave, destino, tope en bytes (se corta lo que sobra) y si es obligatoria.
+- **525** `Feature`: los nombres que se pueden poner en features; `card`: hace falta Vulkan o Direct3D 12 (y casi todo eso, tambien los graficos mejorados).
+- **687** `target_of`: que carpetas y extensiones de un mod cuentan para los conflictos; .wav, .ogg y .flac compiten con el .adx del mismo nombre.
 
 ### `src/mods/manifest.hpp`
 
-- **16** `kModsVersion`: la version que ven los mods en game_version; subirla deja afuera a los que piden otro rango.
+- **16** `kModsVersion`: la version que ven los mods en game_version; subirla deja afuera a los que piden otro rango. La numeracion del juego volvio a 0.x despues de la v1.1. La de los mods sigue la cuenta de antes: comparado con 0.2, uno que pide ">=0.9.1" no cargaria.
 
 ### `src/mods/presets.cpp`
 
 - **22** `read_preset`: las claves que admiten config/graphics.json y config/performance.json, con sus rangos.
-- **88** `read_bba`: rangos de cada momento (at, damage, marks).
-- **126** `read_extras`: archivos de preset de un mod, en orden: graphics.json manda sobre performance.json.
+- **121** `read_bba`: rangos de cada momento (at, damage, marks).
+- **171** `read_palettes`: claves y rangos de config/bba_palettes.json.
+- **198** `read_extras`: archivos de preset de un mod, en orden: graphics.json manda sobre performance.json.
 
 ### `src/mods/presets.hpp`
 
-- **33** `kMostBeats`: momentos por ataque en bba_timings.json; el mensaje de error de read_bba repite el 11.
+- **41** `kMostBeats`: momentos por ataque en bba_timings.json; el mensaje de error de read_bba repite el 11.
 
 ### `src/mods/swdm.cpp`
 
@@ -130,6 +162,14 @@ Generada por `tools/re/ganchos.py`: no editar a mano. Cómo usarlos: `MODDING_GU
 - **135** `stretch`: el + 8 es la cola, en tics, que se deja sonar despues del final de la muestra
 - **218** `resample`: calidad del cambio de frecuencia: mas lobulos, corte mas fino y mas lento; 0.96 es la fraccion de la banda que pasa
 - **268** `bank_replace`: orden de entrada de las muestras cuando no entran todas en `limit`
+
+### `src/music/tracks.cpp`
+
+- **25** `Named`: las pistas del disco que se ven en la lista, en orden, y cómo se llaman. Las ocho primeras llevan el escenario donde suenan (la tabla 0x408780 del juego); de las otras no se sabe el nombre. Son las que tienen puntos de repetición, duran 45 segundos o más y no son copia de otra.
+
+### `src/music/tracks.hpp`
+
+- **26** `of_a_fight`: cuáles se cambian por la pista elegida; las escenas, los finales, el título y los menús quedan como son.
 
 ### `src/net/code.cpp`
 
@@ -147,12 +187,12 @@ Generada por `tools/re/ganchos.py`: no editar a mano. Cómo usarlos: `MODDING_GU
 ### `src/net/session.cpp`
 
 - **13** `kProtocol`: subir kProtocol al cambiar cualquier paquete o los bytes de Input.
-- **239**: como reacciona el retraso automatico a las esperas (kMostLate, kForgetLateAfter, kShrinkAfter).
+- **271**: como reacciona el retraso automatico a las esperas (kMostLate, kForgetLateAfter, kShrinkAfter).
 
 ### `src/net/session.hpp`
 
-- **36** `Session`: tope del retraso de entrada; mas alto tolera peor conexion a costa de respuesta.
-- **38** `Session`: segundos sin noticias antes de dar la pelea por perdida (kTimeout) o la sala por inexistente (kJoinTimeout).
+- **37** `Session`: tope del retraso de entrada; mas alto tolera peor conexion a costa de respuesta.
+- **39** `Session`: segundos sin noticias antes de dar la pelea por perdida (kTimeout) o la sala por inexistente (kJoinTimeout).
 
 ### `src/net/socket.hpp`
 
@@ -161,27 +201,31 @@ Generada por `tools/re/ganchos.py`: no editar a mano. Cómo usarlos: `MODDING_GU
 ### `src/online/art.cpp`
 
 - **14** `kPlaque`: de que imagenes de CHARSELPARTS salen el marco, el fondo y las letras de las placas.
-- **153**: la palabra ONLINE se arma con estos recortes {imagen, columna inicial, ancho} en pixeles.
-- **235**: colores del texto (degrade, atenuado, caracter en edicion y su subrayado).
+- **176**: la palabra ONLINE se arma con estos recortes {imagen, columna inicial, ancho} en pixeles.
+- **205**: la franja, en pixeles del juego: el alto total, el del filo de piedra, el ancho de los postes, el alto de una mayuscula, el de una flecha y el de un boton.
+- **207**: de que lugar de las imagenes sale cada parte {columna, fila, ancho, alto}.
+- **250**: los colores de las letras, arriba, en el medio y abajo: el titulo, el numero de pista y la letra de un boton.
+- **422**: colores del texto (degrade, atenuado, caracter en edicion y su subrayado).
 
 ### `src/online/play.cpp`
 
-- **36** `kMinutes`: limites de tiempo elegibles en la sala, en minutos (0: sin limite).
-- **55** `kRoad`: entrada programada "cuadro:boton[:cuadros]" del estado comun; si cambia, subir kProtocol y revisar kStartFrame.
-- **153**: que esta desbloqueado en las peleas online.
+- **40** `kMinutes`: limites de tiempo elegibles en la sala, en minutos (0: sin limite).
+- **59** `kRoad`: entrada programada "cuadro:boton[:cuadros]" del estado comun; si cambia, subir kProtocol y revisar kStartFrame.
+- **157**: que esta desbloqueado en las peleas online.
 
 ### `src/online/play.hpp`
 
 - **32** `kDefaultPort`: puerto UDP de las salas; Quick Match solo encuentra salas en este mismo puerto.
-- **57** `Options`: servidores STUN, "nombre:puerto"; se prueban en este orden.
+- **58** `Options`: servidores STUN, "nombre:puerto"; se prueban en este orden.
 
 ### `src/overrides/aspect.inc`
 
-- **37** `kMostZoom`: tope del agrandado de las imagenes a pantalla completa; mas alto recorta mas arriba y abajo.
-- **41** `kTitleZoom`: subirlo acerca los personajes al centro y tapa mas el logo.
-- **45** `kMenuZoom`: zoom del menu principal; se limita a 1/k (ver menu_zoom).
-- **190** `sprite_packet`: rectangulo del muñeco de carga, en pixeles de 512x512.
-- **232** `sprite_packet`: rectangulos del marco VS; una textura con otra geometria no se reconoce y se trata como sprite comun.
+- **38** `kMostZoom`: tope del agrandado de las imagenes a pantalla completa; mas alto recorta mas arriba y abajo.
+- **42** `kTitleZoom`: subirlo acerca los personajes al centro y tapa mas el logo.
+- **46** `kMenuZoom`: zoom del menu principal; se limita a 1/k (ver menu_zoom).
+- **48** `kRoom`: la seleccion de escenario: cuanto suben el cartel y el marco, y desde que altura un dibujo es de los de abajo (en pixeles de 512x512; el marco termina en 497).
+- **208** `sprite_packet`: rectangulo del muñeco de carga, en pixeles de 512x512.
+- **250** `sprite_packet`: rectangulos del marco VS; una textura con otra geometria no se reconoce y se trata como sprite comun.
 
 ### `src/overrides/game/ai_cpu/ai_cpu_clean.cpp`
 
@@ -386,16 +430,16 @@ Generada por `tools/re/ganchos.py`: no editar a mano. Cómo usarlos: `MODDING_GU
 
 ### `src/overrides/game/combat/combat_scene_tasks.cpp`
 
-- **61** `PromptPlace`: el lugar del aviso, kCentreX y kCentreY, y lo que mide al final, kSmallest.
-- **80** `bba_prompt_missed_001D6D00`: cuanto dura: kShown y kFading.
-- **850** `combat_update_cutscene_step_machine_001D1BB0`: cuando se puede contestar un Big Bang Attack: BigBangScene::kWindowTime (12 cuadros desde que lo marca el archivo de la escena) y kEarliest (desde cuando apretar lo pierde). quien contesta y con que: ask_rival, el metodo 204 del control (circulo; la maquina lo sortea). Para que nadie conteste, no llamarla; para que siempre haya duelo, go_to(next). que pasa segun quien gane el duelo: `rival_won`, en duel. kAttack sigue el ataque; kLoadTurn hace que el rival lo devuelva, con las escenas kTurnScene (se da vuelta) y kReturnScene (el ataque). que boton saltea una escena con voz: kSkipButtons. Los sonidos del aviso: dato::bba_aviso_sonido_antes y bba_aviso_sonido_a_tiempo. el final de la escena: en play, cuando pasa a kRelease. Los velos: dato::bba_sigue_velo_paso, bba_devuelve_velo_paso y bba_devuelve_velo_opacidad.
-- **1348** `combat_load_scene_coroutine_001D4490`: que frase dice un personaje al entrar: choose_phrase, o escena_cinematica_combate::indice_entrada_forzado. No saltear el sorteo. cuando se puede contestar un Big Bang Attack: `may_answer` y `allowed`, en begin_attack. Cuanto dura la escena: set_duration. las voces de un personaje: voices, la tabla kVoicesByCharacter.
-- **1685** `combat_construct_battle_from_params_00281ED0`: el angulo de la camara: dato::semiangulo_camara_combate, en set_cameras. El archivo de flujo de cada escenario (parece la musica): kMusicByStage, en finish. hasta que distancia se oyen los sonidos comunes, y cuanto se van a un costado (el divisor de audio_tasks.cpp, 21F410 y 21F580): kReachFight y kReachRace, en load_sound_bank.
-- **1957** `combat_load_scene_files_coroutine_001D50F0`: que archivo de escenas usa un personaje: `file_of`, la primera palabra de su lista en kFilesByCharacter. MOD-HOOK: los archivos comunes: kSpritesFile y kDataFile.
-- **1970** `cutscene_request_character_files_001D3940`: que archivos usa: en la lista de cada personaje (dato::archivos_escena_por_personaje), +4 y +8, y desde +40, uno por cada personaje que tenga enfrente (la lista es la del rival).
-- **2251** `combat_restart_stream_from_file_00281900`: que musica suena en cada pelea: camara_pelea::archivo_flujo; lo pone combat_construct_battle_from_params_00281ED0. El volumen y la entrada: las dos ultimas llamadas de restart.
-- **2264** `combat_create_sound_bank_00282630`: hasta donde se oyen los sonidos comunes: dato::sonidos_alcance_pelea y dato::sonidos_alcance_carrera.
-- **2866** `combat_create_cameras_00282760`: la niebla de cada escenario: dato::tabla_parametros_camara (set_fog). El angulo de la camara: dato::semiangulo_camara_combate.
+- **64** `PromptPlace`: el lugar del aviso, kCentreX y kCentreY, y lo que mide al final, kSmallest.
+- **83** `bba_prompt_missed_001D6D00`: cuanto dura: kShown y kFading.
+- **853** `combat_update_cutscene_step_machine_001D1BB0`: cuando se puede contestar un Big Bang Attack: BigBangScene::kWindowTime (12 cuadros desde que lo marca el archivo de la escena) y kEarliest (desde cuando apretar lo pierde). quien contesta y con que: ask_rival, el metodo 204 del control (circulo; la maquina lo sortea). Para que nadie conteste, no llamarla; para que siempre haya duelo, go_to(next). que pasa segun quien gane el duelo: `rival_won`, en duel. kAttack sigue el ataque; kLoadTurn hace que el rival lo devuelva, con las escenas kTurnScene (se da vuelta) y kReturnScene (el ataque). que boton saltea una escena con voz: kSkipButtons. Los sonidos del aviso: dato::bba_aviso_sonido_antes y bba_aviso_sonido_a_tiempo. el final de la escena: en play, cuando pasa a kRelease. Los velos: dato::bba_sigue_velo_paso, bba_devuelve_velo_paso y bba_devuelve_velo_opacidad.
+- **1351** `combat_load_scene_coroutine_001D4490`: que frase dice un personaje al entrar: choose_phrase, o escena_cinematica_combate::indice_entrada_forzado. No saltear el sorteo. cuando se puede contestar un Big Bang Attack: `may_answer` y `allowed`, en begin_attack. Cuanto dura la escena: set_duration. las voces de un personaje: voices, la tabla kVoicesByCharacter.
+- **1688** `combat_construct_battle_from_params_00281ED0`: el angulo de la camara: dato::semiangulo_camara_combate, en set_cameras. El archivo de flujo de cada escenario (parece la musica): kMusicByStage, en finish. hasta que distancia se oyen los sonidos comunes, y cuanto se van a un costado (el divisor de audio_tasks.cpp, 21F410 y 21F580): kReachFight y kReachRace, en load_sound_bank.
+- **1960** `combat_load_scene_files_coroutine_001D50F0`: que archivo de escenas usa un personaje: `file_of`, la primera palabra de su lista en kFilesByCharacter. MOD-HOOK: los archivos comunes: kSpritesFile y kDataFile.
+- **1973** `cutscene_request_character_files_001D3940`: que archivos usa: en la lista de cada personaje (dato::archivos_escena_por_personaje), +4 y +8, y desde +40, uno por cada personaje que tenga enfrente (la lista es la del rival).
+- **2254** `combat_restart_stream_from_file_00281900`: que musica suena en cada pelea: camara_pelea::archivo_flujo; lo pone combat_construct_battle_from_params_00281ED0. El volumen y la entrada: las dos ultimas llamadas de restart.
+- **2267** `combat_create_sound_bank_00282630`: hasta donde se oyen los sonidos comunes: dato::sonidos_alcance_pelea y dato::sonidos_alcance_carrera.
+- **2869** `combat_create_cameras_00282760`: la niebla de cada escenario: dato::tabla_parametros_camara (set_fog). El angulo de la camara: dato::semiangulo_camara_combate.
 
 ### `src/overrides/game/combat/combat_screens_tasks.cpp`
 
@@ -412,6 +456,11 @@ Generada por `tools/re/ganchos.py`: no editar a mano. Cómo usarlos: `MODDING_GU
 - **374** `stage_break_matching_pieces_random_motion_00283FA0`: con que fuerza sale: kPush. Cuanto tarda en caer: kReach y kPerUnit (mas cerca en altura del golpe, mas tarda). Cuanto se tuerce y gira: kTiltSpread y kSpinSpread. que efecto la acompania: kFallEffect. Para que no se rompa nada, volver al entrar.
 - **411** `stage_get_fighter_start_position_002AFA30`: a que distancia empiezan: dato::distancia_inicial_equipos (40, de uno al otro). El centro y el giro de cada escenario: dato::vectores_por_escenario (28 bytes por fila).
 - **480** `broken_piece_emit_periodic_random_effect_00283680`: cada cuanto sale la nube: kEvery (kPeriod es lo que se le descuenta al reloj). Cuanto se corre: kSide, kSideSpread y kRise. Que efecto es: kDust.
+
+### `src/overrides/game/core_engine/core_engine_tasks.cpp`
+
+- **6086** `maybe_FrameEndWait`: el hilo que hace las imagenes, que es el que espera cuando el equipo no llega (F-0290)
+- **6125** `maybe_FrameEndWait`: lo mas que avanza el mundo en una imagen, en sesentavos de segundo. El juego usa 4; con un equipo que no llega y hace menos imagenes, lo que duran esos refrescos, para que no vaya mas lento (F-0290).
 
 ### `src/overrides/game/dialogue/dialogue_tasks.cpp`
 
@@ -750,6 +799,10 @@ Generada por `tools/re/ganchos.py`: no editar a mano. Cómo usarlos: `MODDING_GU
 - **554** `afs_open_001546F0`: abre el AFS de datos (ruta en 0x0045B550) con 8310 entradas. Para agregar archivos hay que subir ese 8310 y tambien el limite 8311 y la tabla de nombres que usa file_id_by_name_00154A70.
 - **2749** `file_id_by_name_00154A70`: nombre de archivo (a0) a numero: tabla de punteros a nombres en 0x003D7A90, sin distinguir mayusculas; a1 = por donde empezar a buscar. Devuelve 0 si no esta (igual que la entrada 0). Cambiar un puntero redirige ese nombre.
 
+### `src/overrides/game/graphics_vu/graphics_vu_manual.cpp`
+
+- **8828** `li`: la espera de un equipo que hace menos imagenes no le quita tiempo a la carga (F-0308)
+
 ### `src/overrides/game/hud/hud_clean.cpp`
 
 - **29** `hud_life_bar_set_life_001C9000`: la vida mas alta que muestra: kMaxLife. Es solo lo que se dibuja, no la vida del luchador.
@@ -761,13 +814,13 @@ Generada por `tools/re/ganchos.py`: no editar a mano. Cómo usarlos: `MODDING_GU
 - **133** `hud_tutorial_message_create_if_needed_001C7420`: que voces suenan con cada mensaje: kMessages (cada lista: cuando empieza, en cuadros, y que voz; termina en -1).
 - **207** `hud_voice_sequence_update_001C7100`: que voces suenan y cuando: las listas de hud_tutorial_message_create_if_needed_001C7420.
 - **391** `hud_clock_place_hidden_001C6D50`: donde va ese dibujo (los numeros de `place`) y que pedazo de la textura es (kLeft y kWidth).
-- **425** `hud_clock_update_digits_001C6790`: que tan rapido corre: dato::reloj_velocidad (0 lo detiene). No baja de 1 segundo: ahi hud_clock_expired_001C6D00 dice que se acabo. Lo mas que muestra: kMost. El tiempo del comienzo lo pone hud_create_clock_001C6080. En cuanto aparece o desaparece: kFadeStep, por cuadro.
-- **553** `hud_create_textured_sprite_001C9CF0`: donde va: dato::posiciones_elemento_hud_por_lado; que textura usa: gp_::medidor_textura.
-- **600** `hud_bars_construct_sprites_001C90C0`: la vida que muestra al empezar: kFullLife. Las texturas: gp_::barra_textura_* (cual del paquete).
-- **753** `hud_bars_setup_portrait_hp_sprites_001C7E70`: donde va cada dibujo de la barra y que pedazo de su textura muestra: los numeros de cada caso (el primero es el lado 1, a la izquierda). La profundidad: kFrontDepth.
-- **810** `hud_number_construct_three_sprites_001C98A0`: donde van: los numeros de `place` y `write` (kX: el primero es el lado 1).
-- **960** `hud_message_animate_zoom_phases_001CAEE0`: cuanto dura: Zoom::kFrames y kGrowSpeed; cuanto gira: Zoom::kTurn.
-- **1063** `hud_update_hp_bar_001C8330`: solo lo que se dibuja, no la vida del luchador. Los colores: dato::barra_color_vida_1_llena, _vacia, dato::barra_color_vida_2_llena y _vacia; el ancho: dato::barra_ancho.
+- **429** `hud_clock_update_digits_001C6790`: que tan rapido corre: dato::reloj_velocidad (0 lo detiene). No baja de 1 segundo: ahi hud_clock_expired_001C6D00 dice que se acabo. Lo mas que muestra: kMost. El tiempo del comienzo lo pone hud_create_clock_001C6080. En cuanto aparece o desaparece: kFadeStep, por cuadro.
+- **557** `hud_create_textured_sprite_001C9CF0`: donde va: dato::posiciones_elemento_hud_por_lado; que textura usa: gp_::medidor_textura.
+- **604** `hud_bars_construct_sprites_001C90C0`: la vida que muestra al empezar: kFullLife. Las texturas: gp_::barra_textura_* (cual del paquete).
+- **757** `hud_bars_setup_portrait_hp_sprites_001C7E70`: donde va cada dibujo de la barra y que pedazo de su textura muestra: los numeros de cada caso (el primero es el lado 1, a la izquierda). La profundidad: kFrontDepth.
+- **814** `hud_number_construct_three_sprites_001C98A0`: donde van: los numeros de `place` y `write` (kX: el primero es el lado 1).
+- **964** `hud_message_animate_zoom_phases_001CAEE0`: cuanto dura: Zoom::kFrames y kGrowSpeed; cuanto gira: Zoom::kTurn.
+- **1067** `hud_update_hp_bar_001C8330`: solo lo que se dibuja, no la vida del luchador. Los colores: dato::barra_color_vida_1_llena, _vacia, dato::barra_color_vida_2_llena y _vacia; el ancho: dato::barra_ancho.
 
 ### `src/overrides/game/hud/hud_tasks.cpp`
 
@@ -828,9 +881,9 @@ Generada por `tools/re/ganchos.py`: no editar a mano. Cómo usarlos: `MODDING_GU
 
 ### `src/overrides/overrides.cpp`
 
-- **583** `kStep`: de a 64 bytes, hasta 2 KB; lo mas grande va al sistema
-- **12551** `accion_luchador`: buscar aca el nombre de una accion o fase y despues sus usos.
-- **18164** `Quick`: puntos que se atienden aunque ninguna funcion los reemplace; lo que miren aspect, online_menu, team_battle o voice_latino va aca.
+- **673** `kStep`: de a 64 bytes, hasta 2 KB; lo mas grande va al sistema
+- **12662** `accion_luchador`: buscar aca el nombre de una accion o fase y despues sus usos.
+- **18275** `Quick`: puntos que se atienden aunque ninguna funcion los reemplace; lo que miren aspect, online_menu, team_battle o voice_latino va aca.
 
 ### `src/overrides/team_battle.inc`
 
@@ -842,6 +895,10 @@ Generada por `tools/re/ganchos.py`: no editar a mano. Cómo usarlos: `MODDING_GU
 
 - **16** `kJapanese`: lineas de MSG_OPTION.BIN que se muestran como opciones de voz; kLatino es la etiqueta agregada.
 - **27** `choice_file`: archivo donde se guarda la voz elegida; lo lee el programa al arrancar para ordenar los mods de doblaje.
+
+### `src/platform/sound_queue.hpp`
+
+- **12** `SoundQueue`: cuanto se junta antes de volver a sonar, y cuanto sonido puede esperar antes de tirar lo que llega (el juego viene adelantado).
 
 ## Motor (dentro del runtime; los agrega `patches/ps2-native-recomp/pc2-v2-ganchos.patch`)
 

@@ -6082,6 +6082,9 @@ Task pad_stick_to_angle_and_magnitude_0013B5E0(Guest &g) {
 // mientras la palabra en 0x00520000+30688 menos la lectura inicial sea 0.
 Task maybe_FrameEndWait(Guest &g) {
     Cpu &c = *g.c;
+#ifndef call
+    ps2::pace::maker();  // MOD-HOOK: el hilo que hace las imagenes, que es el que espera cuando el equipo no llega (F-0290)
+#endif
     std::uint32_t fp1 = c.f[1];
     c.r[v0].sd[0] = i32(0x00520000u);
     c.r[a3].sd[0] = i32(0x00520000u);
@@ -6119,7 +6122,13 @@ Task maybe_FrameEndWait(Guest &g) {
         g.cycles(7);
     }
     c.f[12] = fp::ee::mul(c.fcr31, c.f[0], fp1);
-    c.r[v0].sd[0] = i32(f32(4.0f));
+    // MOD-HOOK: lo mas que avanza el mundo en una imagen, en sesentavos de segundo. El juego usa 4; con un equipo que no llega y hace menos imagenes, lo que
+    // duran esos refrescos, para que no vaya mas lento (F-0290).
+#ifndef call
+    c.r[v0].sd[0] = i32(std::bit_cast<std::uint32_t>(ps2::pace::longest_step()));
+#else
+    c.r[v0].sd[0] = i32(f32(4.0f));  // lo que compara tools/re/override_check.cpp
+#endif
     c.f[0] = c.r[v0].w[0];
     fpu_compare(c, fp::key(c.f[12]) <= fp::key(c.f[0]));
     g.cycles(7);

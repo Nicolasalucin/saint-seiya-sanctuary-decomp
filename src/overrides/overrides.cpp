@@ -13,6 +13,7 @@
 #include "ps2/custom_audio.hpp"
 #include "ps2/generated.hpp"
 #include "ps2/memory.hpp"
+#include "ps2/pace.hpp"
 #include "ps2/system.hpp"
 
 #include <algorithm>
@@ -76,10 +77,39 @@ bool leave(Cpu &c, std::uint32_t frame = 0) {
     return true;
 }
 
+// Las dos funciones que rodean cada cuenta con VU0 (F-0290): 10.000 veces por imagen en una pelea, y casi todo lo que costaban era llegar hasta
+// ellas por el despachador. Hacen lo mismo que la traduccion: los mismos registros, los mismos ciclos y las mismas interrupciones pendientes.
+inline void disable_interrupts(Cpu &c) {  // 001184A0: v0 = 1 si estaban prendidas
+    constexpr std::uint32_t kOn = 0x00010000u;
+    const bool on = (c.cop0[12] & kOn) != 0u;
+    c.r[v1].d[0] = on ? kOn : 0u;
+    c.r[a0].d[0] = on;
+    if (on) {
+        set_interrupts(c, false);
+        c.r[v1].sd[0] = i32(kOn);
+    }
+    c.r[v0].d[0] = on;
+    c.budget -= on ? 17 : 9;
+}
+inline void enable_interrupts(Cpu &c) {  // 001184F8: v0 = 1 si ya estaban prendidas
+    const std::uint32_t was = c.cop0[12] & 0x00010000u;
+    c.r[v1].sd[0] = i32(0x00010000u);
+    c.r[v0].d[0] = was;
+    set_interrupts(c, true);
+    c.budget -= 6;
+    c.r[v0].d[0] = was != 0u;
+}
+
 // Llamada a una funcion del juego. false = no volvio: hay que salir del reemplazo sin tocar nada.
 bool jal(Cpu &c, std::uint32_t target, std::uint32_t back, std::uint32_t depth) {
     c.r[ra].sd[0] = i32(back);
     c.pc = target;
+#ifndef call  // el comparador (tools/re/override_check.cpp) cambia call por el suyo y tiene que ver las dos llamadas
+    if ((target & ~0x58u) == 0x001184A0u && depth + 1u < kMaxDepth) {
+        if (target == 0x001184A0u) return disable_interrupts(c), c.pc = back, true;
+        if (target == 0x001184F8u) return enable_interrupts(c), c.pc = back, true;
+    }
+#endif
     call(c, target, depth + 1u);
     return c.pc == back;
 }
@@ -91,7 +121,67 @@ bool jalv(Cpu &c, std::uint32_t back, std::uint32_t depth) { return jal(c, reg(c
     call(c, target, depth + 1u);
     return true;
 }
+#if defined(__arm__) && !defined(call)
+// En un procesador de 32 bits (F-0304), una llamada con destino fijo sabe desde que se compila el lugar de esa función en direct_calls.inc. En la pelea son
+// de lo que más se repite: así no buscan la dirección en la tabla de ps2::call() (32 KB, todo lo que entra en la memoria rápida de ese procesador), sino en
+// una lista corta y seguida. Las condiciones son las mismas que mira ps2::call() antes de saltar; si alguna falta, va por jal().
+constexpr std::uint32_t kKnownCalls[] = {
+#define DIRECT(at, ...) at,
+#define LOOKED(at, ...) at,
+#include "direct_calls.inc"
+#undef DIRECT
+#undef LOOKED
+};
+constexpr std::uint32_t kNotKnown = 0xFFFFFFFFu;
+consteval std::uint32_t known_call(std::uint32_t pc) {
+    std::uint32_t from = 0, to = std::size(kKnownCalls);
+    while (from < to) {
+        const std::uint32_t middle = (from + to) / 2;
+        if (kKnownCalls[middle] < pc) from = middle + 1;
+        else to = middle;
+    }
+    return from < std::size(kKnownCalls) && kKnownCalls[from] == pc ? from : kNotKnown;
+}
+struct KnownCall {
+    std::uint32_t pc = 0;  // 0: todavía no se la llamó
+    bool (*go)(Cpu &, std::uint32_t pc, std::uint32_t depth) = nullptr;  // nullptr: por jal()
+};
+PS2_NEAR KnownCall g_known[std::size(kKnownCalls)];
+[[gnu::noinline]] bool jal_apart(Cpu &c, std::uint32_t place, std::uint32_t back, std::uint32_t depth) {
+    if (!g_known[place].pc) g_known[place] = {kKnownCalls[place], ps2::calls_direct() ? gen::override_direct(kKnownCalls[place]) : nullptr};
+    return jal(c, kKnownCalls[place], back, depth);
+}
+[[gnu::noinline]] bool jal_known(Cpu &c, std::uint32_t place, std::uint32_t back, std::uint32_t depth) {
+    const KnownCall known = g_known[place];
+    if (!known.go || load<std::uint16_t>(g_hook_gate.alert) == 1u || ps2online::g_plain.load(std::memory_order_relaxed) || depth + 1u >= kMaxDepth) [[unlikely]]
+        [[clang::musttail]] return jal_apart(c, place, back, depth);
+    c.r[ra].sd[0] = i32(back);
+    c.pc = known.pc;
+    if (known.go(c, known.pc, depth + 1u)) [[likely]] return c.pc == back;
+    g_known[place].go = nullptr;  // dijo que no: el código traducido
+    [[clang::musttail]] return jal_apart(c, place, back, depth);
+}
+// Las dos de disable_interrupts y enable_interrupts, sin preguntar cuál es.
+template <bool on> [[gnu::noinline]] bool jal_interrupts(Cpu &c, std::uint32_t back, std::uint32_t depth) {
+    if (depth + 1u >= kMaxDepth) [[unlikely]] return jal(c, on ? 0x001184F8u : 0x001184A0u, back, depth);
+    c.r[ra].sd[0] = i32(back);
+    on ? enable_interrupts(c) : disable_interrupts(c);
+    c.pc = back;
+    return true;
+}
+template <std::uint32_t target> bool jal_to(Cpu &c, std::uint32_t back, std::uint32_t depth) {
+    constexpr std::uint32_t place = known_call(target);
+    if constexpr (target == 0x001184A0u || target == 0x001184F8u) return jal_interrupts<target == 0x001184F8u>(c, back, depth);
+    else if constexpr (place != kNotKnown) return jal_known(c, place, back, depth);
+    else return jal(c, target, back, depth);
+}
+#define CALL(target, back) do { if (!jal_to<(target)>(c, back, depth)) return true; } while (0)
+#define INVOKE(target) invoke_at<(target)>(
+#else
 #define CALL(target, back) do { if (!jal(c, target, back, depth)) return true; } while (0)
+#define INVOKE(target) invoke(target,
+#endif
+// INVOKE: split_overrides.py escribe `g.INVOKE(fn::x) ...` donde aquí dice `g.invoke(fn::x, ...`, para que las corrutinas también usen jal_to().
 #define VCALL(back) do { if (!jalv(c, back, depth)) return true; } while (0)
 // Llamada por puntero (metodo virtual: el puntero esta en `source`, casi siempre t9). Lo que va despues de `back` es la instruccion que el procesador
 // ejecuta junto con el salto: corre despues de leer el puntero y antes de llamar.
@@ -684,10 +774,14 @@ struct Guest {
             if (!jal(c, target, back, g.depth)) return false;
             // Prueba: suspender y reanudar en el acto, sin desarmar los marcos nativos de arriba. Desarmarlos hace que cada
             // retorno posterior pase por el bucle del runtime y atienda interrupciones antes, tambien sin reemplazos (F-0134).
+#if defined(__arm__)  // esa prueba corre en una PC; en un procesador de 32 bits la pregunta se nota (F-0299)
+            return true;
+#else
             static const bool force = std::getenv("PS2_FORCE_YIELD") != nullptr;
             if (!force) return true;
             replay = back;
             return false;
+#endif
         }
         void await_suspend(std::coroutine_handle<>) { g.waiting = back; }
         Result await_resume() { return Result{g.c->r[v0].d[0], Float{g.c->f[0]}}; }
@@ -699,6 +793,23 @@ struct Guest {
         (pass(integers, floats, normalise(values)), ...);
         return Call{*this, target, back};
     }
+#if defined(__arm__) && !defined(call)
+    template <std::uint32_t target> struct CallAt {
+        Guest &g;
+        std::uint32_t back;
+        operator Call() const { return Call{g, target, back}; }  // de quien devuelve la espera sin decir a quién llama
+        bool await_ready() { return jal_to<target>(*g.c, back, g.depth); }
+        void await_suspend(std::coroutine_handle<>) { g.waiting = back; }
+        Result await_resume() { return Result{g.c->r[v0].d[0], Float{g.c->f[0]}}; }
+    };
+    // Lo mismo con un destino fijo (INVOKE).
+    template <std::uint32_t target, class... A> CallAt<target> invoke_at(std::uint32_t back, A... values) {
+        static_assert(sizeof...(A) <= 8, "mas de 8 argumentos no esta soportado");
+        [[maybe_unused]] int integers = 0, floats = 0;
+        (pass(integers, floats, normalise(values)), ...);
+        return CallAt<target>{*this, back};
+    }
+#endif
     static Float normalise(Float v) { return v; }
     static std::uint64_t normalise(std::uint64_t v) { return v; }
     static std::uint64_t normalise(const Result &r) { return r.v0; }
@@ -18213,6 +18324,50 @@ bool visit_and_note(Cpu &c, std::uint32_t pc, std::uint32_t depth) {
     return done;
 }
 
+#if defined(__arm__)
+// En un procesador de 32 bits, ps2::call() (dispatch.cpp) guarda por dirección quién reemplaza a cada función y salta directo, sin las preguntas de
+// override_run ni el switch de cada lista (F-0299). Vale con las condiciones del camino corto de abajo, que dispatch.cpp mira antes de saltar.
+using Direct = bool (*)(Cpu &, std::uint32_t pc, std::uint32_t depth);
+
+// Si aspect::entry() no haría nada con esta llamada: son casi todas, y estas funciones corren decenas de miles de veces por paso.
+template <std::uint32_t at> [[gnu::always_inline]] inline bool unseen(const Cpu &c) {
+    using namespace aspect;
+    const State &s = g_state;
+    if (s.widened | s.trimmed) return false;
+    const std::uint32_t back = c.r[ra].w[0];
+    if constexpr (at == kMultiply) return back != kPairFraming;
+    else if constexpr (at == kIdentity) return !s.swapped;
+    else if constexpr (at == kSendMatrix) return back != kPartMatrix && back != kGroupMatrix;
+    else if constexpr (at == kSendPacket) return !s.flat && back != kObjectMatrix && back != kTextured && back != kRotated && back != kColorMesh && back != kTextureMesh;
+    else return false;
+}
+
+// Las que mira aspect.inc al entrar: la misma visita, sin lo que visit() hace para las demás direcciones.
+template <std::uint32_t at, Direct replacement> bool looked(Cpu &c, std::uint32_t pc, std::uint32_t depth) {
+    if (unseen<at>(c)) [[likely]] return replacement(c, pc, depth);
+    if (g_picture_aspect.load(std::memory_order_relaxed) > 0.0f || g_picture_room.load(std::memory_order_relaxed)) aspect::entry(c, pc);
+    const bool done = replacement(c, pc, depth);
+    if ((aspect::state().widened | aspect::state().trimmed) != 0u) quick.undo = true, g_hook_gate.alert = &HookGate::kAlways;
+    return done;
+}
+
+struct DirectCase { std::uint32_t pc; Direct go; };
+#define DIRECT(at, ...) {at, [](Cpu &c, [[maybe_unused]] std::uint32_t pc, [[maybe_unused]] std::uint32_t depth) -> bool { return __VA_ARGS__; }},
+#define LOOKED(at, ...) {at, looked<at, +[](Cpu &c, [[maybe_unused]] std::uint32_t pc, [[maybe_unused]] std::uint32_t depth) -> bool { return __VA_ARGS__; }>},
+constexpr DirectCase kDirectCases[] = {
+#include "direct_calls.inc"
+};
+#undef DIRECT
+#undef LOOKED
+
+Direct direct_call(std::uint32_t pc) {
+    if (!quick.built) quick.build();
+    if (!quick.learns) return nullptr;
+    const auto it = std::ranges::lower_bound(kDirectCases, pc, {}, &DirectCase::pc);
+    return it != std::end(kDirectCases) && it->pc == pc && !is_clean_return(pc) ? it->go : nullptr;
+}
+#endif
+
 }  // namespace
 
 bool override_run(Cpu &c, std::uint32_t pc, std::uint32_t depth) {
@@ -18237,7 +18392,7 @@ bool override_run(Cpu &c, std::uint32_t pc, std::uint32_t depth) {
 namespace {
 
 bool visit(Cpu &c, std::uint32_t pc, std::uint32_t depth) {
-    if (g_picture_aspect.load(std::memory_order_relaxed) > 0.0f) aspect::entry(c, pc);  // pantalla ancha
+    if (g_picture_aspect.load(std::memory_order_relaxed) > 0.0f || g_picture_room.load(std::memory_order_relaxed)) aspect::entry(c, pc);  // pantalla ancha; lugar para la franja de la musica
     if (ps2online::Panel *panel = ps2online::g_panel.load(std::memory_order_relaxed); panel && online_menu::entry(c, pc, *panel)) return true;  // opcion ONLINE
     team_battle::entry(c, pc);
     voice_latino::entry(c, pc);
@@ -18284,4 +18439,7 @@ bool visit(Cpu &c, std::uint32_t pc, std::uint32_t depth) {
 ps2::HookGate ps2::g_hook_gate;
 namespace gen {
 bool override_slow(ps2::Cpu &c, std::uint32_t pc, std::uint32_t depth) { return ps2::override_run(c, pc, depth); }
+#if defined(__arm__)
+bool (*override_direct(std::uint32_t pc))(ps2::Cpu &, std::uint32_t, std::uint32_t) { return ps2::direct_call(pc); }
+#endif
 }  // namespace gen

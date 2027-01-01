@@ -4,6 +4,7 @@
 #include "mods/adx.hpp"
 #include "mods/flac.hpp"
 #include "mods/image.hpp"
+#include "mods/manifest.hpp"
 #include "mods/swdm.hpp"
 
 #include "ps2/custom_audio.hpp"
@@ -316,7 +317,7 @@ void use_pictures(const mods::Plan &plan) {
     for (const mods::Plan::Picture &p : plan.pictures) files[p.source].push_back(&p);
     const std::vector<std::pair<fs::path, std::vector<const mods::Plan::Picture *>>> jobs(files.begin(), files.end());
     std::vector<std::vector<tm::Picture>> found(jobs.size());
-    std::atomic<std::size_t> rejected{0};
+    std::atomic<std::size_t> rejected{0}, maps{0};
     std::mutex lock;
     const auto reject = [&](const mods::Plan::Picture &p, const char *why) {
         if (rejected++ >= kMostRejectLines) return;
@@ -341,20 +342,25 @@ void use_pictures(const mods::Plan &plan) {
                 continue;
             }
             tm::Picture out;
-            std::vector<fs::path> files = {p->png};
+            std::vector<fs::path> files;
+            if (!p->png.empty()) files.push_back(p->png);
             files.insert(files.end(), p->next.begin(), p->next.end());
-            for (const fs::path &file : files) {
+            const auto sized = [&](const fs::path &file, std::uint32_t &w, std::uint32_t &h, bool whole) {
                 Bytes head(kPngHeadBytes);
                 std::ifstream(file, std::ios::binary).read(reinterpret_cast<char *>(head.data()), kPngHeadBytes);
-                if (mods::png_size(head, out.png_w, out.png_h) && (files.size() == 1 || whole_png(file))) {
+                if (mods::png_size(head, w, h) && (!whole || whole_png(file))) return true;
+                mods::Plan::Picture bad = *p;
+                bad.png = file;
+                return reject(bad, "no es un PNG o esta cortado"), false;
+            };
+            for (const fs::path &file : files)
+                if (sized(file, out.png_w, out.png_h, files.size() > 1)) {
                     out.file = assets::utf8(file);
                     break;
                 }
-                mods::Plan::Picture bad = *p;
-                bad.png = file;
-                reject(bad, "no es un PNG o esta cortado");
-            }
-            if (out.file.empty()) continue;
+            for (std::size_t k = 0; k < out.maps.size(); ++k)
+                if (tm::Map &map = out.maps[k]; !p->maps[k].empty() && sized(p->maps[k], map.w, map.h, false)) map.file = assets::utf8(p->maps[k]), ++maps;
+            if (out.file.empty() && !out.mapped()) continue;
             out.kind = image.format;
             out.w = image.width, out.h = image.height;
             out.pixels = tm::bytes(image.pixels.data(), image.pixels.size());
@@ -365,6 +371,7 @@ void use_pictures(const mods::Plan &plan) {
     std::vector<tm::Picture> all;
     for (auto &f : found) std::move(f.begin(), f.end(), std::back_inserter(all));
     if (!plan.pictures.empty()) std::fprintf(stderr, "[mods] %zu imágenes listas, %zu que no se pueden usar\n", all.size(), rejected.load());
+    if (maps) std::fprintf(stderr, "[mods] %zu mapas de material (_m, _r, _e): se ven con --renderer=native, Vulkan o Direct3D 12 y los gráficos mejorados\n", maps.load());
     tm::set(std::move(all));
 }
 
@@ -417,6 +424,56 @@ bool latino_voice_label(const ActiveMods &mods) {
         return true;
     }
     return false;
+}
+
+std::unique_ptr<music::Jukebox> make_jukebox(const fs::path &assets, const fs::path &folder, const std::vector<std::string> &names, const ActiveMods &mods, const std::string &chosen,
+                                             bool everything, std::uint32_t longest) {
+    std::vector<music::Track> tracks = music::disc_tracks(assets / "DATA" / "AFSDATA" / "BGM", mods.files);
+    const std::size_t of_disc = tracks.size();
+    std::vector<std::string> notes;
+    const mods::Catalog catalog = names.empty() ? mods::Catalog{} : mods::scan(folder, std::nullopt, {});
+    for (const std::string &name : names) {
+        const mods::Mod *const m = catalog.find(name);
+        for (music::Track &t : music::mod_tracks(folder / assets::path_of(name), m && !m->info.id.empty() ? m->info.id : name, notes)) tracks.push_back(std::move(t));
+    }
+    music::rename_tracks(tracks, folder / "bgm_titulos.json", notes);
+    if (everything)
+        for (music::Track &t : tracks) t.listed = true;
+    for (const std::string &note : notes) std::fprintf(stderr, "[musica] %s\n", note.c_str());
+    const auto shown = static_cast<std::size_t>(std::count_if(tracks.begin(), tracks.end(), [](const music::Track &t) { return t.listed; }));
+    std::fprintf(stderr, "[musica] en la lista, %zu pistas (%zu de los mods); escenas, fanfarrias y cortes del disco que no estan: %zu; elegida: %s\n", shown, tracks.size() - of_disc, tracks.size() - shown, chosen.c_str());
+    add_flac();
+    const auto read = [longest](const music::Track &track, std::string &why) -> std::shared_ptr<const music::Sound> {
+        namespace ca = ps2::custom_audio;
+        try {
+            const Bytes file = mods::read_file(track.file);
+            ca::Pcm pcm;
+            std::uint32_t start = 0, end = 0;
+            if (mods::Sound s; mods::adx_decode(file, s)) {
+                if (s.loop) start = s.loop_start, end = s.loop_end;
+                pcm.channels = static_cast<int>(s.channels), pcm.rate = static_cast<int>(s.rate), pcm.samples = std::move(s.samples);
+            } else {
+                const ca::Decoder *const decoder = ca::decoder_for(file);
+                if (!decoder) return why = "no es un ADX del juego, un WAV, un OGG Vorbis ni un FLAC", nullptr;
+                if (!decoder->decode(file, pcm, why)) return nullptr;
+            }
+            if (pcm.channels < 1 || pcm.rate < 1) return why = "no tiene sonido", nullptr;
+            if (const std::size_t most = std::size_t{longest} * static_cast<std::size_t>(pcm.rate) * static_cast<std::size_t>(pcm.channels); longest && pcm.samples.size() > most) {
+                std::fprintf(stderr, "[musica] %s: se usan los primeros %u segundos\n", track.id.c_str(), longest);
+                pcm.samples.resize(most);
+            }
+            const double ratio = static_cast<double>(music::kRate) / pcm.rate;
+            auto out = std::make_shared<music::Sound>();
+            out->samples = ca::convert(pcm, 2, music::kRate).samples;
+            music::settle(*out, track, static_cast<std::uint32_t>(start * ratio), static_cast<std::uint32_t>(end * ratio));
+            std::fprintf(stderr, "[musica] %s: %.1f s, vuelve de %.2f a %.2f, nivel %.2f\n", track.id.c_str(), out->frames() / static_cast<double>(music::kRate), out->loop_end / static_cast<double>(music::kRate),
+                         out->loop_start / static_cast<double>(music::kRate), static_cast<double>(out->level));
+            return out;
+        } catch (const std::exception &e) {
+            return why = e.what(), nullptr;
+        }
+    };
+    return std::make_unique<music::Jukebox>(std::move(tracks), read, chosen, std::random_device{}());
 }
 
 }

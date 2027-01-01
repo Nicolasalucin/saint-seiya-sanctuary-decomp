@@ -65,6 +65,11 @@ public:
     void set_guesses(std::uint32_t frames) { guesses_ = frames; }                   // con rollback hace falta menos retraso
     void waited(double seconds);                         // cuánto se esperó en este cuadro
 
+    // Un texto corto para el otro, al margen de la pelea (la pista de musica que suena): nadie lo espera y no cambia ningun cuadro. Se repite hasta que llega; vale el ultimo.
+    static constexpr std::size_t kLongestNote = 200;  // bytes
+    void say(const std::string &text);
+    const std::string &told() const { return told_; }
+
     void digest(std::uint32_t frame, std::uint64_t hash);  // de un cuadro definitivo; si el otro tuvo otro valor, termina con End::desync
     std::uint32_t desync_frame() const { return desync_frame_; }
 
@@ -73,6 +78,7 @@ private:
     void receive(const Address &from, const std::vector<std::uint8_t> &data, double now);
     void send_greeting(double now);
     void send_inputs(double now);
+    void send_note(double now);
     void send_end(const Address &to, std::uint32_t id, End why);
     void compare(std::uint32_t frame);
     Input &local(std::uint32_t frame) { return local_[frame % kHistory]; }
@@ -98,6 +104,11 @@ private:
     std::uint32_t delay_ = 2, guesses_ = 0;
     std::optional<std::uint32_t> fixed_delay_;
     std::uint32_t smooth_ = 0, late_ = 0, calm_ = 0;
+
+    std::string said_, told_;
+    std::uint32_t said_number_ = 0, said_known_ = 0, told_number_ = 0;  // cuantos textos dije, cual tiene el otro y cual es el ultimo suyo
+    double said_at_ = -1;
+    bool note_due_ = false;  // falta avisarle que llego
 
     std::map<std::uint32_t, std::uint64_t> own_hashes_, their_hashes_;
     std::uint32_t desync_frame_ = 0;

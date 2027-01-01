@@ -14,6 +14,7 @@
 #include <cerrno>
 #include <fcntl.h>
 #include <ifaddrs.h>
+#include <sys/ioctl.h>
 #include <net/if.h>
 #include <netdb.h>
 #include <netinet/in.h>
@@ -171,6 +172,19 @@ std::vector<std::uint32_t> networks([[maybe_unused]] Handle h) {
     for (DWORD i = 0; i < got / sizeof *list; ++i)
         if ((list[i].iiFlags & IFF_UP) && !(list[i].iiFlags & (IFF_LOOPBACK | IFF_POINTTOPOINT)))
             add(portable(list[i].iiAddress.AddressIn).ip, portable(list[i].iiNetmask.AddressIn).ip);
+#elif defined(__ANDROID__) && __ANDROID_API__ < 24  // getifaddrs es de Android 7
+    char room[4096];
+    ifconf all{};
+    all.ifc_len = sizeof room, all.ifc_buf = room;
+    if (ioctl(h, SIOCGIFCONF, &all)) return out;
+    for (std::size_t at = 0; at + sizeof(ifreq) <= static_cast<std::size_t>(all.ifc_len); at += sizeof(ifreq)) {
+        ifreq one;
+        std::memcpy(&one, room + at, sizeof one);
+        if (one.ifr_addr.sa_family != AF_INET) continue;
+        const std::uint32_t ip = portable(*reinterpret_cast<const sockaddr_in *>(&one.ifr_addr)).ip;
+        if (!ioctl(h, SIOCGIFFLAGS, &one) && (one.ifr_flags & IFF_UP) && (one.ifr_flags & IFF_BROADCAST) && !ioctl(h, SIOCGIFNETMASK, &one))
+            add(ip, portable(*reinterpret_cast<const sockaddr_in *>(&one.ifr_netmask)).ip);
+    }
 #else
     ifaddrs *list = nullptr;
     if (getifaddrs(&list)) return out;

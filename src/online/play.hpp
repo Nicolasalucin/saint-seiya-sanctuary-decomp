@@ -81,6 +81,12 @@ public:
     bool pads(const ps2::netplay::Pad &local, ps2::netplay::Pad (&pads)[2]) override;
     void at_rest() override;
 
+    // La musica elegida, por fuera de la pelea: el anfitrion dice cual suena y el otro la escucha, si la tiene. pressed(): los botones de este jugador en la pelea.
+    bool hosting() const { return session_ && session_->hosting(); }
+    void say(const std::string &text) { if (session_) session_->say(text); }
+    std::string told() const { return session_ ? session_->told() : std::string(); }
+    std::uint16_t pressed() const { return pressed_; }
+
     // Desde el hilo de la ventana:
     void type(const std::string &text);  // lo escrito (o pegado); '\b' borra
     bool typing() const { return typing_now_; }  // se esta escribiendo un codigo: las letras no son botones
@@ -161,8 +167,10 @@ private:
     std::uint64_t start_digest_ = 0, own_epoch_ = 0;
     float own_aspect_ = 0;
     bool own_fill_ = false;
+    bool own_room_ = false;
     bool own_sixty_ = false;
     std::uint32_t frame_ = 0, last_frame_ = 0;  // last_frame_: el limite de tiempo, en cuadros; 0 sin limite
+    std::uint16_t pressed_ = 0;
     double longest_ = 0, waited_ = 0;
     std::string why_;
 

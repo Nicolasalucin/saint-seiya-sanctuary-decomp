@@ -4,9 +4,11 @@
 #include "app/setup.hpp"
 #include "assets/asset_disc.hpp"
 #include "mods/cascade.hpp"
+#include "music/jukebox.hpp"
 
 #include <cstdint>
 #include <filesystem>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -22,6 +24,12 @@ struct ActiveMods {
 // Con `purge`, borra de `cache` lo que ya no usa nadie. false si el jugador cerró la ventana de avance.
 bool prepare_mods(const SetupOptions &options, const std::filesystem::path &folder, const std::vector<std::string> &names, const std::filesystem::path &cache, bool purge,
                   ActiveMods &out);
+
+// La musica que se puede elegir en la seleccion de escenario (src/music): la del disco, tal como la dejan los mods, y la de la carpeta bgm/ de cada mod activo.
+// chosen: la clave `pista` del ini. everything: la clave `bgm_show_all`. longest: segundos de cada pista que se cargan en memoria (0,2 MB por segundo).
+// Los titulos se pueden cambiar en <folder>/bgm_titulos.json.
+std::unique_ptr<music::Jukebox> make_jukebox(const std::filesystem::path &assets, const std::filesystem::path &folder, const std::vector<std::string> &names, const ActiveMods &mods,
+                                             const std::string &chosen, bool everything, std::uint32_t longest);
 
 // MOD-HOOK: la preparacion de sonidos, bancos de gritos e imagenes de los mods esta en mods_host.cpp.
 // Le pasa a la GPU las imágenes .png de los mods. Antes de ps2::init_graphics().

@@ -1,0 +1,6 @@
+{
+  "tracks": [
+    {"id": "final", "title": "El final", "file": "final.ogg", "loop_start": 12.5, "loop_end": 96.2, "volume": 0.9},
+    {"file": "salon.flac"}
+  ]
+}

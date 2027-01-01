@@ -6,11 +6,14 @@
 //   SE/SE_BATTLEVOICE_05/12.wav, .ogg o .flac  reemplaza la muestra 12 del banco de gritos 05 (docs/SE_BATTLEVOICE_OVERRIDE.md)
 //   RUTA/NOMBRE.png        reemplaza la imagen de RUTA/NOMBRE.TPL o .TM2; .1.png, .2.png... las siguientes del mismo archivo
 //   RUTA/NOMBRE.EXT.N.png  reemplaza la imagen N de cualquier otro archivo
+//   ..._m.png, ..._r.png, ..._e.png  al lado de cualquiera de esas: cuanto tiene de metal, que tan aspero es y que luz propia da (con
+//                          --renderer=native, Vulkan o Direct3D 12 y los graficos mejorados; docs/NATIVE_MODS_GUIDE.md)
 // Con un mod.json adentro (docs/MODS_V091.md) esas rutas pueden ir tambien en audio/, text/, textures/ o video/.
 #pragma once
 
 #include "assets/asset_disc.hpp"
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
@@ -33,8 +36,9 @@ struct Plan {
         std::string key;               // el archivo del juego que la trae
         std::size_t index = 0;         // que imagen es, dentro de el
         std::filesystem::path source;  // de donde sale la imagen que hay que reconocer: el original o el reemplazo
-        std::filesystem::path png;
+        std::filesystem::path png;     // vacia: solo trae mapas, sobre la imagen del juego
         std::vector<std::filesystem::path> next;
+        std::array<std::filesystem::path, 3> maps{};  // _m, _r y _e, cada uno del mod de mas prioridad que lo trae
     };
     struct Bank {
         std::string key;               // el banco de gritos del combate

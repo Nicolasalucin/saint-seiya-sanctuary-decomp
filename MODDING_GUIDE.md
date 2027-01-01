@@ -1,7 +1,7 @@
 # Guía de modding del código
 
 Para quien quiere cambiar el juego **recompilando**. Si alcanza con soltar una carpeta (voces, música, textos, texturas, colores del daño), no hace
-falta nada de esto: ver [docs/MODS_V091.md](docs/MODS_V091.md).
+falta nada de esto: ver [docs/MODS_V091.md](docs/MODS_V091.md) y [docs/NATIVE_MODS_GUIDE.md](docs/NATIVE_MODS_GUIDE.md).
 
 ## Qué camino usar
 

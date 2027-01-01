@@ -67,7 +67,7 @@ bool mat4_pre_rotate(Cpu &c, std::uint32_t depth, std::uint32_t rotation_builder
     c.f[12] = ld32(reg(c, s1));
     c.budget -= 3;
     li(c, a0, reg(c, sp) + 48u);
-    CALL(rotation_builder, backs[1]);
+    if (!jal(c, rotation_builder, backs[1], depth)) return true;
     move(c, a1, v0);
     li(c, a0, reg(c, sp) + 112u);
     c.budget -= 4;
@@ -2792,7 +2792,7 @@ bool set_vec4_then_call(Cpu &c, std::uint32_t depth, std::uint32_t target, std::
     st64(reg(c, sp), c.r[ra].d[0]);
     c.budget -= 5;
     st128(align16(reg(c, a0) + Off), c.r[v0]);
-    CALL(target, back);
+    if (!jal(c, target, back, depth)) return true;
     restore_ra(c, 0);
     c.budget -= 3;
     return leave(c, 16);

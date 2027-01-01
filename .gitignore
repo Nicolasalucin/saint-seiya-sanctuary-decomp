@@ -20,6 +20,10 @@
 *.ps2
 *.mcd
 *.p2s
+# Trazas del GS (SS_GS_TRACE_OUT): llevan texturas y memoria del juego
+*.gstrace
+*.memwatch
+traces/
 SLES_*
 SLUS_*
 SLPS_*

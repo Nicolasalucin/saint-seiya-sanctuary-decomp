@@ -1,4 +1,4 @@
-# Saint Seiya: The Sanctuary — port nativo para PC y Android (v1.1)
+# Saint Seiya: The Sanctuary — port nativo para PC y Android (v0.2.1)
 
 > **Avance de la decompilación a C++20:** 6991 de 10786 funciones escritas a mano en C++ (64,8 %); el resto corre traducido automáticamente. El registro anterior queda en [saint-seiya-sanctuary-decomp-archivo](https://github.com/Nicolasalucin/saint-seiya-sanctuary-decomp-archivo) (archivado).
 
@@ -6,12 +6,12 @@ Recompilación estática de la versión europea (PAL) de *Saint Seiya: The Sanct
 de Windows, construida sobre [`ps2-native-recomp`](https://github.com/exoteric33/ps2-native-recomp).
 
 **Port nativo por recompilación estática.** Corren como código nativo el combate, la inteligencia de la máquina, la cámara, el marcador, los menús, la historia y los 75 programas de geometría (VU1) del juego. No
-usa ni pide una BIOS. **Lo demás sigue reproduciendo el hardware de la PS2:** el procesador de periféricos (IOP: sonido, mandos, memory card y lectura del disco) corre en un intérprete; el mezclador de sonido (SPU2), por
-software; y el chip gráfico (GS), con un programa de cómputo en la placa, o en el procesador con OpenGL 3.3 y GDI. Con el aspecto `Mejorado`, la placa dibuja los triángulos directamente.
+usa ni pide una BIOS. **Lo demás sigue reproduciendo el hardware de la PS2:** el procesador de periféricos (IOP: sonido, mandos, memory card y lectura del disco) corre en un intérprete, y el mezclador de sonido (SPU2), por
+software. **El chip gráfico (GS) ya no se imita:** el juego se dibuja directamente con la placa, desde Vulkan hasta OpenGL 1.1 ([`docs/NATIVE_NO_GS.md`](docs/NATIVE_NO_GS.md)). La imitación queda escondida, para comparar en las pruebas.
 
 Código fuente y descargas: <https://github.com/Nicolasalucin/saint-seiya-sanctuary-decomp>
 
-**Se puede jugar, pero falta probarla en muchos equipos.** Novedades y problemas conocidos: [`docs/RELEASE_v1.1.md`](docs/RELEASE_v1.1.md). Instalación en Windows, paso a paso: [`docs/RELEASE_v1.0.md`](docs/RELEASE_v1.0.md). En un teléfono: [`docs/ANDROID.md`](docs/ANDROID.md).
+**Se puede jugar, pero falta probarla en muchos equipos.** La v0.2.1 es más nueva que la v1.1: la numeración volvió atrás para decir mejor en qué estado está. Novedades y problemas conocidos: [`docs/RELEASE_V021_NOTES.md`](docs/RELEASE_V021_NOTES.md). Instalación en Windows, paso a paso: [`docs/RELEASE_v1.0.md`](docs/RELEASE_v1.0.md). En un teléfono: [`docs/ANDROID.md`](docs/ANDROID.md).
 Cambios de todas las versiones: [`CHANGELOG.md`](CHANGELOG.md). Ver también el [roadmap](#roadmap).
 
 ## Modos de juego
@@ -50,16 +50,16 @@ Los valores de referencia están en `config/reference.json`. Otras versiones del
 - Windows 10 u 11 de 64 bits y un procesador con **SSE4.1** (Intel desde 2008, AMD desde 2011). `saintseiya.exe` usa AVX2 y, si tu procesador no lo tiene,
   abre solo `saintseiya_sse41.exe`: los dos tienen que quedar en la misma carpeta. `saintseiya_sse41.exe` se validó en una PC con AVX2; falta probarlo en un procesador que de verdad no lo tenga.
 - Una placa de video con alguna de estas opciones:
-  - **Direct3D 12 o Vulkan:** lo recomendado. Es lo único que admite los gráficos mejorados (brillo, daño y sangre).
-  - **OpenGL 3.3 o GDI:** el procesador dibuja todo, mucho más lento.
-  - **OpenGL 1.1** (launcher, **Video**, Renderizador **GL 1.1**): experimental, para placas muy viejas. Dibuja la placa, con una imagen
-    menos fiel. Hay que elegirlo a mano: **Auto** no llega hasta ahí. No se probó en una placa que solo tenga OpenGL 1.1.
+  - **Direct3D 12 o Vulkan:** lo recomendado. Es lo único que admite los gráficos mejorados completos (brillo, daño y sangre).
+  - **OpenGL 3.3, 2.1 o 1.1:** para placas viejas, en PS2 fiel. En **Auto** se llega solo. Con 2.1 y 1.1 se ven las 25 imágenes por segundo del juego; con 1.1 la imagen es algo menos fiel. Se probaron pidiéndole esas
+    versiones a una placa moderna y en un teléfono: **falta probarlas en una PC vieja de verdad**.
+  - **Sin controlador de video**, Windows dibuja con el procesador. Se puede jugar, con 6 a 8 imágenes por segundo. Conviene instalar el controlador.
 - Unos 2 GB libres para los archivos del juego que se copian de tu imagen (`assets/`, una sola vez).
 - Nada más: ni Git, ni Python, ni compiladores, ni conexión a internet (solo ONLINE la usa).
 
 El paquete trae **los dos ejecutables juntos** porque `saintseiya.exe` (AVX2) abre solo `saintseiya_sse41.exe` si el procesador no tiene AVX2.
 
-La v1.0 se probó en una sola PC: Ryzen 5 6600U con Radeon integrada y Windows 11.
+La v0.2.1 se probó en una sola PC (Ryzen 5 6600U con Radeon integrada y Windows 11) y en dos teléfonos ([`docs/ANDROID.md`](docs/ANDROID.md)).
 
 ## Cómo jugar
 
@@ -73,8 +73,8 @@ Las opciones se guardan en `saves/saintseiya.ini` en cuanto las cambiás, y el j
 
 | Pestaña | Opciones |
 |---|---|
-| **Video** | Modo (Ventana / Pantalla completa), relación de aspecto (4:3 Original / 16:9 Panorámico), resolución interna (1x Nativa / 2x / 3x / 4x), velocidad (50 FPS Original / 60 FPS), renderizador (Auto / Vulkan / DX12 / GL 3.3 / GDI / GL 1.1), mostrar contador de FPS |
-| **Gráficos mejorados** | Aspecto (PS2 fiel, el de fábrica / Mejorado); brillo y daño de las armaduras, cada uno con su intensidad, y sangre |
+| **Video** | Modo (Ventana / Pantalla completa), relación de aspecto (4:3 Original / 16:9 Panorámico), resolución interna (1x Nativa / 2x / 3x / 4x), velocidad (50 FPS Original / 60 FPS), renderizador (Auto / Vulkan / DX12 / GL 3.3 / GL 2.1 / GL 1.1), pasos por segundo (Auto / 50 / 60), partículas (Auto / Todas / Menos / Pocas), saltear imágenes si la PC no llega, mostrar contador de FPS |
+| **Gráficos mejorados** | Aspecto (PS2 fiel, el de fábrica / Mejorado); brillo y daño de las armaduras, cada uno con su intensidad, sangre y colores del Big Bang Attack |
 | **Audio y Mods** | Audio HD, los mods de `mods/` (encender, ordenar, conflictos) y las carpetas sin `mod.json` |
 | **Controles** | Indica si hay un mando conectado, la tabla de teclas del jugador 1 (pulsá una fila y después la tecla nueva) y «Jugador 2 en teclado» |
 
@@ -82,25 +82,22 @@ Con «Jugador 2 en teclado» y un mando conectado, el mando es el jugador 1 y el
 `S` `D` son siempre la palanca izquierda y `F6`–`F11` las teclas del juego, así que no se pueden asignar a botones.
 
 **Aspecto: PS2 fiel o Mejorado.** Está en el launcher, pestaña **Gráficos mejorados**. **PS2 fiel** es el de fábrica y muestra la imagen original. **Mejorado** agrega brillo
-metálico (70 %) y daño (100 %) a las armaduras, cada uno con su intensidad; la sangre se enciende aparte.
+metálico (70 %) y daño (100 %) a las armaduras, cada uno con su intensidad, y sangre intensa; las tres cosas se cambian por separado.
 
-- **Brillo:** solo el metal de las armaduras, en la pelea, en las presentaciones y también durante los Big Bang Attack. **No cambia las auras, el cosmo ni los rayos, fuegos y explosiones** de las técnicas o de un Big Bang
-  Attack, ni el marcador ni el escenario, y no hay resplandor de pantalla completa.
-- **Daño:** desgaste y grietas según la vida perdida, la marca de cada golpe fuerte (también las que deja un Big Bang Attack) y pedazos que se sueltan.
-- **Sangre** (interruptor aparte): gotas y manchas en los ataques que hacen sangrar, Big Bang Attack incluidos.
-- **No hay un control separado para los efectos de Big Bang Attack ni para las auras:** se ven como en el juego original (la única
-  diferencia vista: un destello de pantalla completa de la técnica de Saga puede salir algo más claro).
-
+- **Brillo:** solo el metal de las armaduras, en la pelea, en las presentaciones y también durante los Big Bang Attack. No cambia el marcador ni el escenario.
+- **Daño:** la armadura se rompe por etapas según la vida perdida: raspones, grietas y, cerca del final, pedazos que faltan, con el grosor de la placa a la vista. También llega a la ropa y la piel, con raspaduras. Los golpes fuertes dejan su marca y sacan chispas y esquirlas.
+- **Sangre** (`sangre`: `0` nada, `1` sutil, `2` intensa): salpica en los golpes fuertes y deja manchas en el piso. Con la armadura en el último escalón, además, baja en hilos por las placas y caen gotas.
+- **Colores del Big Bang Attack** (interruptor aparte, prendido de fábrica): la luz de cada ataque lleva el color de su personaje. Va con el brillo: en PS2 fiel los ataques se ven como en la consola.
 - **Para cambiarlo, también para volver a «PS2 fiel», hay que cerrar el juego y volver a abrirlo.**
-- Mejorado necesita Vulkan o Direct3D 12 y deja la resolución interna en 1x.
-- **Usa más memoria de video:** entre 160 y 242 MB más que PS2 fiel en las dos peleas de caballeros dorados medidas; en la de Tauro con Hyoga, lo mismo. Con una placa integrada
-  o con poca memoria de video, conviene PS2 fiel.
+- Mejorado completo necesita Vulkan o Direct3D 12, y anda con cualquier resolución interna. Con OpenGL (cualquiera de sus niveles, también en un teléfono) el daño y la sangre van en una versión económica, sin el brillo.
+- **Cuesta poco en la PC de pruebas:** sin tope, entre 442 y 446 imágenes por segundo contra 483 a 491 de PS2 fiel, con casi la misma memoria de video. Se midió antes de los colores del Big Bang Attack y de las roturas nuevas; con todo eso, en la PC sigue llegando a 120. En un Moto G32, con las dos armaduras rotas del todo, 59,0 imágenes por segundo de las 60 que busca.
 
 Si el juego se cierra con un error, el launcher lo avisa; el registro queda en `saves/saintseiya.log`.
 
-**Renderizador.** En Auto el juego usa Direct3D 12 o Vulkan y, si no encuentra una placa que sirva, pasa solo a OpenGL 3.3 con dibujo
-por software. Se puede forzar desde el launcher, con `saintseiya.exe --backend auto|vulkan|dx12|opengl|gdi|gl1`, con la variable
-`PS2_GPU_BACKEND` o con `graficos = ...` en `saves/saintseiya.ini`.
+**Renderizador.** En Auto el juego usa Direct3D 12 o Vulkan y, si la placa no tiene ninguna de las dos, prueba OpenGL 3.3, 2.1 y 1.1 en ese orden. Se puede forzar desde el launcher, con
+`saintseiya.exe --backend auto|vulkan|dx12|opengl|gl2|gl1`, con la variable `PS2_GPU_BACKEND` o con `graficos = ...` en `saves/saintseiya.ini`.
+
+**Si la PC no llega**, el juego muestra menos imágenes en lugar de ir en cámara lenta, y el sonido sigue entero. Se apaga en el launcher, **Video**, **Saltear imágenes si la PC no llega**.
 
 ## `saintseiya.exe`
 
@@ -129,18 +126,26 @@ También reconoce mandos, aunque con mandos físicos se probó poco. Todo lo de 
 
 | Clave | Valores |
 |---|---|
-| `escala` | `1x` (por omisión), `1.5x`, `2x`, `3x`, `4x`: resolución interna. Es para placas con margen: no acelera a las modestas |
+| `escala` | `1x` (por omisión), `1.5x`, `2x`, `3x`, `4x`: resolución interna (`1.5x` es `2x`). Es para placas con margen: no acelera a las modestas |
 | `imagen` | `nitida` (por omisión: agranda con una cúbica y afila bordes y letras), `pixeles`, `suave`. Con `escala = 2x` los textos de los menús salen nítidos |
 | `mods` | Carpetas de `mods/` en uso, separadas por comas; ver [Mods](#mods) |
+| `graficos` | `auto` (por omisión), `vulkan`, `dx12`, `opengl` (3.3), `gl2`, `gl1` |
+| `frecuencia` | `auto` (por omisión), `50`, `60`: pasos del juego por segundo, a la misma velocidad. `auto` es 60 en PC con Vulkan o Direct3D 12, y 50 en el resto |
+| `fps_objetivo` | `auto` (por omisión), `60`, `50`, `25`: imágenes por segundo que se buscan. `60` es lo que diga el límite elegido; `50`, hasta 50; `25`, una pareja cada dos pasos del juego, lo que menos gasta. `auto` busca 60 y, solo en un teléfono o con OpenGL, baja a 25 mientras no alcance; en un teléfono de 32 bits la pelea va siempre a 25. Las 25 valen solo en la pelea: los menús y las cargas siguen hasta 50. El juego va siempre a la misma velocidad |
+| `aspecto` | `16:9` (por omisión: la forma de la ventana, hasta 21:9), `4:3`, `auto` (en un teléfono largo, toda la pantalla durante la pelea) |
+| `particulas` | `auto` (por omisión: menos en los equipos viejos), `todas`, `menos`, `pocas`: polvo, humo y escombros |
+| `ahorro` | `auto` (por omisión), `no`, `medio`, `maximo`: para un equipo viejo. `medio` arma la imagen a 3/4 de tamaño (solo con OpenGL) y dibuja menos partículas; `maximo`, a la mitad, con pocas partículas y 25 imágenes por segundo. `auto` lo elige según la placa: nada con Vulkan o Direct3D 12, y la mitad de tamaño en un teléfono de 32 bits |
+| `saltar_imagenes` | `auto` (por omisión: menos imágenes si el equipo no llega), `no` (todas, aunque vaya en cámara lenta) |
+| `pista` | La última música elegida en la selección de escenario: `escenario` (por omisión), `azar`, `disco:B09`, `mi-mod:pista` |
+| `bgm_show_all` | `0` (por omisión): 16 temas del disco y los de los mods. `1`: las 173 pistas del disco, también escenas y fanfarrias. Los títulos se cambian en `mods/bgm_titulos.json` |
 | `contador_fps`, `audio_hd`, `teclado_2p` | `si` / `no`: contador de FPS arriba a la izquierda, Audio HD, jugador 2 en teclado |
 | `tecla_<boton>` | Tecla del jugador 1 con el nombre de SDL (`tecla_cruz = K`); botones: `arriba`, `abajo`, `izquierda`, `derecha`, `cruz`, `circulo`, `cuadrado`, `triangulo`, `l1`, `r1`, `l2`, `r2`, `l3`, `r3`, `start`, `select` |
-| `mezcla_en_placa` | `no` (por omisión) / `si`: experimental, solo con Mejorado a 120 FPS; ver [opciones](docs/OPCIONES-DE-JUEGO.md) |
 | `online_puerto`, `online_direccion`, `online_retraso` | Ver [ONLINE](#online) |
 
 `saintseiya.exe --help` muestra las mismas opciones por línea de comandos.
 
 La interpolación no cambia la velocidad del juego, los golpes ni el reloj. En las peleas el juego dibuja 25 imágenes por segundo; en la PC de
-pruebas (Ryzen 5 6600U con gráficos integrados, pantalla de 60 Hz) con ella se ven entre 45 y 59. No se midió en una placa modesta.
+pruebas (Ryzen 5 6600U con gráficos integrados) con ella se llega al tope de 120. No se midió en una placa modesta.
 
 El teclado del jugador 1 se reasigna desde la pestaña **Controles** del launcher. El idioma Latino de textos sigue siendo cosa de `ps2run`.
 
@@ -181,13 +186,13 @@ reemplazar los sonidos que se usan con la voz francesa.
 
 ### Mods
 
-`mods/` carga **textos, texturas, sombreadores, audio y configuraciones** con soltar una carpeta, sin recompilar. Los ganchos `MOD-HOOK` son otra cosa: marcan lugares del código C++ y **para usarlos hay que recompilar**. Son 594:
-581 están en el código que se publica (lista en [`docs/v2/MOD_HOOKS.md`](docs/v2/MOD_HOOKS.md)) y 13, en funciones traducidas automáticamente que no se publican. Guía de código: [`MODDING_GUIDE.md`](MODDING_GUIDE.md).
+`mods/` carga **textos, texturas, sombreadores, audio y configuraciones** con soltar una carpeta, sin recompilar. Los ganchos `MOD-HOOK` son otra cosa: marcan lugares del código C++ y **para usarlos hay que recompilar**. Son 621:
+608 están en el código que se publica (lista en [`docs/v2/MOD_HOOKS.md`](docs/v2/MOD_HOOKS.md)) y 13, en funciones traducidas automáticamente que no se publican. Guía de código: [`MODDING_GUIDE.md`](MODDING_GUIDE.md).
 
 Los mods de carpeta no tocan `assets/` ni la imagen, y son para `saintseiya.exe`.
 
 Alcanza con soltar en `mods/` la carpeta de un mod con `mod.json` y encenderlo en el launcher, pestaña **Audio y Mods**, donde también se
-elige cuál tiene prioridad. Guía y formato: [docs/MODS_V091.md](docs/MODS_V091.md). Plantillas: `mods_ejemplos/`. Lo que sigue vale para las carpetas sin
+elige cuál tiene prioridad. Guía y formato: [docs/MODS_V091.md](docs/MODS_V091.md); lo que se sumó en la 0.2.1 (metal, brillo y resplandor en las imágenes, música para las peleas), en [docs/NATIVE_MODS_GUIDE.md](docs/NATIVE_MODS_GUIDE.md). Plantillas: `mods_ejemplos/`. Lo que sigue vale para las carpetas sin
 `mod.json`, que funcionan como antes.
 
 **Instalar uno:**
@@ -266,19 +271,17 @@ cada dos. La mejora es chica. Medido solo en una i7-7500U, en ventana y con entr
 de 31 a 34 cuadros por segundo en la GeForce 940MX (dos corridas) y de 12,5 a 14 en la Intel HD 620 (una corrida); en otra ruptura no mejoró.
 En la HD 620 los menús 3D siguen en unos 17. Detalle en [docs/OPCIONES-DE-JUEGO.md](docs/OPCIONES-DE-JUEGO.md).
 
-## Problemas conocidos (v1.1)
+## Problemas conocidos (v0.2.1)
 
-- **Micro-tirones al romperse los pilares del escenario.** Están diagnosticados: los provocan los 39 microprogramas de VU1 que el juego
-  usa para el polvo y los trozos, que hoy se ejecutan en el procesador. Pasarlos a la GPU sigue pendiente.
-  Mientras tanto, en `ps2run` y en placas de entrada ayuda el modo `fast` o `--light-particles` (ver arriba).
-- Los de esta versión, en [`docs/RELEASE_v1.1.md`](docs/RELEASE_v1.1.md#problemas-conocidos); los que siguen de antes, en [`docs/RELEASE_v1.0.md`](docs/RELEASE_v1.0.md#problemas-conocidos-known-issues).
+- **Micro-tirones al romperse los pilares del escenario.** Se vieron con el dibujo anterior, que hacía el polvo y los trozos con el procesador. Con el de ahora los dibuja la placa y no se volvió a medir. En `ps2run` y en placas de entrada ayuda el modo `fast` o `--light-particles` (ver arriba).
+- Los de esta versión, en [`docs/RELEASE_V021_NOTES.md`](docs/RELEASE_V021_NOTES.md#problemas-conocidos); los que siguen de antes, en [`docs/RELEASE_v1.1.md`](docs/RELEASE_v1.1.md#problemas-conocidos) y [`docs/RELEASE_v1.0.md`](docs/RELEASE_v1.0.md#problemas-conocidos-known-issues).
 
 ## Alcance y limitaciones
 
 - Las pruebas manuales se hicieron solo en parte.
 
 - Lo que sigue se midió con `ps2run`, salvo donde dice otra cosa.
-- **Windows x64** y **Android arm64** ([`docs/ANDROID.md`](docs/ANDROID.md)); el teléfono se probó en un solo modelo.
+- **Windows x64** y **Android** de 64 y 32 bits ([`docs/ANDROID.md`](docs/ANDROID.md)); se probó en dos teléfonos.
 - Probado casi siempre con entrada automática (guiones). Hay muy poco juego de una persona registrado (dos corridas, unos 15 minutos en total). No está probado el
   juego completo.
 - La instalación desde el paquete (ISO → `assets/`) se probó en la PC de desarrollo, con el modo de prueba del launcher y sin
@@ -300,6 +303,18 @@ En la HD 620 los menús 3D siguen en unos 17. Detalle en [docs/OPCIONES-DE-JUEGO
 
 El orden puede cambiar y no hay fechas comprometidas.
 
+**Hecho (v0.2.1)**
+- [x] El juego se dibuja siempre sin imitar el chip de video.
+- [x] Música de la pelea a elección en la selección de escenario, con las pistas del disco y las de los mods; también ONLINE.
+- [x] Mods con metal, brillo propio y colores de la imagen.
+- [x] Armaduras que se rompen por etapas y Big Bang Attack con el color de cada personaje.
+- [x] En un equipo que no llega, menos imágenes en lugar de cámara lenta; modo juego y ahorro de partículas para teléfonos viejos.
+
+**Hecho (v0.2, no se publicó)**
+- [x] Dibujo que no imita el chip de video: menos trabajo para la placa y el procesador.
+- [x] OpenGL 3.3, 2.1 y 1.1 (y OpenGL ES 3, 2 y 1.1) para placas viejas; teléfonos sin Vulkan y de 32 bits.
+- [x] La ronda dura lo mismo a 60 pasos por segundo que a 50.
+
 **Hecho (v1.0)**
 - [x] Selector de aspecto en el launcher: PS2 fiel (de fábrica) o Mejorado, con intensidad para el brillo y para el daño.
 - [x] El código del juego se puede leer y modificar: nombres, guía ([`MODDING_GUIDE.md`](MODDING_GUIDE.md)) y lista de ganchos ([`docs/v2/MOD_HOOKS.md`](docs/v2/MOD_HOOKS.md)).
@@ -320,7 +335,8 @@ El orden puede cambiar y no hay fechas comprometidas.
 - [x] Extractor que comprueba SHA-256, SHA-1 y MD5 de `SLES_532.01` antes de copiar nada.
 
 **Próxima**
-- [ ] Los 39 microprogramas de VU1 en la GPU: sin micro-tirones al romperse los pilares.
+- [ ] Probar en una PC vieja de verdad.
+- [ ] Volver a medir los tirones al romperse los pilares, ahora que el polvo lo dibuja la placa.
 
 **Hecho (v0.5.0)**
 - [x] El juego corre en Windows x64 desde tu propia copia, con launcher y preparación desde la ISO.
@@ -342,7 +358,7 @@ El orden puede cambiar y no hay fechas comprometidas.
 - [x] Opción de idioma «Latino» (textos).
 - [ ] Linux.
 - [ ] macOS.
-- [x] Android (arm64), probado en un solo teléfono; los mods de texturas todavía van lentos ahí.
+- [x] Android, probado en dos teléfonos.
 - [x] Juego en línea 1 contra 1 (`saintseiya.exe`), probado en una sola PC.
 - [ ] Probar el juego en línea entre dos PC y por Internet.
 - [x] Interpolación, 16:9 completo y mods de doblaje y texturas (`saintseiya.exe`).
@@ -374,15 +390,15 @@ powershell -ExecutionPolicy Bypass -File scripts/build-windows.ps1 -Sdl2 <carpet
 
 Native Windows x64 port of the European (PAL) release of *Saint Seiya: The Sanctuary* (PS2, `SLES-53201`) by static recompilation, built on
 `ps2-native-recomp` (MIT). Game logic (combat, AI, camera, HUD, menus, story) and the 75 VU1 geometry programs run as native code, with no BIOS; the I/O processor still runs in an interpreter, the sound mixer in software,
-and the GS as a compute program on the GPU (on the CPU with OpenGL 3.3 and GDI). **No game data is included or distributed.** Since v0.8 the package ships a prebuilt `saintseiya.exe`, which contains the disc's executable
+and the GS is not emulated at all: the game is drawn directly with Vulkan, Direct3D 12, OpenGL 3.3, 2.1 or 1.1 (`docs/NATIVE_NO_GS.md`). **No game data is included or distributed.** Since v0.8 the package ships a prebuilt `saintseiya.exe`, which contains the disc's executable
 translated to x86-64 (a derivative of the game); it needs your own verified disc image (PCSX2 CRC `BE2213F9`), from which `launcher.exe`
-copies the game data in one step. Requires a CPU with SSE4.1: `saintseiya.exe` uses AVX2 and opens `saintseiya_sse41.exe` by itself on CPUs without it. Direct3D 12 or Vulkan is recommended; OpenGL 3.3, GDI and an experimental OpenGL 1.1 renderer are available. No developer tools are needed.
+copies the game data in one step. Requires a CPU with SSE4.1: `saintseiya.exe` uses AVX2 and opens `saintseiya_sse41.exe` by itself on CPUs without it. Direct3D 12 or Vulkan is recommended; older cards fall back to OpenGL 3.3, 2.1 or 1.1 by themselves (tested by asking a modern card for those versions and on a phone, not yet on a really old PC). No developer tools are needed.
 `saintseiya.exe` adds frame interpolation (`F8`, frame cap `F7`), 16:9 everywhere (`F9` menus, `F10` aspect, `F11` fullscreen), 1v1 **ONLINE** inside
 the Thousand Days Battle menu (direct connection, UDP port 47201, no room password; tested between a PC and a phone on the same Wi-Fi) and a `mods/` folder for
 voice packs (`.wav`, `.ogg`) and HD textures (`.png`); `--export-mod-base` writes templates from your own copy. The launcher has four tabs (Video, Enhanced graphics, Audio & Mods, Controls with keyboard remapping).
 `ps2run.exe` (developer build, not shipped) has a `normal` mode that is bit-exact against this port's own reference captures (comparison with PCSX2 is only partial) and a non-exact `fast` mode, HD audio,
 16:9, texture dump/replacement, custom audio, an optional Latin American Spanish text option, and `--smooth-fps`, which keeps gameplay and audio at original speed with frame caps of 60 or higher
-(it does not add displayed frames). v1.1 is playable (Story, Versus with `--teclado-2p` for 1P vs 2P on one gamepad, 3v3 Team Battle and Online); known issue: micro-stutters when stage pillars break, caused by 39 VU1 microprograms, not fixed yet. Windows x64 and Android arm64 (`docs/ANDROID.md`, tested on one phone); no Linux or macOS builds and lightly tested; known slowdowns on low-end GPUs. See the roadmap above. Licensed under GPL-3.0.
-In the **Enhanced graphics** tab, `PS2 fiel` (default) keeps the original picture and `Mejorado` adds shine (70 %) and damage (100 %) to the armours only: auras and Big Bang Attack effects stay as in the original, with no separate control. Changing it, in either direction, requires closing and reopening the
-game. `Mejorado` used 160 to 242 MB more video memory in the two Gold Saint fights measured, so keep `PS2 fiel` on integrated or low-memory GPUs. Mod guides: `docs/MODS_V091.md` (folder mods) and `MODDING_GUIDE.md` (code).
+(it does not add displayed frames). v0.2.1 is newer than v1.1 (the numbering went back to match the state of the project) and playable (Story, Versus with `--teclado-2p` for 1P vs 2P on one gamepad, 3v3 Team Battle and Online); micro-stutters when stage pillars break were seen with the previous renderer and have not been measured again. Windows x64 and Android, 64 and 32 bits (`docs/ANDROID.md`, tested on two phones); no Linux or macOS builds and lightly tested; known slowdowns on low-end GPUs. See the roadmap above. Licensed under GPL-3.0.
+In the **Enhanced graphics** tab, `PS2 fiel` (default) keeps the original picture and `Mejorado` adds shine (70 %) and damage (100 %) to the armours, which break in stages, and tints the light of each Big Bang Attack with its character's colour (it can be turned off). Changing it, in either direction, requires closing and reopening the
+game. The whole of `Mejorado` needs Vulkan or Direct3D 12; on OpenGL the damage and the blood are drawn in a cheaper way, without the shine. Mod guides: `docs/MODS_V091.md` and `docs/NATIVE_MODS_GUIDE.md` (folder mods) and `MODDING_GUIDE.md` (code).
 The documentation is written in Spanish.

@@ -22,8 +22,9 @@ constexpr int kShrinkAfter = 250;                                      // cuadro
 constexpr int kForgetLateAfter = 1500;                                 // cuadros (30 s) sin esperar antes de bajar el margen
 constexpr double kMoveAfter = 0.5;                                     // segundos de silencio antes de creer que el otro cambió de dirección
 constexpr std::uint32_t kMostLate = 4u;                                // margen extra maximo, en cuadros
+constexpr double kNoteEvery = 0.25;                                    // segundos entre repeticiones de un texto que no llego
 
-enum Kind : std::uint8_t { hello = 1, welcome, play, bye };
+enum Kind : std::uint8_t { hello = 1, welcome, play, bye, note };  // note: desde la 0.2.1; una version anterior lo ignora
 
 class Writer : public ByteWriter {
 public:
@@ -113,6 +114,25 @@ void Session::send_inputs(double now) {
     link_.send(peer_, w.out);
 }
 
+void Session::say(const std::string &text) {
+    const std::string cut = text.substr(0, kLongestNote);
+    if (cut == said_) return;
+    said_ = cut, ++said_number_, said_at_ = -1;
+}
+
+void Session::send_note(double now) {
+    const bool pending = said_number_ != said_known_ && (said_at_ < 0 || now - said_at_ >= kNoteEvery);
+    if (!pending && !note_due_) return;
+    note_due_ = false;
+    Writer w(note);
+    w.u32(id_), w.u32(pending ? said_number_ : 0), w.u32(told_number_);
+    const std::string &text = pending ? said_ : std::string();
+    w.u8(static_cast<std::uint8_t>(text.size()));
+    for (const char c : text) w.u8(static_cast<std::uint8_t>(c));
+    if (pending) said_at_ = now;
+    link_.send(peer_, w.out);
+}
+
 void Session::poll(double now) {
     Address from;
     std::vector<std::uint8_t> data;
@@ -129,7 +149,7 @@ void Session::poll(double now) {
             // Si el corte es de ida sola, el otro todavía nos oye... o nosotros a él: que no espere otro tanto.
             for (int i = 0; i < kByes; ++i) send_end(peer_, id_, End::lost);
             finish(End::lost);
-        } else send_inputs(now);
+        } else send_inputs(now), send_note(now);
         break;
     }
 }
@@ -186,6 +206,18 @@ void Session::receive(const Address &from, const std::vector<std::uint8_t> &data
         const std::uint8_t why = r.u8();
         if (!r.complete() || why == 0 || why > static_cast<std::uint8_t>(End::other_characters)) return;
         if (phase_ == Phase::playing ? id == id_ : phase_ == Phase::joining && (id == nonce_ || id == 0)) finish(static_cast<End>(why));
+        return;
+    }
+    if (kind == note && phase_ == Phase::playing) {
+        if (r.u32() != id_) return;
+        const std::uint32_t number = r.u32(), known = r.u32(), size = r.u8();
+        std::string text;
+        for (std::uint32_t i = 0; i < size && r.ok; ++i) text += static_cast<char>(r.u8());
+        if (!r.complete() || size > kLongestNote || known > said_number_) return;
+        said_known_ = std::max(said_known_, known);
+        if (!number) return;
+        if (number > told_number_) told_number_ = number, told_ = text;
+        note_due_ = true;  // tambien si ya lo tenia: es que mi aviso se perdio
         return;
     }
     if (kind != play || phase_ != Phase::playing || r.u32() != id_) return;

@@ -1,6 +1,7 @@
 // saintseiya.exe se compila con AVX2 (scripts/cxx.sh del runtime). En una CPU que no lo tiene, Windows lo cerraba con 0xC000001D
 // (-1073741795) sin decir por que (issue #1). Esto corre antes que cualquier otro codigo del programa: en esa CPU abre
 // saintseiya_sse41.exe, que es el mismo juego compilado con SSE4.1, y sale con su mismo codigo; si no puede, lo explica.
+// Lo mismo sirve para abrir otra vez este programa cuando la placa no puede con el dibujador de siempre (app::run_again, main.cpp).
 // CMakeLists.txt compila este archivo SIN las opciones del juego y con SS_CPU = "avx2" o "sse4.1": no puede usar nada del resto.
 #include <cpuid.h>
 
@@ -8,7 +9,6 @@
 #include <cstdlib>
 #include <cstring>
 #include <cwchar>
-#include <iterator>
 #ifdef _WIN32
 #include <windows.h>
 #endif
@@ -39,14 +39,12 @@ void cpu_name(char (&name)[49]) {
 constexpr DWORD kMaxPathChars = 32768;  // limite de una ruta larga de Windows, en wchar_t
 wchar_t g_other[kMaxPathChars];
 
-// Abre el otro ejecutable con los mismos argumentos y las mismas salidas, espera y sale con su codigo. Vuelve solo si no pudo.
-void run_other() {
+// Abre un ejecutable (`other`, junto a este; nullptr: este mismo) con los mismos argumentos y las mismas salidas, espera y sale con su codigo. Vuelve solo si no pudo.
+void run(const wchar_t *other) {
     const DWORD size = GetModuleFileNameW(nullptr, g_other, kMaxPathChars);
     wchar_t *const name = size && size < kMaxPathChars ? std::wcsrchr(g_other, L'\\') : nullptr;
-    // MOD-HOOK: nombre del ejecutable de reserva, junto a este; debe coincidir con el que genera la compilacion.
-    constexpr wchar_t kOther[] = L"saintseiya_sse41.exe";
-    if (!name || name + 1 + std::size(kOther) > g_other + kMaxPathChars) return;
-    std::wcscpy(name + 1, kOther);
+    if (!name || (other && name + 2 + std::wcslen(other) > g_other + kMaxPathChars)) return;
+    if (other) std::wcscpy(name + 1, other);
     if (GetFileAttributesW(g_other) == INVALID_FILE_ATTRIBUTES) return;
     STARTUPINFOW how{};
     GetStartupInfoW(&how);
@@ -60,6 +58,7 @@ void run_other() {
     if (job) AssignProcessToJobObject(job, made.hProcess);
     AllowSetForegroundWindow(made.dwProcessId);
     ResumeThread(made.hThread);
+    SetProcessWorkingSetSize(GetCurrentProcess(), static_cast<SIZE_T>(-1), static_cast<SIZE_T>(-1));  // mientras espera, su memoria queda para el juego
     WaitForSingleObject(made.hProcess, INFINITE);
     DWORD code = 1;
     GetExitCodeProcess(made.hProcess, &code);
@@ -71,7 +70,8 @@ void run_other() {
 __attribute__((constructor(101))) void check_cpu() {
     if (cpu_is_enough()) return;
 #ifdef _WIN32
-    if (kNeedsAvx2) run_other();
+    // MOD-HOOK: nombre del ejecutable de reserva, junto a este; debe coincidir con el que genera la compilacion.
+    if (kNeedsAvx2) run(L"saintseiya_sse41.exe");
 #endif
     char name[49];
     cpu_name(name);
@@ -89,4 +89,13 @@ __attribute__((constructor(101))) void check_cpu() {
     std::_Exit(1);
 }
 
+}
+
+namespace app {
+// Este programa otra vez, con el entorno de ahora. Vuelve solo si no pudo; fuera de Windows no lo intenta.
+void run_again() {
+#ifdef _WIN32
+    run(nullptr);
+#endif
+}
 }

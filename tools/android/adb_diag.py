@@ -20,7 +20,8 @@ import sys
 import tempfile
 import time
 
-PACKAGE = "com.nicolasalucin.saintseiya"
+CODE = "com.nicolasalucin.saintseiya"
+PACKAGE = os.environ.get("ANDROID_PACKAGE", CODE)  # una copia de prueba instalada al lado: build_apk.py --id
 FILES = f"/sdcard/Android/data/{PACKAGE}/files"
 HOT = 2  # THERMAL_STATUS_MODERATE
 
@@ -105,7 +106,7 @@ def run(a):
     if a.env:
         extras += f" --es env {quoted(a.env)}"
     started = time.time()
-    print(shell(f"am start -W -n {PACKAGE}/.JuegoActivity {extras}").strip().splitlines()[-2:])
+    print(shell(f"am start -W -n {PACKAGE}/{CODE}.JuegoActivity {extras}").strip().splitlines()[-2:])
     photos, series, hot = sorted(float(x) for x in a.foto.split(",") if x), [], False
     profile = [float(x) for x in a.perfil.split(":")] if a.perfil else None
     recorder = sampler = None

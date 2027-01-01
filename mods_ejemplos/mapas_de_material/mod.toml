@@ -1,0 +1,10 @@
+# Lo mismo que un mod.json, escrito en TOML. Alcanza con id, name y version.
+id = "mapas_de_material"
+name = "Mapas de material"
+version = "1.0.0"
+author = "Tu nombre"
+description = "Carpeta vacía para decir qué partes de una imagen son metal, cuáles son ásperas y cuáles dan luz."
+category = "textures"
+priority = 100
+enabled = false                                # como empieza hasta que el jugador lo prenda
+features = ["textures", "material_maps"]       # con OpenGL el launcher avisa que los mapas no se ven

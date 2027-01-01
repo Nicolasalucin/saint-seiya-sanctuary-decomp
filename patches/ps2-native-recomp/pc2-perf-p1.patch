@@ -1,0 +1,2576 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -106,6 +106,11 @@ else()
+         runtime/src/ee_live.cpp
+         runtime/src/ipu/idct.cpp
+         runtime/src/ipu/ipu.cpp
++        runtime/src/prof.cpp
++        runtime/src/gs/backend.cpp
++        runtime/src/gs/capture.cpp
++        runtime/src/gs/replay.cpp
++        runtime/src/gs/trace_file.cpp
+         runtime/src/gs/gs.cpp
+         runtime/src/gs/gif.cpp
+         runtime/src/gs/queue.cpp
+@@ -330,7 +335,7 @@ if(EMSCRIPTEN OR EXISTS "${PS2_WGPU_DIR}/lib/libwgpu_native.a")
+         list(APPEND PS2_HW_SOURCES "${PS2_HW_WGSL}" "${PS2_HW_SYNC_WGSL}" "${PS2_CACHE_WGSL}")
+     endif()
+     if(NOT PS2_PREBUILT)
+-        target_sources(ps2runtime PRIVATE runtime/src/gs/gpu/gpu.cpp runtime/src/gs/gpu/pass_time.cpp runtime/src/gs/gpu/tiles.cpp runtime/src/gs/gpu/motion.cpp "${PS2_GS_WGSL}" "${PS2_BLIT_WGSL}" ${PS2_HW_SOURCES})
++        target_sources(ps2runtime PRIVATE runtime/src/gs/fast.cpp runtime/src/gs/gpu/gpu.cpp runtime/src/gs/gpu/gpu_clock.cpp runtime/src/gs/gpu/pass_time.cpp runtime/src/gs/gpu/tiles.cpp runtime/src/gs/gpu/motion.cpp "${PS2_GS_WGSL}" "${PS2_BLIT_WGSL}" ${PS2_HW_SOURCES})
+     endif()
+     target_compile_definitions(ps2runtime ${PS2_API} PS2_GPU)
+     if(EMSCRIPTEN)
+diff --git a/runtime/include/ps2/gs_replay.hpp b/runtime/include/ps2/gs_replay.hpp
+new file mode 100644
+--- /dev/null
++++ b/runtime/include/ps2/gs_replay.hpp
+@@ -0,0 +1,39 @@
++#pragma once
++// Draws a trace (ps2/gs_trace.hpp) again with the renderer of the game and without the game: one thread, no window, no emulated machine.
++// The switches of the trace go into the environment first (apply_switches), then open(), then rewind() and picture(0), picture(1), ... in order.
++#include "ps2/gs_trace.hpp"
++
++#include <cstdint>
++#include <string>
++#include <utility>
++#include <vector>
++
++namespace ps2 {
++void set_frame_count(std::uint64_t frame);  // system.cpp: what frame_count() says; only for a replay
++}
++
++namespace ps2::gs::replay {
++
++struct Image {
++    std::uint32_t width = 0, height = 0;
++    std::vector<std::uint32_t> rgba;
++};
++struct Timing {
++    double drawing_ms = 0;  // the processor: from the first message to the last command handed over
++    double finished_ms = 0; // the same, until the graphics chip has done all of it
++};
++
++void apply_switches(const trace_file::Trace &trace, const std::vector<std::pair<std::string, std::string>> &over);  // `over` wins; for this process only
++bool open(std::string &why);                       // the renderer, once per process
++bool renderer(const char *name);                   // "ref" or "fast" from here on
++bool rewind(const trace_file::Trace &trace, std::string &why);  // the state at the start of the trace
++Timing picture(const trace_file::Trace &trace, std::size_t index, Image *image);  // `image`: the picture as the console shows it
++std::vector<std::pair<std::string, std::uint64_t>> counts();   // since the start: passes, draws, uploads... (prof.hpp); needs SS_PROF_COARSE
++std::vector<double> gpu_ms();                      // what the chip took for the pictures so far, in order; the last three are not known yet. Empties the list
++std::uint64_t graphics_memory();                   // in use now by this process, in bytes; 0 when the system does not say
++void look(bool on);                                // keep a list of what is done and which message asked for it (SS_PROF_COARSE=2)
++std::vector<trace_file::Seen> seen();              // the list so far, which starts again
++const char *step_name(std::uint32_t step);
++void close();
++
++}
+diff --git a/runtime/include/ps2/gs_trace.hpp b/runtime/include/ps2/gs_trace.hpp
+new file mode 100644
+--- /dev/null
++++ b/runtime/include/ps2/gs_trace.hpp
+@@ -0,0 +1,92 @@
++#pragma once
++// A trace of the drawing thread's work (SS_GS_TRACE_OUT=<file>): the state of the GS at the start of a picture and every message of the
++// drawing queue after it, picture by picture. ss_gs_replay draws it again without the game. It holds pictures and shapes of the game,
++// so it stays on the PC that made it: never put one in a repository.
++//
++// The file, little endian: 8 bytes "SSGSTRC", the version (4 bytes), 4 zero bytes, then chunks of a 16 byte head (tag, two arguments, bytes
++// that follow) and their data:
++//   ENVI  the switches the program ran with, "NAME=value\n" each (none with a path in it)
++//   STAT  the state (ps2::state, sections gif and gs), its repeated 64-bit words packed; arg0 the size unpacked
++//   SLOT  words of one slot of armour marks (armor_damage_types.hpp); arg0 the slot
++//   MSG0..one message of the queue: the tag's upper 16 bits are its type, arg0 and arg1 its arguments
++//   SAME  the same with data sent before; the data is the number (4 bytes) of the message that has it, counted among those of kShare bytes or more
++//   PROV  who asked for each message: one Provenance (24 bytes) per message, in order. Version 2; a trace of version 1 has none
++//   TAIL  messages, pictures and the hash of everything before it (16 bytes)
++#include <cstddef>
++#include <cstdint>
++#include <cstdio>
++#include <string>
++#include <unordered_map>
++#include <vector>
++
++namespace ps2::gs::trace_file {
++
++inline constexpr std::uint32_t kVersion = 2;
++inline constexpr std::uint32_t kShare = 64;  // data of this many bytes or more is written once
++
++struct Provenance {
++    std::uint64_t vu1_hash = 0;      // the program of the second vector unit that made it (PATH1); 0 for what the DMA sent straight to the GS
++    std::uint32_t frame = 0;         // of the console: the one whose present ends the picture
++    std::uint32_t seq = 0;           // the order inside the frame, from 0
++    std::uint32_t ee_caller_pc = 0;  // the return address of the function that started the DMA; 0 when it is not known
++    std::uint32_t src_addr = 0;      // the data of the DMA tag it came in; for PATH1 the last REF tag's before the program was asked for (the shape), else its own tag's
++};
++static_assert(sizeof(Provenance) == 24, "it goes to the file as it is");
++
++// ss_gs_replay --inspect: what the renderer did for a message (gs_replay.hpp, look). In the order it happened: an upload and a palette when they are read, a step when it is encoded.
++struct Seen {
++    enum Kind : std::uint32_t { Upload, Palette, Step } kind = Step;
++    std::uint32_t event = 0;  // the message, as Event::number
++    std::uint32_t step = 0;   // Step: a kind of work, its name with replay::step_name; Upload: width | height << 16
++    std::uint32_t bytes = 0;  // Upload
++    std::uint64_t place = 0;  // Upload: DBP | DBW << 14 | DPSM << 20 | DSAX << 26 | DSAY << 37; Palette: CBP to CLD of TEX0 and its PSM; Step: the picture drawn on, or 0
++    std::uint64_t data = 0;   // Upload: the hash of its bytes; Palette: TEXCLUT
++};
++
++struct Event {
++    enum Kind : std::uint32_t { Message, Slot } kind = Message;
++    std::uint32_t type = 0, arg0 = 0, arg1 = 0;
++    std::uint32_t at = 0, bytes = 0;  // in Trace::data
++    std::uint32_t number = 0;         // the messages before this one: its place in Trace::provenance
++};
++struct Trace {
++    std::vector<std::pair<std::string, std::string>> switches;
++    std::vector<std::uint8_t> state, data;
++    std::vector<Event> events;
++    std::vector<std::uint32_t> pictures;  // the event after the last one of each picture
++    std::vector<Provenance> provenance;   // one per message, or none (version 1)
++};
++
++class Writer {
++public:
++    ~Writer();
++    bool open(const std::string &path, std::uint32_t version = kVersion);  // version 1: without the provenance
++    bool is_open() const { return file_ != nullptr; }
++    void switches(const std::vector<std::pair<std::string, std::string>> &list);
++    void state(const std::vector<std::uint8_t> &bytes);
++    void slot(std::uint32_t slot, const void *words, std::uint32_t bytes);
++    void message(std::uint32_t type, std::uint32_t arg0, std::uint32_t arg1, const void *data, std::uint32_t bytes, const Provenance &from = {});
++    void picture_ends() { ++pictures_; }
++    std::uint32_t pictures() const { return pictures_; }
++    std::uint64_t written() const { return written_; }
++    bool finish();  // writes the end; false when anything could not be written
++
++private:
++    void chunk(std::uint32_t tag, std::uint32_t arg0, std::uint32_t arg1, const void *data, std::uint32_t bytes);
++    void put(const void *data, std::size_t bytes);
++    std::FILE *file_ = nullptr;
++    bool good_ = true;
++    std::uint32_t version_ = kVersion, messages_ = 0, pictures_ = 0;
++    std::uint64_t hash_ = 0, written_ = 0;
++    std::unordered_map<std::uint64_t, std::uint32_t> shared_;  // hash of the data -> its number
++    std::vector<std::vector<std::uint8_t>> kept_;               // what was written, to compare: a hash alone could lie
++    std::vector<Provenance> provenance_;                        // written at the end
++};
++
++// `picture` is the message type that ends a picture (gs::queue::kPresent).
++bool load(const std::string &path, std::uint32_t picture, Trace &out, std::string &why);
++
++std::vector<std::uint8_t> pack(const std::vector<std::uint8_t> &bytes);  // runs of one 64-bit word
++bool unpack(const std::uint8_t *data, std::size_t bytes, std::size_t size, std::vector<std::uint8_t> &out);
++
++}  // namespace ps2::gs::trace_file
+diff --git a/runtime/include/ps2/texture_mods.hpp b/runtime/include/ps2/texture_mods.hpp
+--- a/runtime/include/ps2/texture_mods.hpp
++++ b/runtime/include/ps2/texture_mods.hpp
+@@ -20,6 +20,7 @@ struct Picture {
+ 
+ std::uint64_t bytes(const void *data, std::size_t size);
+ void set(std::vector<Picture> pictures);
++bool read_list(const std::string &file);  // what SS_TEXTURE_MODS_OUT=<file> made set() write; false when it holds none
+ 
+ // For the renderer.
+ const std::vector<Picture> &list();
+diff --git a/runtime/src/dmac.cpp b/runtime/src/dmac.cpp
+--- a/runtime/src/dmac.cpp
++++ b/runtime/src/dmac.cpp
+@@ -3,6 +3,7 @@
+ 
+ #include "kernel.hpp"
+ 
++#include "gs/capture.hpp"
+ #include "gs/gif.hpp"
+ #include "gs/gs.hpp"
+ #include "ipu/ipu.hpp"
+@@ -250,6 +251,32 @@ bool chain_ends_after_current(const Channel &c) {
+     return id == 0 || id == 7 || ((c.chcr & 0x80u) && (c.chcr & 0x80000000u));
+ }
+ 
++// A switch, or SS_GS_TRACE_OUT, which looks at the same places. Off, the places that call these test the same static bool as before; the shape
++// of those functions stays the one their profile (config/pgo) was taken with.
++[[gnu::noinline]] bool traces(const char *name) noexcept { return std::getenv(name) || gs::capture::wanted(); }
++std::uint32_t g_caller[3] = {};  // the return address of the guest function that started channels 1 and 2
++
++[[gnu::noinline]] char trace_words() noexcept {
++    const char *e = std::getenv("PS2_TRACE_DMA1");
++    return e ? e[0] : 0;
++}
++
++[[gnu::noinline, gnu::cold]] void note_tag(std::FILE *to, int ch, std::uint32_t tag_at, std::uint32_t id, std::uint32_t qwc, int irq, std::uint32_t addr, std::uint32_t next, std::uint32_t data) noexcept {
++    if (qwc) gs::capture::mark_data(data, id == 3 || id == 4, ch == 1 && vif::start_waits(), g_caller[ch]);
++    if (ch == 1 && trace_words()) std::fprintf(to, "[dma] ch1 tag at 0x%08X id %u qwc %u irq %d addr 0x%08X next 0x%08X\n", tag_at, id, qwc, irq, addr, next);
++}
++
++[[gnu::noinline]] void note_start(int ch, const char *where) noexcept {
++    const Channel &c = g_ch[ch];
++    if (ch == 1 || ch == 2) {
++        g_caller[ch] = g_cpu.r[31].w[0];
++        if (c.qwc) gs::capture::mark_data(c.madr, false, ch == 1 && vif::start_waits(), g_caller[ch]);
++    }
++    if (std::getenv("PS2_TRACE_DMA"))
++        std::fprintf(stderr, "[dma] ch%d chcr 0x%08X madr 0x%08X qwc %u tadr 0x%08X thread %d%s ctrl 0x%X rbsr 0x%X rbor 0x%X pcr 0x%X enable 0x%X\n", ch, c.chcr, c.madr, c.qwc, c.tadr,
++                     kernel::current_thread(), where, g_ctrl, g_rbsr, g_rbor, g_pcr, g_enable);
++}
++
+ void run_chain(int ch) {
+     PS2_COST_SCOPE(kDmac);
+     const vif::PreVif pre(ch);
+@@ -350,9 +377,9 @@ void run_chain(int ch) {
+         }
+ #endif
+         if (ch == 2 && g_starts[2] <= 2) std::fprintf(stderr, "[dma] gif tag id %u qwc %u addr 0x%08X data 0x%08X\n", id, qwc, addr_full, data);
+-        static const bool trace_tags = std::getenv("PS2_TRACE_DMA1") != nullptr;
+-        if (trace_tags && ch == 1) std::fprintf(stderr, "[dma] ch1 tag at 0x%08X id %u qwc %u irq %d addr 0x%08X next 0x%08X\n", tag_at, id, qwc, irq ? 1 : 0, addr_full, c.tadr);
+-        if (trace_tags && ch == 1 && qwc <= 12 && std::getenv("PS2_TRACE_DMA1")[0] == '2')  // PS2_TRACE_DMA1=2: the words of short packets too
++        static const bool trace_tags = traces("PS2_TRACE_DMA1");
++        if (trace_tags && ch == 1) note_tag(stderr, ch, tag_at, id, qwc, irq ? 1 : 0, addr_full, c.tadr, data);
++        if (trace_tags && ch == 1 && qwc <= 12 && trace_words() == '2')  // PS2_TRACE_DMA1=2: the words of short packets too
+             for (std::uint32_t i = 0; i < qwc; ++i) {
+                 float f[4];
+                 std::uint32_t w[4];
+@@ -388,9 +415,8 @@ void start(int ch) {
+     c.paused = false;
+     c.tag_end = c.qwc && chain_ends_after_current(c);
+     ++g_starts[ch];
+-    static const bool trace = std::getenv("PS2_TRACE_DMA") != nullptr;
+-    if (trace) std::fprintf(stderr, "[dma] ch%d chcr 0x%08X madr 0x%08X qwc %u tadr 0x%08X thread %d%s ctrl 0x%X rbsr 0x%X rbor 0x%X pcr 0x%X enable 0x%X\n", ch, c.chcr, c.madr, c.qwc, c.tadr,
+-                            kernel::current_thread(), kernel::in_handler() ? " (handler)" : "", g_ctrl, g_rbsr, g_rbor, g_pcr, g_enable);
++    static const bool trace = traces("PS2_TRACE_DMA");
++    if (trace) note_start(ch, kernel::in_handler() ? " (handler)" : "");
+     if (ch == 5 || ch == 6 || ch == 7) {
+         finish(ch);
+         return;
+diff --git a/runtime/src/gs/backend.cpp b/runtime/src/gs/backend.cpp
+new file mode 100644
+--- /dev/null
++++ b/runtime/src/gs/backend.cpp
+@@ -0,0 +1,125 @@
++#include "backend.hpp"
++
++#include "../prof.hpp"
++#include "fast.hpp"
++#include "gpu/card_backend.hpp"
++#include "gpu/gpu.hpp"
++#include "ps2/os.hpp"
++
++#include <cstdio>
++#include <string>
++
++namespace ps2::gs::backend {
++
++bool g_fast = false;
++
++bool choose(const char *name) {
++    const std::string n = name ? name : "";
++    if (n != "ref" && n != "fast") return false;
++    g_fast = n == "fast";
++    return true;
++}
++
++const char *name() { return g_fast ? "fast" : "ref"; }
++
++void read_switches() {
++    const std::string v = os::env("SS_RENDERER");
++    if (v.empty()) return;
++    if (!choose(v.c_str())) std::fprintf(stderr, "[renderer] SS_RENDERER is ref or fast: ref is used\n");
++    else std::fprintf(stderr, "[renderer] %s\n", name());
++}
++
++#ifdef PS2_GPU
++
++void image_begin(const State &s) {
++    prof::Scope z(prof::kUpload);
++    if (z.live) prof::add(prof::kUploads, 1), prof::upload_begins(s.bitbltbuf, s.trxpos, s.trxreg);
++    if (g_fast && fast::image_begin(s)) return;
++    gpu::image_begin(s);
++}
++
++void image_data(const std::uint8_t *data, std::size_t bytes) {
++    prof::Scope z(prof::kUpload);
++    if (z.live) prof::add(prof::kUploadBytes, bytes), prof::upload_bytes(data, bytes);
++    if (g_fast && fast::image_data(data, bytes)) return;
++    gpu::image_data(data, bytes);
++}
++
++void load_clut(std::uint64_t tex0, std::uint64_t texclut) {
++    prof::Scope z(prof::kPalette);
++    if (z.live) prof::add(prof::kPalettes, 1), prof::palette(tex0, texclut);
++    if (g_fast && fast::load_clut(tex0, texclut)) return;
++    gpu::load_clut(tex0, texclut);
++}
++
++void texflush() {
++    if (g_fast && fast::texflush()) return;
++    gpu::texflush();
++}
++
++void local_copy(const State &s) {
++    prof::Scope z(prof::kCopy);
++    if (z.live) prof::add(prof::kCopies, 1), prof::add(prof::kCopyPixels, (s.trxreg & 0xFFFu) * (s.trxreg >> 32 & 0xFFFu));
++    if (g_fast && fast::local_copy(s)) return;
++    gpu::local_copy(s);
++}
++
++void download(std::uint8_t *memory, std::uint32_t offset, std::uint32_t bytes) {
++    prof::Scope z(prof::kReadback);
++    if (g_fast) fast::memory_read(offset, bytes);
++    gpu::download(memory, offset, bytes);
++}
++
++bool download_async(std::uint8_t *memory, std::uint32_t offset, std::uint32_t bytes, std::uint32_t serial) {
++    prof::Scope z(prof::kReadback);
++    if (g_fast) fast::memory_read(offset, bytes);
++    return gpu::download_async(memory, offset, bytes, serial);
++}
++
++bool finish_download(std::uint32_t serial) {
++    prof::Scope z(prof::kReadback);
++    return gpu::finish_download(serial);
++}
++
++int take_download(std::uint32_t serial, bool wait, std::uint8_t *out) {
++    prof::Scope z(prof::kReadback);
++    return gpu::take_download(serial, wait, out);
++}
++
++void state_loaded() noexcept {
++    if (g_fast) fast::forget();
++}
++
++bool card_batch(const gpu::hw::LiveBatch &b) {
++    prof::Scope z(prof::kBatch);
++    if (g_fast && fast::card_batch(b)) return true;
++    return gpu::hw::live_batch(b);
++}
++
++void card_prepare() {
++    prof::Scope z(prof::kEncode);
++    gpu::hw::live_prepare();
++}
++
++WGPUComputePassEncoder card_encode(WGPUCommandEncoder enc, std::uint32_t upto, WGPUComputePassEncoder pass) {
++    prof::Scope z(prof::kEncode);
++    if (g_fast && fast::card_encode(enc, upto, pass)) return pass;
++    return gpu::hw::live_encode(enc, upto, pass);
++}
++
++#else
++
++void image_begin(const State &) {}
++void image_data(const std::uint8_t *, std::size_t) {}
++void load_clut(std::uint64_t, std::uint64_t) {}
++void texflush() {}
++void local_copy(const State &) {}
++void download(std::uint8_t *, std::uint32_t, std::uint32_t) {}
++bool download_async(std::uint8_t *, std::uint32_t, std::uint32_t, std::uint32_t) { return false; }
++bool finish_download(std::uint32_t) { return false; }
++int take_download(std::uint32_t, bool, std::uint8_t *) { return -1; }
++void state_loaded() noexcept {}
++
++#endif
++
++}  // namespace ps2::gs::backend
+diff --git a/runtime/src/gs/backend.hpp b/runtime/src/gs/backend.hpp
+new file mode 100644
+--- /dev/null
++++ b/runtime/src/gs/backend.hpp
+@@ -0,0 +1,34 @@
++#pragma once
++// The seam between what reads the GS's commands (gs.cpp, motion.cpp) and what draws them (gpu/). Two renderers stand behind it:
++//   ref   the one of v1.1, kept as it is: the measure for the other one
++//   fast  the same calls, but fast.cpp is asked first; what it does not take is done by ref
++// SS_RENDERER=ref|fast (saintseiya.exe --renderer) chooses, ref without it. Triangles go to gpu::draw directly: they are batched there, and the
++// batches come back through card_batch(). The profiler (prof.hpp) measures here too.
++// What must never change behind this seam: the GS's memory as the game reads it back, and the moment a read-back is answered.
++#include "gs.hpp"
++
++#include <cstddef>
++#include <cstdint>
++
++namespace ps2::gs::backend {
++
++extern bool g_fast;
++inline bool fast_on() { return g_fast; }
++bool choose(const char *name);  // "ref" or "fast"; false: another word, nothing was changed
++const char *name();
++void read_switches();           // SS_RENDERER
++
++// An upload: the registers, then its bytes in any number of pieces.
++void image_begin(const State &s);
++void image_data(const std::uint8_t *data, std::size_t bytes);
++void load_clut(std::uint64_t tex0, std::uint64_t texclut);
++void texflush();
++void local_copy(const State &s);
++// Graphics memory read by the game.
++void download(std::uint8_t *memory, std::uint32_t offset = 0, std::uint32_t bytes = kMemorySize);
++bool download_async(std::uint8_t *memory, std::uint32_t offset, std::uint32_t bytes, std::uint32_t serial);
++bool finish_download(std::uint32_t serial);
++int take_download(std::uint32_t serial, bool wait, std::uint8_t *out);
++void state_loaded() noexcept;            // graphics memory was replaced by a saved state: nothing kept is true any more
++
++}
+diff --git a/runtime/src/gs/capture.cpp b/runtime/src/gs/capture.cpp
+new file mode 100644
+--- /dev/null
++++ b/runtime/src/gs/capture.cpp
+@@ -0,0 +1,184 @@
++#include "capture.hpp"
++
++#include "../prof.hpp"
++#include "armor_damage_types.hpp"
++#include "gs.hpp"
++#include "gif.hpp"
++#include "ps2/gs_trace.hpp"
++#include "ps2/os.hpp"
++#include "ps2/state.hpp"
++
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <string>
++#include <vector>
++
++#if !defined(_WIN32) && !defined(__EMSCRIPTEN__)
++extern char **environ;
++#endif
++
++namespace ps2::gs::capture {
++
++namespace {
++
++enum class Step { Unread, Off, Waiting, Armed, Writing, Counting, Done } g_step = Step::Unread;
++std::string g_path;
++std::uint64_t g_from = 600;
++std::uint32_t g_pictures = 30;
++trace_file::Writer g_writer;
++std::vector<std::uint32_t> g_slots;  // the marks as the trace has them
++bool g_marks = false;
++std::uint32_t g_next = 0;  // count_from
++
++constexpr std::uint32_t kRef = 1, kHeld = 2;  // in the low bits of a kMark's address, which are 0
++
++// The marks as the drawing thread meets them, turned into the origin of each message.
++struct Origin {
++    std::uint32_t caller = 0, data = 0;                  // of the tag under way
++    std::uint32_t shape = 0;                             // the last REF tag's data no program has been asked for with
++    bool waits = false;
++    std::uint32_t held = 0, held_caller = 0;             // of a program that was asked for and has not started
++    std::uint32_t program_data = 0, program_caller = 0;  // of the program that runs
++    std::uint64_t program = 0;
++    std::uint32_t frame = 0, seq = 0;
++
++    void data_mark(std::uint32_t arg, std::uint32_t from) {
++        if (arg & kHeld && !waits) waits = true, held = shape ? shape : data, held_caller = caller, shape = 0;
++        caller = from, data = arg & ~15u;
++        if (arg & kRef) shape = data;
++    }
++    void program_mark(std::uint64_t key) {
++        program = key;
++        if (waits) {
++            program_data = held, program_caller = held_caller, waits = false;
++        } else {
++            program_data = shape ? shape : data, program_caller = caller, shape = 0;
++        }
++    }
++    trace_file::Provenance next(const queue::Header &h) {
++        trace_file::Provenance p;
++        p.frame = frame, p.seq = seq++;
++        if (h.type != queue::kGif) return p;
++        const bool vector = (h.arg0 & 3u) == 1;
++        p.vu1_hash = vector ? program : 0;
++        p.ee_caller_pc = vector ? program_caller : caller;
++        p.src_addr = vector ? program_data : data;
++        return p;
++    }
++} g_origin;
++
++struct Out final : ps2::state::Stream {
++    Out() : Stream(true) { set_version(0xFFFFu); }  // the newest form of every section, as replay.cpp reads it
++    std::vector<std::uint8_t> out;
++    void bytes(void *data, std::size_t size) override {
++        const auto *p = static_cast<const std::uint8_t *>(data);
++        out.insert(out.end(), p, p + size);
++    }
++};
++
++void read() {
++    g_path = os::env("SS_GS_TRACE_OUT");
++    g_step = g_path.empty() ? Step::Off : Step::Waiting;
++    if (const std::string v = os::env("SS_GS_TRACE_FRAMES"); !v.empty()) {
++        g_from = std::strtoull(v.c_str(), nullptr, 10);
++        if (const std::size_t comma = v.find(','); comma != std::string::npos) g_pictures = static_cast<std::uint32_t>(std::strtoul(v.c_str() + comma + 1, nullptr, 10));
++    }
++    const auto set = [](const char *name) { const std::string v = os::env(name); return !v.empty() && v != "0"; };
++    g_marks = set("PS2_ARMOR_DAMAGE") || set("PS2_BBA_BLOOD");
++}
++
++void begin() {
++    if (!g_writer.open(g_path)) {
++        std::fprintf(stderr, "[gs-trace] cannot write the trace\n");
++        g_step = Step::Done;
++        return;
++    }
++    std::vector<std::pair<std::string, std::string>> list;
++#if !defined(__EMSCRIPTEN__)
++    for (char **e = environ; e && *e; ++e)
++        if (!std::strncmp(*e, "PS2_", 4) && !std::strpbrk(*e, "/\\\n"))
++            if (const char *eq = std::strchr(*e, '=')) list.emplace_back(std::string(*e, static_cast<std::size_t>(eq - *e)), eq + 1);
++#endif
++    g_writer.switches(list);
++    Out s;
++    gif::state(s);
++    state_here(s);
++    g_writer.state(s.out);
++    if (g_marks) g_slots.assign(damage::kSlots * damage::kWords, 0);
++    g_step = Step::Writing;
++}
++
++void marks() {
++    for (std::uint32_t i = 0; i < damage::kSlots; ++i) {
++        std::uint32_t *const have = &g_slots[i * std::size_t{damage::kWords}];
++        if (!std::memcmp(have, damage::g_slots[i], sizeof damage::g_slots[i])) continue;
++        std::memcpy(have, damage::g_slots[i], sizeof damage::g_slots[i]);
++        g_writer.slot(i, have, sizeof damage::g_slots[i]);
++    }
++}
++
++void close(const char *why) {
++    const std::uint32_t pictures = g_writer.pictures();
++    const double mb = static_cast<double>(g_writer.written()) / 1048576.0;
++    const bool good = g_writer.finish();
++    g_step = Step::Done;
++    std::fprintf(stderr, "[gs-trace] %s: %u pictures, %.1f MB (%s)\n", good ? "written" : "FAILED", pictures, mb, why);
++}
++
++}  // namespace
++
++[[gnu::noinline]] bool wanted() noexcept {
++    static const bool on = !os::env("SS_GS_TRACE_OUT").empty();
++    return on;
++}
++
++void mark_data(std::uint32_t address, bool ref, bool held, std::uint32_t caller) noexcept {
++    if (!wanted() || !queue::active()) return;
++    queue::post(queue::kMark, (address & ~15u) | (ref ? kRef : 0u) | (held ? kHeld : 0u), caller, nullptr, 0);
++}
++
++void mark_program(std::uint64_t key) noexcept {
++    if (wanted() && queue::active()) queue::render().post(queue::kMark, 0, 0, &key, sizeof key);
++}
++
++void count_from(std::uint32_t number) {
++    g_step = Step::Counting;
++    g_next = number;
++}
++
++[[gnu::noinline]] void message(const queue::Header &h, const std::uint8_t *payload) noexcept {
++    if (g_step == Step::Off || g_step == Step::Done) [[likely]] return;
++    if (g_step == Step::Counting) {
++        prof::g_event = g_next++;
++        return;
++    }
++    if (h.type == queue::kMark) {
++        std::uint64_t key = 0;
++        if (h.bytes == sizeof key) std::memcpy(&key, payload, sizeof key), g_origin.program_mark(key);
++        else g_origin.data_mark(h.arg0, h.arg1);
++        return;
++    }
++    if (g_step == Step::Unread) read();
++    if (g_step == Step::Waiting) {
++        if (h.type == queue::kPresent && h.arg0 >= g_from) g_step = Step::Armed, g_origin.frame = h.arg0 + 1;  // the picture after this one is the first
++        return;
++    }
++    if (g_step == Step::Armed) begin();
++    if (g_step != Step::Writing) return;
++    if (h.type == queue::kState) return close("a state was loaded or saved");
++    if (h.type == queue::kDownloadTrip) return close("PS2_DEPTH_TRIP=0 is needed");
++    if (g_marks && h.type == queue::kGif) marks();
++    // a download's data is an address of this program: ss_gs_replay gives its own
++    g_writer.message(h.type, h.arg0, h.arg1, payload, h.type == queue::kDownload ? 0 : h.bytes, g_origin.next(h));
++    if (h.type != queue::kPresent) return;
++    g_writer.picture_ends();
++    g_origin.frame = h.arg0 + 1, g_origin.seq = 0;
++    if (g_writer.pictures() >= g_pictures) close("done");
++}
++
++void finish() noexcept {
++    if (g_step == Step::Writing) close("the program ended first");
++}
++
++}  // namespace ps2::gs::capture
+diff --git a/runtime/src/gs/capture.hpp b/runtime/src/gs/capture.hpp
+new file mode 100644
+--- /dev/null
++++ b/runtime/src/gs/capture.hpp
+@@ -0,0 +1,20 @@
++#pragma once
++// SS_GS_TRACE_OUT=<file>: what the drawing thread is given, written down (ps2/gs_trace.hpp) for ss_gs_replay.
++//   SS_GS_TRACE_FRAMES=<from>[,<pictures>]  the first frame of the console (600) and how many pictures of the game (30)
++#include "queue.hpp"
++
++#include <cstdint>
++
++// noexcept, here and in prof.hpp: a call that may throw adds an edge to the function that makes it, and that function loses its profile (config/pgo).
++namespace ps2::gs::capture {
++
++bool wanted() noexcept;  // SS_GS_TRACE_OUT is set. Read once by the places below, which do nothing without it
++// Who asked for what comes next (ps2/gs_trace.hpp, Provenance). It travels in the queues as a message of its own, queue::kMark, in order with the data.
++void mark_data(std::uint32_t address, bool ref, bool held, std::uint32_t caller) noexcept;  // the emulation thread, before a DMA tag's data goes: a REF tag's; a program asked for before still waits
++void mark_program(std::uint64_t key) noexcept;                                              // the thread that runs VU1, before the program runs
++
++void message(const queue::Header &h, const std::uint8_t *payload) noexcept;  // the drawing thread, before it does what the message says
++void count_from(std::uint32_t number);                               // ss_gs_replay: the next messages are these ones of the trace (prof::g_event)
++void finish() noexcept;                                                      // the program ends
++
++}
+diff --git a/runtime/src/gs/fast.cpp b/runtime/src/gs/fast.cpp
+new file mode 100644
+--- /dev/null
++++ b/runtime/src/gs/fast.cpp
+@@ -0,0 +1,15 @@
++#include "fast.hpp"
++
++namespace ps2::gs::fast {
++
++bool image_begin(const State &) { return false; }
++bool image_data(const std::uint8_t *, std::size_t) { return false; }
++bool load_clut(std::uint64_t, std::uint64_t) { return false; }
++bool texflush() { return false; }
++bool local_copy(const State &) { return false; }
++void memory_read(std::uint32_t, std::uint32_t) {}
++bool card_batch(const gpu::hw::LiveBatch &) { return false; }
++bool card_encode(WGPUCommandEncoder, std::uint32_t, WGPUComputePassEncoder &) { return false; }
++void forget() {}
++
++}  // namespace ps2::gs::fast
+diff --git a/runtime/src/gs/fast.hpp b/runtime/src/gs/fast.hpp
+new file mode 100644
+--- /dev/null
++++ b/runtime/src/gs/fast.hpp
+@@ -0,0 +1,31 @@
++#pragma once
++// The renderer under work (backend.hpp, SS_RENDERER=fast). Each function may do the whole job and say true; with false the reference does it. All of
++// them say false today: `fast` draws exactly what `ref` draws. The drawing thread calls them, in the order of the game's commands.
++#include "gs.hpp"
++
++#include <webgpu/webgpu.h>
++
++#include <cstddef>
++#include <cstdint>
++
++namespace ps2::gs::gpu::hw {
++struct LiveBatch;
++}
++
++namespace ps2::gs::fast {
++
++// Textures and palettes: an upload or a palette load whose bytes are already on the card needs no copy, and must not end a render pass.
++// An upload that is taken at image_begin() has to be taken in every image_data() after it.
++bool image_begin(const State &s);
++bool image_data(const std::uint8_t *data, std::size_t bytes);
++bool load_clut(std::uint64_t tex0, std::uint64_t texclut);
++bool texflush();
++bool local_copy(const State &s);
++void memory_read(std::uint32_t offset, std::uint32_t bytes);  // the reference reads this now: what was held back has to be in graphics memory first
++// Fast fill: a batch that only paints a rectangle in one colour or depth can be a clear of the pass. The set-ups say so (hwdraw.hpp, LiveBatch).
++bool card_batch(const gpu::hw::LiveBatch &b);
++// Pass merging: the card's work of one submit up to compute command `upto`; `pass` is left as hw::live_encode() returns it.
++bool card_encode(WGPUCommandEncoder enc, std::uint32_t upto, WGPUComputePassEncoder &pass);
++void forget();  // graphics memory was replaced: every cache is empty again
++
++}
+diff --git a/runtime/src/gs/gpu/card_backend.hpp b/runtime/src/gs/gpu/card_backend.hpp
+new file mode 100644
+--- /dev/null
++++ b/runtime/src/gs/gpu/card_backend.hpp
+@@ -0,0 +1,11 @@
++#pragma once
++// The card's half of gs/backend.hpp, for gpu.cpp: the same functions of hwdraw.hpp, measured, and with SS_RENDERER=fast offered to fast.cpp first.
++#include "hwdraw.hpp"
++
++namespace ps2::gs::backend {
++
++bool card_batch(const gpu::hw::LiveBatch &b);  // hw::live_batch
++void card_prepare();                           // hw::live_prepare
++WGPUComputePassEncoder card_encode(WGPUCommandEncoder enc, std::uint32_t upto, WGPUComputePassEncoder pass);  // hw::live_encode
++
++}
+diff --git a/runtime/src/gs/gpu/gpu.cpp b/runtime/src/gs/gpu/gpu.cpp
+--- a/runtime/src/gs/gpu/gpu.cpp
++++ b/runtime/src/gs/gpu/gpu.cpp
+@@ -2,6 +2,9 @@
+ #include "hwdraw.hpp"
+ #include "overlay.hpp"
+ #include "setup.hpp"
++#include "card_backend.hpp"
++#include "gpu_clock.hpp"
++#include "../../prof.hpp"
+ #include "../sheen.hpp"
+ #include "light.hpp"
+ #include "tiles.hpp"
+@@ -197,6 +200,7 @@ struct Command {
+     std::uint32_t param;
+     bool mip = false;  // kRaster only: the batch carries a mipmap table, so it needs the draw program built with HAS_MIP (g_raster_mip)
+     bool strips = false;  // kRaster only: the batch's tile lists are kept per strip (g_raster_strips)
++    std::uint32_t event = prof::g_event;
+ };
+ 
+ // The program a draw command runs. A batch with a mipmap table runs the HAS_MIP program, and waits here, once, until it is built.
+@@ -4074,7 +4078,7 @@ void flush_batch() {
+         hw::pal_write(b.fbp, b.fbw, b.fpsm, b.minx, b.miny, b.maxx, b.maxy);  // the palette record sees what this batch overwrites
+         if (b.zwrite) hw::pal_write(b.zbp, b.fbw, b.zpsm, b.minx, b.miny, b.maxx, b.maxy);
+         if (b.route == 1) lazy::need_batch(b, false);
+-        if (b.route == 1 && hw::live_batch(lb)) {
++        if (b.route == 1 && backend::card_batch(lb)) {
+             if (tex_mirror()) {  // the mirror on this side does not see what the card draws: a texture over these pages is not the one that was uploaded
+                 const Range colour = pages(b.fbp, b.fbw, b.fpsm, b.minx, b.miny, b.maxx, b.maxy), depth = pages(b.zbp, b.fbw, b.zpsm, b.minx, b.miny, b.maxx, b.maxy);
+                 mark_rendered(colour);
+@@ -5251,7 +5255,7 @@ void submit(WGPUTextureView present_view, int line) {
+     const bool card_work = g_live && hw::live_pending();
+     MixPart *const kept = mix_part();
+     if (kept) hw::mix_take(kept->card);
+-    if (card_work) hw::live_prepare();
++    if (card_work) backend::card_prepare();
+     if (ps2::hitch::on()) {
+         for (const Command &c : g_commands) {
+             ++g_hitch_now.commands[c.pipeline];
+@@ -5305,6 +5309,7 @@ void submit(WGPUTextureView present_view, int line) {
+         wt::Scope s(wt::kEncoder);
+         enc = wgpuDeviceCreateCommandEncoder(g_device, nullptr);
+     }
++    gpu_clock::begin(enc);
+     WGPUPassTimestampWrites writes = WGPU_PASS_TIMESTAMP_WRITES_INIT;
+     writes.querySet = g_queries;
+     writes.beginningOfPassWriteIndex = 0;
+@@ -5340,7 +5345,7 @@ void submit(WGPUTextureView present_view, int line) {
+     std::uint32_t command_index = 0;
+     for (const Command &c : g_commands) {
+         if (card_work && hw::live_before(command_index)) {  // the card's work that goes before this command (the order of the command stream)
+-            pass = hw::live_encode(enc, command_index, pass);  // may go on in this compute pass or end it
++            pass = backend::card_encode(enc, command_index, pass);  // may go on in this compute pass or end it
+             if (!pass) {
+                 if (pass_time::on) cd.timestampWrites = pass_time::next("between");
+                 pass = wgpuCommandEncoderBeginComputePass(enc, &cd);
+@@ -5349,6 +5354,7 @@ void submit(WGPUTextureView present_view, int line) {
+         }
+         ++command_index;
+         ++g_dispatches[c.pipeline];
++        prof::compute_command(c.pipeline, c.event);
+         if (skip & (1u << c.pipeline)) continue;
+         if (static_cast<int>(c.pipeline) == raster_pipeline && static_cast<std::uint64_t>(c.x) * c.y >= skip_groups[0] && static_cast<std::uint64_t>(c.x) * c.y < skip_groups[1]) continue;
+         if (c.pipeline != current || c.mip != current_mip || c.strips != current_strips) {
+@@ -5373,7 +5379,8 @@ void submit(WGPUTextureView present_view, int line) {
+         wgpuComputePassEncoderDispatchWorkgroups(pass, c.x, c.y, 1);
+         pass_time::add(static_cast<double>(c.x) * c.y);
+     }
+-    if (card_work) pass = hw::live_encode(enc, ~0u, pass);
++    if (card_work) pass = backend::card_encode(enc, ~0u, pass);
++    prof::submit_ends();
+     if (pass) {
+         wt::Scope s(wt::kEndPass);
+         wgpuComputePassEncoderEnd(pass);
+@@ -5389,6 +5396,7 @@ void submit(WGPUTextureView present_view, int line) {
+         encode_present(enc, present_view, pass_time::next("present"));
+     }
+     pass_time::finish(enc);
++    gpu_clock::end(enc);
+     if (async) {
+         post::Job &j = post::slot();
+         j.enc = enc;
+@@ -6454,7 +6462,7 @@ static bool open_backend([[maybe_unused]] std::uint32_t backends, const char *na
+     }
+     WGPUDeviceDescriptor dd = WGPU_DEVICE_DESCRIPTOR_INIT;
+     dd.requiredLimits = &limits;
+-    WGPUFeatureName features[2];
++    WGPUFeatureName features[3];
+     g_timestamps = !vk10 && wgpuAdapterHasFeature(adapter, WGPUFeatureName_TimestampQuery);
+     if (g_timestamps) features[dd.requiredFeatureCount++] = WGPUFeatureName_TimestampQuery;
+     bool dual = !vk10 && hw::enabled() && wgpuAdapterHasFeature(adapter, WGPUFeatureName_DualSourceBlending);
+@@ -6468,6 +6476,8 @@ static bool open_backend([[maybe_unused]] std::uint32_t backends, const char *na
+         dual = dual_source_wanted(g_vendor_id, adapter_name, selected_vulkan, is_windows, driver_info, os::env("PS2_GPU_HW_DUAL"), &why);
+         if (*why) std::fprintf(stderr, "[gpu] dual-source blending %s: %s (driver \"%s\"; PS2_GPU_HW_DUAL=1 forces it on, 0 off)\n", dual ? "on" : "off", why, driver_info.c_str());
+     }
++    const bool clocked = g_timestamps && gpu_clock::wanted() && wgpuAdapterHasFeature(adapter, static_cast<WGPUFeatureName>(WGPUNativeFeature_TimestampQueryInsideEncoders));  // SS_PROF_COARSE
++    if (clocked) features[dd.requiredFeatureCount++] = static_cast<WGPUFeatureName>(WGPUNativeFeature_TimestampQueryInsideEncoders);
+     if (dual) features[dd.requiredFeatureCount++] = WGPUFeatureName_DualSourceBlending;  // stored alpha in one draw; asked for only when the card path is on and the adapter offers it
+     dd.requiredFeatures = features;
+     dd.uncapturedErrorCallbackInfo.callback = on_error;
+@@ -6630,6 +6640,7 @@ bool init(Mode m) {
+     g_cache_copy.assign(kCacheWords, 0);
+     g_readback = make_buffer(static_cast<std::uint64_t>(g_copy_words) * 4, WGPUBufferUsage_MapRead | WGPUBufferUsage_CopyDst);
+     if (g_timestamps) pass_time::start(g_device, g_queue);
++    if (gpu_clock::wanted() && wgpuDeviceHasFeature(g_device, static_cast<WGPUFeatureName>(WGPUNativeFeature_TimestampQueryInsideEncoders))) gpu_clock::start(g_device, g_queue);
+     if (g_timestamps) {
+         WGPUQuerySetDescriptor qd = WGPU_QUERY_SET_DESCRIPTOR_INIT;
+         qd.type = WGPUQueryType_Timestamp;
+@@ -7803,7 +7814,7 @@ void mix_encode(WGPUCommandEncoder enc, MixPart &m, bool palettes) {  // as subm
+             ++at;
+             continue;
+         }
+-        if (hw::live_before(at)) pass = hw::live_encode(enc, at, pass), current = kPipelines;
++        if (hw::live_before(at)) pass = backend::card_encode(enc, at, pass), current = kPipelines;
+         ++at;
+         if (!pass) pass = wgpuCommandEncoderBeginComputePass(enc, nullptr), current = kPipelines;
+         if (c.pipeline != current || c.mip != mip || c.strips != strips) {
+@@ -7811,10 +7822,11 @@ void mix_encode(WGPUCommandEncoder enc, MixPart &m, bool palettes) {  // as subm
+             current = c.pipeline, mip = c.mip, strips = c.strips;
+         }
+         const std::uint32_t offset = c.param * kParamStride;
++        prof::compute_command(c.pipeline, c.event);
+         wgpuComputePassEncoderSetBindGroup(pass, 0, m.group, 1, &offset);
+         wgpuComputePassEncoderDispatchWorkgroups(pass, c.x, c.y, 1);
+     }
+-    pass = hw::live_encode(enc, ~0u, pass);
++    pass = backend::card_encode(enc, ~0u, pass);
+     if (pass) wgpuComputePassEncoderEnd(pass), wgpuComputePassEncoderRelease(pass);
+     hw::mix_leave(*m.card);
+ }
+@@ -7909,12 +7921,14 @@ WGPUCommandBuffer mix_draws(MixPicture &p) {  // the same for every picture betw
+ }
+ WGPUCommandBuffer mix_start(MixPicture &p, int scene) {  // graphics memory as the picture found it, and its vertices moved
+     WGPUCommandEncoder enc = wgpuDeviceCreateCommandEncoder(g_device, nullptr);
++    gpu_clock::begin(enc);
+     wgpuCommandEncoderCopyBufferToBuffer(enc, g_scenes[scene]->buffer, 0, g_vram, 0, mix_bytes());
+     wgpuCommandEncoderCopyBufferToBuffer(enc, g_scenes[scene]->buffer, mix_bytes(), g_clut, p.clut_slot * kPaletteBytes, kPaletteBytes);
+     WGPUComputePassEncoder pass = wgpuCommandEncoderBeginComputePass(enc, nullptr);
+     for (std::size_t i = 0; i < p.used; ++i) hw::mix_blend(pass, *p.parts[i].card);
+     wgpuComputePassEncoderEnd(pass);
+     wgpuComputePassEncoderRelease(pass);
++    gpu_clock::end(enc);
+     const WGPUCommandBuffer cmd = wgpuCommandEncoderFinish(enc, nullptr);
+     wgpuCommandEncoderRelease(enc);
+     return cmd;
+@@ -9304,3 +9318,21 @@ const std::uint32_t *place_early(const std::uint32_t *setup) {
+ }  // namespace hw
+ 
+ }
++
++namespace ps2::prof {
++void gpu_counts(std::uint64_t *table) {
++    using namespace gs::gpu;
++    for (const std::uint64_t n : g_dispatches) table[kDispatches] += n;
++    table[kSubmits] += g_submits;
++    table[kComputePasses] += g_total_passes;
++    table[kSentBytes] += g_traffic.sent_bytes;
++    table[kReadbacks] += g_traffic.waited + g_traffic.later;
++    table[kReadbackBytes] += g_traffic.waited_bytes + g_traffic.later_bytes;
++    table[kReadbackWaits] += g_traffic.waited;
++    table[kTexAsked] += nativetex::g_count.asked;
++    table[kTexHits] += nativetex::g_count.hits;
++    table[kTexDecoded] += nativetex::g_count.decoded;
++    table[kTexWords] += nativetex::g_count.words;
++    table[kShown] += gs::gpu::pictures_shown();
++}
++}
+diff --git a/runtime/src/gs/gpu/gpu_clock.cpp b/runtime/src/gs/gpu/gpu_clock.cpp
+new file mode 100644
+--- /dev/null
++++ b/runtime/src/gs/gpu/gpu_clock.cpp
+@@ -0,0 +1,123 @@
++#include "gpu_clock.hpp"
++
++#include "../../prof.hpp"
++
++#include <webgpu/wgpu.h>
++
++#include <array>
++#include <cstdint>
++#include <cstdio>
++
++namespace ps2::gs::gpu::gpu_clock {
++
++namespace {
++constexpr std::uint32_t kSubmits = 64;  // of one picture; more are not timed
++constexpr std::uint32_t kPictures = 8;  // on their way
++constexpr std::uint64_t kStep = 256;    // where a resolve may write
++struct Slot {
++    WGPUBuffer read = nullptr;
++    std::uint32_t used = 0;
++    enum { Free, Filling, Sent, Mapping, Ready, Failed } state = Free;
++    std::uint64_t picture = 0;
++};
++WGPUDevice g_device = nullptr;
++WGPUQuerySet g_queries = nullptr;
++WGPUBuffer g_resolved = nullptr;
++std::array<Slot, kPictures> g_slots;
++std::uint32_t g_now = 0;
++std::uint64_t g_picture = 0;
++double g_period = 1.0;
++bool g_open = false;
++}
++
++bool wanted() noexcept { return prof::on(); }
++
++void start(WGPUDevice device, WGPUQueue queue) noexcept {
++    WGPUQuerySetDescriptor qd = WGPU_QUERY_SET_DESCRIPTOR_INIT;
++    qd.type = WGPUQueryType_Timestamp;
++    qd.count = kPictures * kSubmits * 2;
++    g_queries = wgpuDeviceCreateQuerySet(device, &qd);
++    const auto buffer = [&](std::uint64_t size, WGPUBufferUsage usage) {
++        WGPUBufferDescriptor d = WGPU_BUFFER_DESCRIPTOR_INIT;
++        d.size = size;
++        d.usage = usage;
++        return wgpuDeviceCreateBuffer(device, &d);
++    };
++    g_resolved = buffer(kPictures * kSubmits * kStep, WGPUBufferUsage_QueryResolve | WGPUBufferUsage_CopySrc);
++    for (Slot &s : g_slots) s.read = buffer(kSubmits * 16, WGPUBufferUsage_MapRead | WGPUBufferUsage_CopyDst);
++    g_period = wgpuQueueGetTimestampPeriod(queue);
++    g_device = device;
++}
++
++void begin(WGPUCommandEncoder encoder) noexcept {
++    if (!g_device) return;
++    Slot &s = g_slots[g_now];
++    if (s.state == Slot::Free) s.state = Slot::Filling, s.used = 0, s.picture = g_picture;
++    g_open = s.state == Slot::Filling && s.used < kSubmits;
++    if (g_open) wgpuCommandEncoderWriteTimestamp(encoder, g_queries, (g_now * kSubmits + s.used) * 2);
++}
++
++void end(WGPUCommandEncoder encoder) noexcept {
++    if (!g_open) return;
++    g_open = false;
++    Slot &s = g_slots[g_now];
++    const std::uint32_t at = g_now * kSubmits + s.used;
++    wgpuCommandEncoderWriteTimestamp(encoder, g_queries, at * 2 + 1);
++    wgpuCommandEncoderResolveQuerySet(encoder, g_queries, at * 2, 2, g_resolved, at * kStep);
++    wgpuCommandEncoderCopyBufferToBuffer(encoder, g_resolved, at * kStep, s.read, s.used * 16ull, 16);
++    ++s.used;
++}
++
++namespace {
++// Called once and again at the end of each picture of the game: moves on to the next slot the first time, then gives the finished ones.
++double take(bool next, std::uint64_t &which) {
++    if (!g_device) return -1;
++    if (next) {
++        Slot &s = g_slots[g_now];
++        if (s.state == Slot::Filling) s.state = Slot::Sent;
++        ++g_picture;
++        g_now = (g_now + 1) % kPictures;
++    }
++    wgpuDevicePoll(g_device, false, nullptr);
++    for (Slot &s : g_slots) {
++        if (s.state == Slot::Sent && s.picture + 3 <= g_picture) {  // by now its last submit is on the queue, also through the submit thread
++            if (!s.used) {
++                s.state = Slot::Free;
++                continue;
++            }
++            s.state = Slot::Mapping;
++            WGPUBufferMapCallbackInfo cb = WGPU_BUFFER_MAP_CALLBACK_INFO_INIT;
++            cb.mode = WGPUCallbackMode_AllowProcessEvents;
++            cb.callback = [](WGPUMapAsyncStatus status, WGPUStringView, void *slot, void *) {
++                static_cast<Slot *>(slot)->state = status == WGPUMapAsyncStatus_Success ? Slot::Ready : Slot::Failed;
++            };
++            cb.userdata1 = &s;
++            wgpuBufferMapAsync(s.read, WGPUMapMode_Read, 0, s.used * 16ull, cb);
++        } else if (s.state == Slot::Ready) {
++            double ns = 0;
++            if (const auto *t = static_cast<const std::uint64_t *>(wgpuBufferGetConstMappedRange(s.read, 0, s.used * 16ull)))
++                for (std::uint32_t i = 0; i < s.used; ++i) ns += t[i * 2 + 1] > t[i * 2] ? static_cast<double>(t[i * 2 + 1] - t[i * 2]) * g_period : 0.0;
++            wgpuBufferUnmap(s.read);
++            s.state = Slot::Free;
++            which = s.picture;
++            return ns / 1e6;
++        } else if (s.state == Slot::Failed) {
++            s.state = Slot::Free;
++        }
++    }
++    return -1;
++}
++bool g_first = true;
++}
++
++double next_picture(std::uint64_t &which) {
++    const double ms = take(g_first, which);
++    g_first = ms < 0;
++    return ms;
++}
++
++}  // namespace ps2::gs::gpu::gpu_clock
++
++namespace ps2::prof {
++double gpu_picture_ms(std::uint64_t &which) { return gs::gpu::gpu_clock::next_picture(which); }
++}
+diff --git a/runtime/src/gs/gpu/gpu_clock.hpp b/runtime/src/gs/gpu/gpu_clock.hpp
+new file mode 100644
+--- /dev/null
++++ b/runtime/src/gs/gpu/gpu_clock.hpp
+@@ -0,0 +1,13 @@
++#pragma once
++// SS_PROF_COARSE: how long the graphics chip works on one picture of the game: a time stamp at the start and at the end of each
++// submit of it. The sums are read some pictures later, without waiting for the chip.
++#include <webgpu/webgpu.h>
++
++namespace ps2::gs::gpu::gpu_clock {
++
++bool wanted() noexcept;                                    // before the device is made: ask for WGPUNativeFeature_TimestampQueryInsideEncoders
++void start(WGPUDevice device, WGPUQueue queue) noexcept;   // the device has that feature
++void begin(WGPUCommandEncoder encoder) noexcept;           // the first thing in an encoder
++void end(WGPUCommandEncoder encoder) noexcept;             // the last thing in it
++
++}
+diff --git a/runtime/src/gs/gpu/hwdraw.cpp b/runtime/src/gs/gpu/hwdraw.cpp
+--- a/runtime/src/gs/gpu/hwdraw.cpp
++++ b/runtime/src/gs/gpu/hwdraw.cpp
+@@ -46,6 +46,7 @@
+ // ============================================================================================================================================================
+ #include "hwdraw.hpp"
+ #include "pass_time.hpp"
++#include "../../prof.hpp"
+ #ifndef __EMSCRIPTEN__
+ 
+ #include "ps2/os.hpp"
+@@ -193,6 +194,7 @@ inline WGPUCommandEncoder new_encoder(WGPUDevice d, const WGPUCommandEncoderDesc
+ }
+ inline WGPURenderPassEncoder begin_render(WGPUCommandEncoder e, const WGPURenderPassDescriptor *rd) {
+     if (g_memlog) note(S.rp, nullptr, 0), ++S.sub_passes;
++    prof::render_pass(rd->colorAttachmentCount ? rd->colorAttachments->view : nullptr, rd->depthStencilAttachment ? rd->depthStencilAttachment->view : nullptr);
+     return wgpuCommandEncoderBeginRenderPass(e, rd);
+ }
+ inline WGPUComputePassEncoder begin_compute(WGPUCommandEncoder e, const WGPUComputePassDescriptor *cd) {
+@@ -3489,6 +3491,7 @@ struct LOp {
+     Gen *src = nullptr;       // Draw: the picture the shapes marked in setup word 41 sample (g itself: its shadow copy), or none
+     std::uint32_t param = 0, x = 0, y = 0, run_first = 0, run_count = 0;
+     std::uint32_t rect[4] = {};  // LoadZ, Copy, Blit: x, y, width, height (Blit: of `src`, to x, y of g)
++    std::uint32_t event = prof::g_event;
+ };
+ 
+ struct Stats {
+@@ -5764,6 +5767,7 @@ WGPUComputePassEncoder live_encode(WGPUCommandEncoder enc, std::uint32_t upto, W
+     while (LV.cursor < LV.ops.size() && LV.ops[LV.cursor].after <= upto) {
+         const LOp &op = LV.ops[LV.cursor++];
+         if (g_mix_again && op.kind == LOp::Display) continue;
++        prof::card_step(static_cast<unsigned>(op.kind), op.g, op.event);
+         switch (op.kind) {
+         case LOp::Load:
+         case LOp::Store:
+@@ -6549,8 +6553,29 @@ bool live_init(Context &ctx) {
+     return true;
+ }
+ 
++}
++namespace ps2::prof {
++void card_counts(std::uint64_t *table) {
++    using namespace gs::gpu::hw::live;
++    if (!LV.on) return;
++    const Stats &s = LV.st;
++    table[kCardBatches] += s.card_batches;
++    table[kPainterBatches] += s.painter_batches;
++    table[kShapes] += s.card_shapes + s.painter_shapes;
++    table[kDrawCalls] += s.draws;
++    table[kRuns] += s.runs;
++    table[kSentBytes] += s.sent_bytes;
++    table[kLoads] += s.loads + s.load_zs;
++    table[kLoadPixels] += s.load_px;
++    table[kStores] += s.stores + s.store_zs;
++    table[kStorePixels] += s.store_px;
++    table[kShadowCopies] += s.dsta_copies;
++}
+ }
+ #else  // the browser build has no replay benchmark: nothing to measure there, so the trial is a set of empty functions
++namespace ps2::prof {
++void card_counts(std::uint64_t *) {}
++}
+ 
+ namespace ps2::gs::gpu::hw {
+ 
+diff --git a/runtime/src/gs/gpu/motion.cpp b/runtime/src/gs/gpu/motion.cpp
+--- a/runtime/src/gs/gpu/motion.cpp
++++ b/runtime/src/gs/gpu/motion.cpp
+@@ -7,6 +7,8 @@
+ #include "motion.hpp"
+ 
+ #include "gpu.hpp"
++#include "../../prof.hpp"
++#include "../backend.hpp"
+ #include "motion_match.hpp"
+ #include "motion_pace.hpp"
+ #include "ps2/os.hpp"
+@@ -434,11 +436,11 @@ void replay(const Picture &b, const Picture &a, float alpha) {
+                 gpu::draw(s, v, p.count);
+             }
+             break;
+-        case Op::image_begin: use(op.first); gpu::image_begin(s); break;
+-        case Op::image_data: gpu::image_data(&b.bytes[op.first], op.count); break;
+-        case Op::copy: use(op.first); gpu::local_copy(s); break;
+-        case Op::clut: gpu::load_clut(op.tex0, op.texclut); break;
+-        case Op::texflush: gpu::texflush(); break;
++        case Op::image_begin: use(op.first); backend::image_begin(s); break;
++        case Op::image_data: backend::image_data(&b.bytes[op.first], op.count); break;
++        case Op::copy: use(op.first); backend::local_copy(s); break;
++        case Op::clut: backend::load_clut(op.tex0, op.texclut); break;
++        case Op::texflush: backend::texflush(); break;
+         }
+     }
+ }
+@@ -703,6 +705,7 @@ double tick() {
+         if (g_pairing.busy()) return 0.001;
+         g_pair.matched = true;
+         g_stats.match_ms = g_pairing.ms();
++        prof::pairing(g_match.matched, g_stats.match_ms);
+         g_pair.still = !g_match.moved, g_pair.cut = g_match.share() < 0.5;
+         g_stats.still += g_pair.still, g_stats.cuts += !g_pair.still && g_pair.cut;
+         if (kLog && g_pair.cut) std::fprintf(stderr, "[motion] cut at field %u: %u of %u, before %zu; set-ups %zu, %zu\n", g_pair.frame, g_match.matched, g_match.total, recorded(g_pair.a) ? recorded(g_pair.a)->shapes.prims.size() : 0, recorded(g_pair.b) ? recorded(g_pair.b)->shapes.setups.size() : 0, recorded(g_pair.a) ? recorded(g_pair.a)->shapes.setups.size() : 0);
+@@ -763,6 +766,7 @@ double tick() {
+     }
+     if (!g_pair.matched) {
+         g_stats.match_ms = g_pairing.ms();
++        prof::pairing(g_match.matched, g_stats.match_ms);
+         g_pair.matched = true;
+         g_pair.still = !g_match.moved;
+         // MOD-HOOK: below this share of paired primitives it is a scene cut and nothing is drawn between the two pictures
+@@ -814,6 +818,7 @@ double tick() {
+     gpu::replay_sent();
+     ++g_stats.replays;
+     g_stats.replay_ms = (seconds() - from) * 1000.0;
++    prof::replayed(g_stats.replay_ms);
+     if (gpu::interp_logging()) {
+         char line[160];
+         std::snprintf(line, sizeof line, "r %.3f %u %.3f %.3f %.3f %d %.3f %.3f %.0f", from * 1000.0, g_pair.frame, g_stats.replay_ms, shown * 1000.0, gpu::replay_ms(), mixed ? 1 : 0, g_pairing.ms(), g_pairing.delta_ms(), rate_now());
+diff --git a/runtime/src/gs/gs.cpp b/runtime/src/gs/gs.cpp
+--- a/runtime/src/gs/gs.cpp
++++ b/runtime/src/gs/gs.cpp
+@@ -1,11 +1,14 @@
+ #include "gs.hpp"
+ 
++#include "backend.hpp"
++#include "capture.hpp"
+ #include "gif.hpp"
+ #include "gl1.hpp"
+ #include "queue.hpp"
+ #include "raster.hpp"
+ #include "../hw.hpp"
+ #include "../kernel.hpp"
++#include "../prof.hpp"
+ #ifdef PS2_GPU
+ #include "gpu/gpu.hpp"
+ #include "gpu/motion.hpp"
+@@ -309,18 +312,18 @@ void download_source(const State &s) {
+     ++g_transfer_serial;
+     g_transfer_stale = false;
+     if (!w || !h || x + w > 2048 || y + h > 2048 || end > kMemorySize) {
+-        gpu::download(g_memory);
++        backend::download(g_memory);
+         return;
+     }
+     const std::pair<std::uint32_t, std::uint32_t> range{first, end - first};
+     if (queue::active() && std::find(g_seen_ranges.begin(), g_seen_ranges.end(), range) != g_seen_ranges.end()) {
+-        gpu::download_async(g_memory, first, end - first, g_transfer_serial);
++        backend::download_async(g_memory, first, end - first, g_transfer_serial);
+         g_transfer_stale = true;
+         g_stale_first = first;
+         g_stale_bytes = end - first;
+         return;
+     }
+-    gpu::download(g_memory, first, end - first);
++    backend::download(g_memory, first, end - first);
+     g_seen_ranges.push_back(range);
+     if (g_seen_ranges.size() > (gpu::download_slots() > 1 ? 32u : 8u)) g_seen_ranges.erase(g_seen_ranges.begin());
+ }
+@@ -330,7 +333,7 @@ void exact_download() {
+ #ifdef PS2_GPU
+     if (!g_transfer_stale) return;
+     g_transfer_stale = false;
+-    if (!gpu::finish_download(g_transfer_serial)) gpu::download(g_memory, g_stale_first, g_stale_bytes);
++    if (!backend::finish_download(g_transfer_serial)) backend::download(g_memory, g_stale_first, g_stale_bytes);
+ #endif
+ }
+ 
+@@ -358,7 +361,7 @@ void feed_image(const std::uint8_t *data, std::size_t bytes) {
+ #ifdef PS2_GPU
+     if (gpu_on() && (g_state.trxdir & 3u) == 0) {
+         if (motion::g_recording) motion::note_image_data(data, bytes);
+-        gpu::image_data(data, bytes);
++        backend::image_data(data, bytes);
+     }
+ #endif
+     if (!cpu_raster()) return;
+@@ -440,7 +443,7 @@ void load_clut(std::uint64_t tex0) {
+ #ifdef PS2_GPU
+     if (gpu_on()) {
+         if (motion::g_recording) motion::note_clut(tex0, g_state.texclut);
+-        gpu::load_clut(tex0, g_state.texclut);
++        backend::load_clut(tex0, g_state.texclut);
+     }
+ #endif
+     if (!cpu_raster()) return;
+@@ -960,7 +963,7 @@ void write(std::uint32_t reg, std::uint64_t value) {
+ #ifdef PS2_GPU
+         if (gpu_on()) {
+             if (motion::g_recording) motion::note_texflush();
+-            gpu::texflush();
++            backend::texflush();
+         }
+ #endif
+         break;
+@@ -990,8 +993,8 @@ void write(std::uint32_t reg, std::uint64_t value) {
+         if (gpu_on()) {
+             if (motion::g_recording && (value & 3u) == 0) motion::note_image_begin(s);
+             if (motion::g_recording && (value & 3u) == 2) motion::note_copy(s);
+-            if ((value & 3u) == 0) gpu::image_begin(s);
+-            else if ((value & 3u) == 2) gpu::local_copy(s);
++            if ((value & 3u) == 0) backend::image_begin(s);
++            else if ((value & 3u) == 2) backend::local_copy(s);
+             else if ((value & 3u) == 1 && !cpu_raster()) download_source(s);
+         }
+ #endif
+@@ -2434,11 +2437,11 @@ bool settle_oldest(int why, bool wait) {
+     using namespace nonblock;
+     Parked &p = g_parked.front();
+     g_bytes.resize(p.bytes);
+-    const int got = gpu::take_download(p.serial, wait, g_bytes.data());
++    const int got = backend::take_download(p.serial, wait, g_bytes.data());
+     if (got == 0) return false;
+     g_saved.assign(g_memory + p.first, g_memory + p.first + p.bytes);
+     if (got > 0) std::memcpy(g_memory + p.first, g_bytes.data(), p.bytes);
+-    else ++g_failed, gpu::download(g_memory, p.first, p.bytes);  // as exact_download does when the async one is gone (later bytes)
++    else ++g_failed, backend::download(g_memory, p.first, p.bytes);  // as exact_download does when the async one is gone (later bytes)
+     swap_state(p);
+     render_read_image(p.target, p.qwords);
+     swap_state(p);
+@@ -2861,6 +2864,7 @@ Rendered render_pending(const std::function<void(const DisplayRegs &)> &on_prese
+             step_cpu = hitch::thread_cpu_ms();
+             if (!cpu_at_start) cpu_at_start = step_cpu;
+         }
++        capture::message(h, payload);  // after the check of the time above, which leaves the message for the next call
+         switch (h.type) {
+         case queue::kGif: gif::render(static_cast<int>(h.arg0), payload, h.arg1); break;
+         case queue::kGifReset: gif::render_reset(); break;
+@@ -2883,6 +2887,7 @@ Rendered render_pending(const std::function<void(const DisplayRegs &)> &on_prese
+             std::memcpy(&regs, payload, sizeof regs);
+             g_present_frame = h.arg0;
+             on_present(regs);
++            prof::picture();
+             presented = true;
+             break;
+         }
+@@ -2983,7 +2988,7 @@ std::uint64_t primitives_drawn() { return g_primitives; }
+ 
+ void dump_region(const char *spec) {
+ #ifdef PS2_GPU
+-    if (gpu_on() && !cpu_raster()) gpu::download(g_memory);
++    if (gpu_on() && !cpu_raster()) backend::download(g_memory);
+ #endif
+     if (gl1::on()) gl1::sync_all();
+     unsigned bp = 0, bw = 0, psm = 0, w = 0, h = 0;
+@@ -3004,7 +3009,7 @@ void dump_region(const char *spec) {
+ // PS2_DUMP_VRAM_RAW=<path>: the 4 MB of graphics memory as the program ends, and its hash on the log.
+ void dump_raw(const char *path) {
+ #ifdef PS2_GPU
+-    if (gpu_on() && !cpu_raster()) gpu::download(g_memory);
++    if (gpu_on() && !cpu_raster()) backend::download(g_memory);
+ #endif
+     if (gl1::on()) gl1::sync_all();
+     std::uint64_t h = 1469598103934665603ull;
+@@ -3019,6 +3024,8 @@ void dump_raw(const char *path) {
+ void stats() {
+     if (const std::string spec = os::env("PS2_DUMP_VRAM"); !spec.empty()) dump_region(spec.c_str());
+     if (const std::string raw = os::env("PS2_DUMP_VRAM_RAW"); !raw.empty()) dump_raw(raw.c_str());
++    capture::finish();
++    prof::report();
+ #ifdef PS2_GPU
+     gpu::stats();
+ #endif
+@@ -3085,7 +3092,7 @@ void render_state(ps2::state::Stream &s) {
+     std::uint32_t scale = 1;
+ #ifdef PS2_GPU
+     if (s.saving() && gpu_on()) {
+-        gpu::download(g_memory);
++        backend::download(g_memory);
+         gpu::read_state(vram, scale, clut);
+     }
+ #endif
+@@ -3104,12 +3111,15 @@ void render_state(ps2::state::Stream &s) {
+             scale = 1;
+         }
+         gpu::write_state(vram, scale, clut);
++        backend::state_loaded();
+     }
+ #endif
+ }
+ 
+ }
+ 
++void state_here(ps2::state::Stream &s) { render_state(s); }
++
+ void serve_state(const void *payload) {
+     std::uintptr_t target;
+     std::memcpy(&target, payload, sizeof target);
+diff --git a/runtime/src/gs/gs.hpp b/runtime/src/gs/gs.hpp
+--- a/runtime/src/gs/gs.hpp
++++ b/runtime/src/gs/gs.hpp
+@@ -137,6 +137,7 @@ bool present();
+ bool present(const DisplayRegs &regs);
+ std::uint64_t pictures_shown();
+ void start_thread();
++void state_here(ps2::state::Stream &s);  // the GS as the drawing thread has it now (capture.cpp, ss_gs_replay)
+ void flush_and_wait();
+ void post_present();
+ bool keep_picture(const DisplayRegs &r, int scene);  // motion.cpp, PS2_INTERP_WARP=1: the finished picture, for the ones between
+diff --git a/runtime/src/gs/queue.hpp b/runtime/src/gs/queue.hpp
+--- a/runtime/src/gs/queue.hpp
++++ b/runtime/src/gs/queue.hpp
+@@ -7,7 +7,7 @@
+ 
+ namespace ps2::gs::queue {
+ 
+-enum Type : std::uint32_t { kWrap, kGif, kGifReset, kReset, kSoftReset, kVblank, kPresent, kDownload, kVif1, kVif1Write, kVuReset, kState, kVuFence, kDownloadAsync, kPath3Idle, kDownloadTrip, kVif1Act, kDownloadSettle };
++enum Type : std::uint32_t { kWrap, kGif, kGifReset, kReset, kSoftReset, kVblank, kPresent, kDownload, kVif1, kVif1Write, kVuReset, kState, kVuFence, kDownloadAsync, kPath3Idle, kDownloadTrip, kVif1Act, kDownloadSettle, kMark };
+ 
+ enum class Role { Emulation, Vu, Render };
+ 
+diff --git a/runtime/src/gs/replay.cpp b/runtime/src/gs/replay.cpp
+new file mode 100644
+--- /dev/null
++++ b/runtime/src/gs/replay.cpp
+@@ -0,0 +1,148 @@
++#include "ps2/gs_replay.hpp"
++
++#include "../prof.hpp"
++#include "armor_damage_types.hpp"
++#include "backend.hpp"
++#include "capture.hpp"
++#include "gif.hpp"
++#include "gs.hpp"
++#include "ps2/state.hpp"
++#include "ps2/system.hpp"
++#include "queue.hpp"
++
++#include <chrono>
++#include <cstdlib>
++#include <cstring>
++#include <stdexcept>
++
++namespace ps2::gs::replay {
++
++namespace {
++
++struct In final : ps2::state::Stream {
++    explicit In(const std::vector<std::uint8_t> &from) : Stream(false), data(from) { set_version(0xFFFFu); }  // the newest form of every section
++    const std::vector<std::uint8_t> &data;
++    std::size_t at = 0;
++    void bytes(void *to, std::size_t size) override {
++        if (data.size() - at < size) throw std::runtime_error("the state of the trace is too short");
++        std::memcpy(to, &data[at], size);
++        at += size;
++    }
++};
++
++void set(const std::string &name, const std::string &value) {
++#ifdef _WIN32
++    _putenv_s(name.c_str(), value.c_str());
++#else
++    setenv(name.c_str(), value.c_str(), 1);
++#endif
++}
++
++std::vector<trace_file::Seen> g_seen;
++std::vector<std::uint8_t> g_nowhere;  // where the bytes of a read-back go: nobody reads them
++
++}  // namespace
++
++void apply_switches(const trace_file::Trace &trace, const std::vector<std::pair<std::string, std::string>> &over) {
++    for (const auto &[name, value] : trace.switches) set(name, value);
++    set("PS2_GS_RING_MB", "64");
++    set("PS2_DEPTH_TRIP", "0");
++    set("PS2_GPU_HW_ASYNC", "0");       // a program is made when it is needed: the painter never draws in its place
++    set("PS2_GPU_SUBMIT_THREAD", "0");
++    set("PS2_INTERP_FPS", "0");
++    for (const auto &[name, value] : over) set(name, value);
++}
++
++bool open(std::string &why) {
++    ps2::read_switches();
++    prof::enter_thread(prof::Who::Draw);
++    init_graphics();
++    queue::render().start(std::size_t{64} << 20);
++    queue::role() = queue::Role::Render;
++    g_nowhere.assign(kMemorySize + 4096, 0);
++#ifdef PS2_GPU
++    (void)why;
++    return true;
++#else
++    why = "this build has no graphics card path";
++    return false;
++#endif
++}
++
++bool renderer(const char *name) { return backend::choose(name); }
++
++bool rewind(const trace_file::Trace &trace, std::string &why) {
++    try {
++        In s(trace.state);
++        gif::state(s);
++        state_here(s);
++        if (s.at != trace.state.size()) throw std::runtime_error("the state of the trace has another form");
++    } catch (const std::exception &e) {
++        why = e.what();
++        return false;
++    }
++    std::memset(damage::g_slots, 0, sizeof damage::g_slots);
++    return true;
++}
++
++Timing picture(const trace_file::Trace &trace, std::size_t index, Image *image) {
++    using Clock = std::chrono::steady_clock;
++    const auto ms = [](Clock::time_point a, Clock::time_point b) { return std::chrono::duration<double, std::milli>(b - a).count(); };
++    Timing out;
++    const auto start = Clock::now();
++    const auto shown = [&](const DisplayRegs &regs) {
++        if (image) {
++            image->width = image->height = 0;
++            if (!display(regs, image->rgba, image->width, image->height)) image->rgba.clear();
++        }
++        out.drawing_ms = ms(start, Clock::now());
++        flush_and_wait();
++        out.finished_ms = ms(start, Clock::now());
++    };
++    queue::Ring &ring = queue::render();
++    std::size_t waiting = 0;
++    const auto drain = [&] {
++        while (!ring.empty()) render_pending(shown, 1e9);
++        waiting = 0;
++    };
++    const std::size_t from = index ? trace.pictures[index - 1] : 0, to = trace.pictures[index];
++    capture::count_from(trace.events[from].number);
++    for (std::size_t i = from; i < to; ++i) {
++        const trace_file::Event &e = trace.events[i];
++        const std::uint8_t *data = trace.data.data() + e.at;
++        if (e.kind == trace_file::Event::Slot) {  // the marks are read when the batch that uses them is flushed: what came before is drawn first
++            drain();
++            if (e.arg0 < damage::kSlots && e.bytes == sizeof damage::g_slots[0]) std::memcpy(damage::g_slots[e.arg0], data, e.bytes);
++            continue;
++        }
++        const auto type = static_cast<queue::Type>(e.type);
++        if (type == queue::kVblank) {
++            drain();
++            set_frame_count(e.arg0);
++        }
++        if (type == queue::kDownload) {
++            if (std::uint64_t{e.arg0} * 16 > g_nowhere.size()) {
++                drain();
++                g_nowhere.assign(std::size_t{e.arg0} * 16, 0);
++            }
++            const std::uintptr_t target = reinterpret_cast<std::uintptr_t>(g_nowhere.data());
++            ring.post(type, e.arg0, e.arg1, &target, sizeof target);
++        } else {
++            ring.post(type, e.arg0, e.arg1, data, e.bytes);
++        }
++        waiting += e.bytes + 64;
++        if (waiting > (std::size_t{8} << 20)) drain();
++    }
++    drain();
++    return out;
++}
++
++std::vector<std::pair<std::string, std::uint64_t>> counts() { return prof::counts_now(); }
++std::vector<double> gpu_ms() { return prof::take_gpu_ms(); }
++std::uint64_t graphics_memory() { return prof::graphics_memory(); }
++void look(bool on) { g_seen.clear(), prof::g_seen_list = on ? &g_seen : nullptr; }
++std::vector<trace_file::Seen> seen() { return std::exchange(g_seen, {}); }
++const char *step_name(std::uint32_t step) { return prof::step_name(step); }
++void close() { prof::report(); }
++
++}  // namespace ps2::gs::replay
+diff --git a/runtime/src/gs/trace_file.cpp b/runtime/src/gs/trace_file.cpp
+new file mode 100644
+--- /dev/null
++++ b/runtime/src/gs/trace_file.cpp
+@@ -0,0 +1,269 @@
++#include "ps2/gs_trace.hpp"
++
++#include <algorithm>
++#include <cstring>
++
++#ifdef _WIN32
++#include <filesystem>
++#endif
++
++namespace ps2::gs::trace_file {
++
++namespace {
++constexpr char kMagic[8] = {'S', 'S', 'G', 'S', 'T', 'R', 'C', 0};
++constexpr std::uint32_t tag(const char (&t)[5]) {
++    return static_cast<std::uint32_t>(static_cast<unsigned char>(t[0])) | static_cast<std::uint32_t>(static_cast<unsigned char>(t[1])) << 8 |
++           static_cast<std::uint32_t>(static_cast<unsigned char>(t[2])) << 16 | static_cast<std::uint32_t>(static_cast<unsigned char>(t[3])) << 24;
++}
++constexpr std::uint32_t kSwitches = tag("ENVI"), kState = tag("STAT"), kSlot = tag("SLOT"), kProvenance = tag("PROV"), kEnd = tag("TAIL");
++constexpr std::uint32_t kMessage = 0x474Du, kSame = 0x4D53u;  // the lower 16 bits, "MG" and "SM"; the upper ones say the type of the message
++
++std::uint64_t mix(std::uint64_t h, const void *data, std::size_t n) {
++    constexpr std::uint64_t k = 0x9E3779B97F4A7C15ull;
++    const auto *p = static_cast<const std::uint8_t *>(data);
++    h ^= n * k;
++    for (; n >= 8; n -= 8, p += 8) {
++        std::uint64_t w;
++        std::memcpy(&w, p, 8);
++        h = (h ^ w) * k;
++        h ^= h >> 32;
++    }
++    for (; n; --n, ++p) h = (h ^ *p) * k;
++    return h ^ h >> 29;
++}
++
++std::FILE *open_file(const std::string &path, bool write) {
++#ifdef _WIN32
++    const std::filesystem::path wide(std::u8string(path.begin(), path.end()));
++    return _wfopen(wide.c_str(), write ? L"wb" : L"rb");
++#else
++    return std::fopen(path.c_str(), write ? "wb" : "rb");
++#endif
++}
++}
++
++std::vector<std::uint8_t> pack(const std::vector<std::uint8_t> &bytes) {
++    // Groups: a 32-bit count, its top bit set for a run of one word; then the word, or that many words. The last bytes that make no word go as they are.
++    std::vector<std::uint8_t> out;
++    const std::size_t words = bytes.size() / 8;
++    const auto word = [&](std::size_t i) {
++        std::uint64_t w;
++        std::memcpy(&w, &bytes[i * 8], 8);
++        return w;
++    };
++    const auto put = [&](const void *data, std::size_t n) {
++        const auto *p = static_cast<const std::uint8_t *>(data);
++        out.insert(out.end(), p, p + n);
++    };
++    for (std::size_t i = 0; i < words;) {
++        std::size_t run = 1;
++        while (i + run < words && run < 0x7FFFFFFFu && word(i + run) == word(i)) ++run;
++        if (run >= 3) {
++            const std::uint32_t head = 0x80000000u | static_cast<std::uint32_t>(run);
++            const std::uint64_t w = word(i);
++            put(&head, 4), put(&w, 8);
++            i += run;
++            continue;
++        }
++        const std::size_t from = i;
++        while (i < words && !(i + 2 < words && word(i) == word(i + 1) && word(i) == word(i + 2))) ++i;
++        const std::uint32_t head = static_cast<std::uint32_t>(i - from);
++        put(&head, 4), put(&bytes[from * 8], head * std::size_t{8});
++    }
++    if (bytes.size() > words * 8) put(&bytes[words * 8], bytes.size() - words * 8);
++    return out;
++}
++
++bool unpack(const std::uint8_t *data, std::size_t bytes, std::size_t size, std::vector<std::uint8_t> &out) {
++    out.clear();
++    out.reserve(size);
++    const std::size_t whole = size / 8 * 8;
++    std::size_t at = 0;
++    while (out.size() < whole) {
++        if (bytes - at < 4) return false;
++        std::uint32_t head;
++        std::memcpy(&head, data + at, 4);
++        at += 4;
++        const std::size_t n = head & 0x7FFFFFFFu;
++        if (!n || n > (whole - out.size()) / 8) return false;
++        const std::size_t need = head >> 31 ? 8 : n * 8;
++        if (bytes - at < need) return false;
++        if (head >> 31) {
++            const std::size_t from = out.size();
++            out.resize(from + n * 8);
++            for (std::size_t i = 0; i < n; ++i) std::memcpy(&out[from + i * 8], data + at, 8);
++        } else {
++            out.insert(out.end(), data + at, data + at + need);
++        }
++        at += need;
++    }
++    if (bytes - at != size - whole) return false;
++    out.insert(out.end(), data + at, data + bytes);
++    return true;
++}
++
++Writer::~Writer() {
++    if (file_) std::fclose(file_);
++}
++
++bool Writer::open(const std::string &path, std::uint32_t version) {
++    version_ = version;
++    file_ = open_file(path, true);
++    good_ = file_ != nullptr;
++    const std::uint32_t head[2] = {version, 0};
++    put(kMagic, 8);
++    put(head, 8);
++    return good_;
++}
++
++void Writer::put(const void *data, std::size_t bytes) {
++    if (!good_ || !bytes) return;
++    hash_ = mix(hash_, data, bytes);
++    good_ = std::fwrite(data, 1, bytes, file_) == bytes;
++    written_ += bytes;
++}
++
++void Writer::chunk(std::uint32_t tag, std::uint32_t arg0, std::uint32_t arg1, const void *data, std::uint32_t bytes) {
++    const std::uint32_t head[4] = {tag, arg0, arg1, bytes};
++    put(head, sizeof head);
++    put(data, bytes);
++}
++
++void Writer::switches(const std::vector<std::pair<std::string, std::string>> &list) {
++    std::string text;
++    for (const auto &[name, value] : list) text += name + "=" + value + "\n";
++    chunk(kSwitches, 0, 0, text.data(), static_cast<std::uint32_t>(text.size()));
++}
++
++void Writer::state(const std::vector<std::uint8_t> &bytes) {
++    const std::vector<std::uint8_t> small = pack(bytes);
++    chunk(kState, static_cast<std::uint32_t>(bytes.size()), 0, small.data(), static_cast<std::uint32_t>(small.size()));
++}
++
++void Writer::slot(std::uint32_t slot, const void *words, std::uint32_t bytes) { chunk(kSlot, slot, 0, words, bytes); }
++
++void Writer::message(std::uint32_t type, std::uint32_t arg0, std::uint32_t arg1, const void *data, std::uint32_t bytes, const Provenance &from) {
++    ++messages_;
++    provenance_.push_back(from);
++    if (bytes >= kShare) {
++        const auto *p = static_cast<const std::uint8_t *>(data);
++        const auto [it, fresh] = shared_.try_emplace(mix(0, data, bytes), static_cast<std::uint32_t>(kept_.size()));
++        if (!fresh && kept_[it->second].size() == bytes && std::equal(p, p + bytes, kept_[it->second].begin())) {
++            chunk(type << 16 | kSame, arg0, arg1, &it->second, 4);
++            return;
++        }
++        kept_.emplace_back(p, p + bytes);
++    }
++    chunk(type << 16 | kMessage, arg0, arg1, data, bytes);
++}
++
++bool Writer::finish() {
++    if (!file_) return false;
++    if (version_ > 1) chunk(kProvenance, sizeof(Provenance), 0, provenance_.data(), static_cast<std::uint32_t>(provenance_.size() * sizeof(Provenance)));
++    const std::uint32_t counts[2] = {messages_, pictures_};
++    const std::uint32_t head[4] = {kEnd, 0, 0, 16};
++    put(head, sizeof head);
++    put(counts, sizeof counts);
++    const std::uint64_t hash = hash_;
++    put(&hash, 8);
++    good_ = std::fclose(file_) == 0 && good_;
++    file_ = nullptr;
++    return good_;
++}
++
++bool load(const std::string &path, std::uint32_t picture, Trace &out, std::string &why) {
++    out = Trace{};
++    std::vector<std::uint8_t> file;
++    if (std::FILE *f = open_file(path, false)) {
++        std::uint8_t part[1 << 16];
++        for (std::size_t n; (n = std::fread(part, 1, sizeof part, f)) > 0;) file.insert(file.end(), part, part + n);
++        std::fclose(f);
++    } else {
++        why = "the file cannot be opened";
++        return false;
++    }
++    if (file.size() < 16 || std::memcmp(file.data(), kMagic, 8) != 0) {
++        why = "not a trace";
++        return false;
++    }
++    std::uint32_t version;
++    std::memcpy(&version, &file[8], 4);
++    if (!version || version > kVersion) {
++        why = "version " + std::to_string(version) + ", this program reads up to " + std::to_string(kVersion);
++        return false;
++    }
++    std::uint64_t hash = mix(mix(0, file.data(), 8), &file[8], 8);
++    std::vector<std::pair<std::uint32_t, std::uint32_t>> shared;  // at, bytes in out.data
++    std::uint32_t messages = 0;
++    bool state = false;
++    for (std::size_t at = 16;;) {
++        std::uint32_t head[4];
++        if (file.size() - at < sizeof head) break;
++        std::memcpy(head, &file[at], sizeof head);
++        const std::uint8_t *data = file.data() + at + sizeof head;
++        const std::uint32_t bytes = head[3];
++        if (file.size() - at - sizeof head < bytes) break;
++        at += sizeof head + bytes;
++        hash = mix(hash, head, sizeof head);
++        if (head[0] == kEnd) {
++            std::uint32_t counts[2];
++            std::uint64_t said;
++            if (bytes != 16) break;
++            std::memcpy(counts, data, 8);
++            std::memcpy(&said, data + 8, 8);
++            hash = mix(hash, data, 8);
++            if (said != hash) {
++                why = "damaged: the hash is another one";
++                return false;
++            }
++            if (counts[0] != messages || counts[1] != out.pictures.size() || !state || (version > 1 && out.provenance.size() != messages)) {
++                why = "damaged: something is missing";
++                return false;
++            }
++            return true;
++        }
++        if (bytes) hash = mix(hash, data, bytes);
++        const auto keep = [&](const std::uint8_t *from, std::uint32_t n) {
++            const auto where = static_cast<std::uint32_t>(out.data.size());
++            out.data.insert(out.data.end(), from, from + n);
++            out.data.resize((out.data.size() + 15) & ~std::size_t{15});  // each message starts on 16 bytes
++            return where;
++        };
++        if (head[0] == kSwitches) {
++            const std::string text(reinterpret_cast<const char *>(data), bytes);
++            for (std::size_t from = 0, to; (to = text.find('\n', from)) != std::string::npos; from = to + 1) {
++                const std::string one = text.substr(from, to - from);
++                if (const std::size_t eq = one.find('='); eq != std::string::npos) out.switches.emplace_back(one.substr(0, eq), one.substr(eq + 1));
++            }
++        } else if (head[0] == kState) {
++            if (state || !unpack(data, bytes, head[1], out.state)) break;
++            state = true;
++        } else if (head[0] == kSlot) {
++            out.events.push_back({Event::Slot, 0, head[1], 0, keep(data, bytes), bytes, messages});
++        } else if ((head[0] & 0xFFFFu) == kMessage || (head[0] & 0xFFFFu) == kSame) {
++            Event e{Event::Message, head[0] >> 16, head[1], head[2], 0, bytes, messages};
++            if ((head[0] & 0xFFFFu) == kSame) {
++                std::uint32_t number = ~0u;
++                if (bytes == 4) std::memcpy(&number, data, 4);
++                if (number >= shared.size()) break;
++                e.at = shared[number].first, e.bytes = shared[number].second;
++            } else {
++                e.at = keep(data, bytes);
++                if (bytes >= kShare) shared.emplace_back(e.at, bytes);
++            }
++            out.events.push_back(e);
++            ++messages;
++            if (e.type == picture) out.pictures.push_back(static_cast<std::uint32_t>(out.events.size()));
++        } else if (head[0] == kProvenance) {
++            if (head[1] != sizeof(Provenance) || bytes % sizeof(Provenance) || !out.provenance.empty()) break;
++            out.provenance.resize(bytes / sizeof(Provenance));
++            if (bytes) std::memcpy(out.provenance.data(), data, bytes);
++        } else {
++            break;
++        }
++    }
++    why = "damaged: it ends too early";
++    return false;
++}
++
++}  // namespace ps2::gs::trace_file
+diff --git a/runtime/src/prof.cpp b/runtime/src/prof.cpp
+new file mode 100644
+--- /dev/null
++++ b/runtime/src/prof.cpp
+@@ -0,0 +1,555 @@
++#include "prof.hpp"
++#include "gs/capture.hpp"
++
++#include "ps2/os.hpp"
++
++#include <algorithm>
++#include <array>
++#include <atomic>
++#include <chrono>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <map>
++#include <mutex>
++#include <set>
++#include <string>
++#include <unordered_map>
++#include <utility>
++#include <vector>
++
++#ifdef _WIN32
++#define WIN32_LEAN_AND_MEAN
++#define NOMINMAX
++#include <windows.h>
++#include <dxgi1_4.h>
++#elif !defined(__EMSCRIPTEN__)
++#include <pthread.h>
++#include <time.h>
++#include <unistd.h>
++extern char **environ;
++#endif
++
++namespace ps2::prof {
++
++bool g_on = false;
++int g_level = 0;
++std::uint32_t g_event = 0;
++std::vector<gs::trace_file::Seen> *g_seen_list = nullptr;
++
++namespace {
++
++using Clock = std::chrono::steady_clock;
++
++constexpr const char *kZoneNames[kZones] = {"other", "upload", "palette", "copy", "readback", "batch", "encode"};
++constexpr const char *kCountNames[kCounts] = {
++    "uploads", "upload_bytes", "palette_loads", "local_copies", "local_copy_pixels", "readbacks", "readback_bytes", "readback_waits",
++    "card_batches", "painter_batches", "shapes", "render_passes", "draw_calls", "runs", "compute_passes", "dispatches", "submits", "sent_bytes",
++    "card_loads", "card_load_pixels", "card_stores", "card_store_pixels", "shadow_copies", "texture_asked", "texture_hits", "texture_decoded", "texture_words",
++    "pictures_shown", "primitives_matched", "match_us", "between_us"};
++
++struct Thread {
++#ifdef _WIN32
++    std::atomic<HANDLE> handle{nullptr};
++#elif !defined(__EMSCRIPTEN__)
++    std::atomic<bool> known{false};
++    clockid_t clock{};
++#endif
++    std::uint64_t last = 0;
++    // The processor time of the thread since it began: ticks of stamp() on Windows, nanoseconds elsewhere.
++    std::uint64_t used() const {
++#ifdef _WIN32
++        ULONG64 cycles = 0;
++        const HANDLE h = handle.load();
++        if (h) QueryThreadCycleTime(h, &cycles);
++        return cycles;
++#elif !defined(__EMSCRIPTEN__)
++        timespec t{};
++        if (known.load()) clock_gettime(clock, &t);
++        return static_cast<std::uint64_t>(t.tv_sec) * 1000000000ull + static_cast<std::uint64_t>(t.tv_nsec);
++#else
++        return 0;
++#endif
++    }
++} g_threads[static_cast<unsigned>(Who::Count)];
++
++struct Row {  // only 64-bit sums: picture() adds rows up
++    std::uint64_t gap = 0, threads[3] = {}, vu = 0, zones[kZones] = {}, counts[kCounts] = {};
++};
++struct Program {
++    std::uint64_t calls = 0, ticks = 0;
++};
++
++std::string g_out;
++std::uint64_t g_from = 120, g_frames = 1500, g_group = 1;
++std::vector<Row> g_rows;
++std::vector<double> g_gpu;
++std::map<std::uint64_t, double> g_gpu_sums;  // SS_PROF_GROUP: of several pictures together
++std::array<std::atomic<std::uint64_t>, kCounts> g_counts{};
++std::uint64_t g_seen = 0;  // pictures since the start
++std::uint64_t g_zone_ticks[kZones] = {};
++thread_local Zone t_zone = kOther;
++thread_local std::uint64_t t_since = 0;
++std::atomic<std::uint64_t> g_vu_ticks{0};
++std::atomic<bool> g_measuring{false}, g_written{false};
++std::mutex g_programs_lock;  // the vector thread adds, the drawing thread reads them once
++std::map<std::pair<std::uint64_t, std::uint32_t>, Program> g_programs;
++std::uint64_t g_begin_stamp = 0, g_rss_top = 0, g_vram_top = 0, g_rss_last = 0, g_vram_last = 0;
++Clock::time_point g_begin{};
++
++std::uint64_t resident() {
++#ifdef _WIN32
++    struct Counters {  // PROCESS_MEMORY_COUNTERS of psapi.h
++        DWORD cb, faults;
++        SIZE_T peak, working, qpp, qp, qnpp, qnp, pagefile, pagefile_peak;
++    } c{};
++    c.cb = sizeof c;
++    using Fn = BOOL(WINAPI *)(HANDLE, void *, DWORD);
++    static const Fn fn = reinterpret_cast<Fn>(reinterpret_cast<void *>(GetProcAddress(GetModuleHandleA("kernel32.dll"), "K32GetProcessMemoryInfo")));
++    return fn && fn(GetCurrentProcess(), &c, sizeof c) ? c.working : 0;
++#elif defined(__linux__)
++    unsigned long long pages = 0, all = 0;
++    if (std::FILE *f = std::fopen("/proc/self/statm", "r")) {
++        if (std::fscanf(f, "%llu %llu", &all, &pages) != 2) pages = 0;
++        std::fclose(f);
++    }
++    return pages * static_cast<std::uint64_t>(sysconf(_SC_PAGESIZE));
++#else
++    return 0;
++#endif
++}
++
++// ---- level 2
++std::uint64_t mix_bytes(std::uint64_t h, const std::uint8_t *p, std::size_t n) {
++    constexpr std::uint64_t k = 0x9E3779B97F4A7C15ull;
++    for (; n >= 8; n -= 8, p += 8) {
++        std::uint64_t w;
++        std::memcpy(&w, p, 8);
++        h = (h ^ w) * k;
++        h ^= h >> 32;
++    }
++    for (; n; --n, ++p) h = (h ^ *p) * k;
++    return h ^ h >> 29;
++}
++struct Transfer {
++    std::uint64_t to = 0, at = 0, size = 0, hash = 0, bytes = 0;  // place (block, width, format), offset, width and height
++    bool open = false;
++    std::uint32_t event = 0;
++} g_transfer;
++struct Kind {
++    std::uint64_t count = 0, bytes = 0, same_place = 0, seen_before = 0;
++};
++std::unordered_map<std::uint64_t, std::uint64_t> g_place_holds;  // place -> the hash of the last upload there
++std::unordered_map<std::uint64_t, std::uint64_t> g_content_seen; // content -> the last picture it was sent in
++std::map<std::uint64_t, Kind> g_kinds;                           // format, width and height -> what came
++Kind g_all_uploads, g_all_palettes;
++std::uint64_t g_palette_same = 0, g_palette_distinct = 0, g_palette_calls = 0;
++std::unordered_map<std::uint64_t, std::uint64_t> g_palette_seen;  // the registers -> the picture they last came in
++void transfer_ends() {
++    Transfer &t = g_transfer;
++    if (!t.open) return;
++    t.open = false;
++    if (!t.bytes) return;
++    if (g_seen_list)
++        g_seen_list->push_back({gs::trace_file::Seen::Upload, t.event, static_cast<std::uint32_t>(t.size) | static_cast<std::uint32_t>(t.size >> 32) << 16, static_cast<std::uint32_t>(t.bytes),
++                                (t.to & 0x3FFFu) | (t.to >> 16 & 0x3Fu) << 14 | (t.to >> 24 & 0x3Fu) << 20 | (t.at & 0x7FFu) << 26 | (t.at >> 16 & 0x7FFu) << 37, t.hash});
++    const std::uint64_t place = mix_bytes(t.to, reinterpret_cast<const std::uint8_t *>(&t.at), 16);
++    std::uint64_t &last = g_place_holds[place];
++    const bool same = last == t.hash;
++    last = t.hash;
++    const std::uint64_t content = mix_bytes(t.hash, reinterpret_cast<const std::uint8_t *>(&t.size), 8);
++    const auto seen = g_content_seen.find(content);
++    const bool before = seen != g_content_seen.end();
++    g_content_seen[content] = g_seen;
++    if (!g_measuring) return;
++    const std::uint32_t w = static_cast<std::uint32_t>(t.size), h = static_cast<std::uint32_t>(t.size >> 32);
++    for (Kind *k : {&(w * h <= 256 ? g_all_palettes : g_all_uploads), &g_kinds[(t.to >> 24 & 0x3Fu) << 32 | static_cast<std::uint64_t>(w) << 16 | h]})
++        ++k->count, k->bytes += t.bytes, k->same_place += same, k->seen_before += before;
++}
++
++constexpr unsigned kCardSteps = 12, kDrawStep = 4, kSteps = kCardSteps + 10;
++constexpr const char *kStepNames[kSteps] = {"load", "store", "store_depth", "load_depth", "draw", "display", "shadow_copy", "blit", "depth_out", "sun_in", "sun_out", "memory_in",
++                                            "upload", "copy_read", "copy_write", "palette", "show", "raster", "resolve", "snapshot", "decode", "submit"};
++struct Step {
++    unsigned kind;
++    const void *target;
++};
++std::vector<Step> g_steps;                                  // of the picture under way
++std::uint64_t g_step_count[kSteps] = {};
++std::uint64_t g_first_passes = 0, g_other_target = 0;       // passes that begin on a picture; the ones that come back to it from another
++std::map<std::uint32_t, std::uint64_t> g_between;           // the rest: a bit for each kind of step between the pass and the one before it, on the same picture
++std::map<const void *, std::uint64_t> g_pass_targets;       // render passes of the picture under way
++std::vector<std::uint32_t> g_target_counts, g_most_on_one;  // per picture
++void steps_end() {
++    if (g_measuring) {
++        const void *target = nullptr;
++        std::set<const void *> seen;
++        std::uint32_t between = 0;
++        for (const Step &s : g_steps) {
++            ++g_step_count[s.kind];
++            if (s.kind != kDrawStep) {
++                between |= 1u << s.kind;
++                continue;
++            }
++            if (seen.insert(s.target).second) ++g_first_passes;
++            else if (s.target != target) ++g_other_target;
++            else ++g_between[between];
++            target = s.target, between = 0;
++        }
++        std::uint64_t most = 0;
++        for (const auto &[t, n] : g_pass_targets) most = std::max(most, n);
++        g_target_counts.push_back(static_cast<std::uint32_t>(g_pass_targets.size()));
++        g_most_on_one.push_back(static_cast<std::uint32_t>(most));
++    }
++    g_steps.clear();
++    g_pass_targets.clear();
++}
++
++double at_share(std::vector<double> v, double share) {
++    if (v.empty()) return 0;
++    const std::size_t i = std::min(v.size() - 1, static_cast<std::size_t>(share * static_cast<double>(v.size() - 1) + 0.5));
++    std::nth_element(v.begin(), v.begin() + static_cast<std::ptrdiff_t>(i), v.end());
++    return v[i];
++}
++double mean(const std::vector<double> &v) {
++    double s = 0;
++    for (const double x : v) s += x;
++    return v.empty() ? 0 : s / static_cast<double>(v.size());
++}
++void line(std::FILE *f, const char *name, const std::vector<double> &v, bool last = false) {
++    std::fprintf(f, "    \"%s\": {\"mean\": %.4g, \"p50\": %.4g, \"p95\": %.4g, \"max\": %.4g}%s\n", name, mean(v), at_share(v, 0.5), at_share(v, 0.95), at_share(v, 1.0), last ? "" : ",");
++}
++
++}  // namespace
++
++// What this process holds of the graphics memory, as Windows counts it (an integrated chip has it in ordinary memory).
++std::uint64_t graphics_memory() {
++#ifdef _WIN32
++    static const std::vector<IDXGIAdapter3 *> adapters = [] {
++        std::vector<IDXGIAdapter3 *> out;
++        using Make = HRESULT(WINAPI *)(REFIID, void **);
++        const HMODULE lib = LoadLibraryA("dxgi.dll");
++        const Make make = lib ? reinterpret_cast<Make>(reinterpret_cast<void *>(GetProcAddress(lib, "CreateDXGIFactory1"))) : nullptr;
++        IDXGIFactory1 *factory = nullptr;
++        if (!make || FAILED(make(__uuidof(IDXGIFactory1), reinterpret_cast<void **>(&factory)))) return out;
++        IDXGIAdapter1 *one = nullptr;
++        for (UINT i = 0; factory->EnumAdapters1(i, &one) != DXGI_ERROR_NOT_FOUND; ++i) {
++            IDXGIAdapter3 *a = nullptr;
++            if (SUCCEEDED(one->QueryInterface(__uuidof(IDXGIAdapter3), reinterpret_cast<void **>(&a)))) out.push_back(a);
++            one->Release();
++        }
++        factory->Release();
++        return out;
++    }();
++    std::uint64_t most = 0;
++    for (IDXGIAdapter3 *a : adapters) {
++        std::uint64_t sum = 0;
++        for (const auto group : {DXGI_MEMORY_SEGMENT_GROUP_LOCAL, DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL}) {
++            DXGI_QUERY_VIDEO_MEMORY_INFO info{};
++            if (SUCCEEDED(a->QueryVideoMemoryInfo(0, group, &info))) sum += info.CurrentUsage;
++        }
++        most = std::max(most, sum);
++    }
++    return most;
++#else
++    return 0;
++#endif
++}
++
++std::vector<std::pair<std::string, std::uint64_t>> counts_now() {
++    std::uint64_t table[kCounts];
++    for (unsigned i = 0; i < kCounts; ++i) table[i] = g_counts[i].load(std::memory_order_relaxed);
++    gpu_counts(table);
++    card_counts(table);
++    std::vector<std::pair<std::string, std::uint64_t>> out;
++    for (unsigned i = 0; i < kCounts; ++i) out.emplace_back(kCountNames[i], table[i]);
++    return out;
++}
++
++std::vector<double> take_gpu_ms() { return std::exchange(g_gpu, {}); }
++
++std::uint64_t stamp() {
++#if defined(__x86_64__) || defined(__i386__)
++    return __builtin_ia32_rdtsc();
++#else
++    return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now().time_since_epoch()).count());
++#endif
++}
++
++void read_switches() {
++    g_level = std::atoi(os::env("SS_PROF_COARSE").c_str());
++    g_on = g_level > 0;
++    if (!g_on) return;
++    g_out = os::env("SS_PROF_OUT");
++    if (g_out.empty()) g_out = "ss_prof.json";
++    if (const std::string v = os::env("SS_PROF_FROM"); !v.empty()) g_from = std::strtoull(v.c_str(), nullptr, 10);
++    if (const std::string v = os::env("SS_PROF_FRAMES"); !v.empty()) g_frames = std::max<std::uint64_t>(1, std::strtoull(v.c_str(), nullptr, 10));
++    if (const std::string v = os::env("SS_PROF_GROUP"); !v.empty()) g_group = std::max<std::uint64_t>(1, std::strtoull(v.c_str(), nullptr, 10));
++    g_rows.reserve(std::min<std::uint64_t>(g_frames, 1u << 20));
++}
++
++void enter_thread(Who who) {
++    if (!g_on) return;
++    Thread &t = g_threads[static_cast<unsigned>(who)];
++#ifdef _WIN32
++    HANDLE copy = nullptr;
++    if (DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &copy, THREAD_QUERY_LIMITED_INFORMATION, FALSE, 0)) t.handle = copy;
++#elif !defined(__EMSCRIPTEN__) && !defined(__APPLE__)
++    t.known = pthread_getcpuclockid(pthread_self(), &t.clock) == 0;
++#endif
++}
++
++void enter(Zone zone, Zone &before, std::uint64_t &from) noexcept {
++    const std::uint64_t t = stamp();
++    before = t_zone;
++    if (before != kOther) g_zone_ticks[before] += t - t_since;
++    from = t;
++    t_zone = zone;
++    t_since = t;
++}
++
++void leave(Zone before) noexcept {
++    const std::uint64_t t = stamp();
++    g_zone_ticks[t_zone] += t - t_since;
++    t_zone = before;
++    t_since = t;
++}
++
++void add(Count what, std::uint64_t n) noexcept {
++    if (g_on) [[unlikely]] g_counts[what].fetch_add(n, std::memory_order_relaxed);
++}
++
++void pairing(std::uint32_t primitives, double ms) noexcept {
++    add(kMatched, primitives);
++    add(kMatchUs, static_cast<std::uint64_t>(ms * 1000.0));
++}
++void replayed(double ms) noexcept { add(kReplayUs, static_cast<std::uint64_t>(ms * 1000.0)); }
++
++bool vu_timed() noexcept { return g_on || std::getenv("PS2_VU_TIME") != nullptr || gs::capture::wanted(); }
++
++void vu_program(std::uint64_t key, std::uint32_t entry, std::uint64_t ticks) noexcept {
++    g_vu_ticks.fetch_add(ticks, std::memory_order_relaxed);
++    if (!g_measuring.load(std::memory_order_relaxed)) return;
++    std::lock_guard hold(g_programs_lock);
++    Program &p = g_programs[{key, entry}];
++    ++p.calls;
++    p.ticks += ticks;
++}
++
++void picture() noexcept {
++    if (!g_on || g_written) return;
++    static std::uint64_t before[kCounts] = {}, zones[kZones] = {}, at = 0, vu = 0;
++    static std::uint64_t in_row = 0;  // of the group under way
++    if (g_level > 1) {
++        transfer_ends();
++        if (!g_measuring || in_row + 1 == g_group) steps_end();
++    }
++    const std::uint64_t now = stamp(), vu_now = g_vu_ticks.load();
++    std::uint64_t table[kCounts];
++    for (unsigned i = 0; i < kCounts; ++i) table[i] = g_counts[i].load(std::memory_order_relaxed);
++    gpu_counts(table);
++    card_counts(table);
++    Row r;
++    r.gap = now - at;
++    r.vu = vu_now - vu;
++    for (unsigned i = 0; i < 3; ++i) {
++        const std::uint64_t used = g_threads[i].used();
++        r.threads[i] = used - g_threads[i].last;
++        g_threads[i].last = used;
++    }
++    for (unsigned i = 0; i < kZones; ++i) r.zones[i] = g_zone_ticks[i] - zones[i];
++    for (unsigned i = 0; i < kCounts; ++i) r.counts[i] = table[i] - before[i];
++    std::memcpy(before, table, sizeof before);
++    std::memcpy(zones, g_zone_ticks, sizeof zones);
++    at = now;
++    vu = vu_now;
++    std::uint64_t which = 0;
++    for (double ms; (ms = gpu_picture_ms(which)) >= 0;) {
++        if (which <= g_from) continue;
++        if (g_group == 1) g_gpu.push_back(ms);
++        else g_gpu_sums[(which - g_from - 1) / g_group] += ms;
++    }
++    ++g_seen;
++    if (g_seen == g_from + 1) {  // this picture is the start of the first one measured
++        g_begin_stamp = now;
++        g_begin = Clock::now();
++        g_measuring = true;
++        return;
++    }
++    if (g_seen <= g_from) return;
++    if (in_row == 0) g_rows.push_back(r);
++    else {
++        auto *to = reinterpret_cast<std::uint64_t *>(&g_rows.back());
++        const auto *more = reinterpret_cast<const std::uint64_t *>(&r);
++        for (std::size_t i = 0; i < sizeof r / sizeof *to; ++i) to[i] += more[i];
++    }
++    if (++in_row < g_group) return;
++    in_row = 0;
++    if (g_rows.size() % 32 == 1) {
++        g_rss_last = resident(), g_vram_last = graphics_memory();
++        g_rss_top = std::max(g_rss_top, g_rss_last), g_vram_top = std::max(g_vram_top, g_vram_last);
++    }
++    if (g_rows.size() >= g_frames) report();
++}
++
++void report() noexcept {
++    if (!g_on || g_rows.empty() || g_written.exchange(true)) return;
++    g_measuring = false;
++    const double seconds = std::chrono::duration<double>(Clock::now() - g_begin).count();
++    const double per_ms = static_cast<double>(stamp() - g_begin_stamp) / (seconds * 1000.0);  // ticks of stamp()
++#ifdef _WIN32
++    const double thread_per_ms = per_ms;
++#else
++    const double thread_per_ms = 1e6;
++#endif
++    std::FILE *f = os::open(g_out.c_str(), "wb");
++    if (!f) {
++        std::fprintf(stderr, "[prof] cannot write the report\n");
++        return;
++    }
++    const double n = static_cast<double>(g_rows.size());
++    std::uint64_t shown = 0;
++    for (const Row &r : g_rows) shown += r.counts[kShown];
++    std::fprintf(f, "{\n  \"format\": 1,\n  \"pictures\": %zu,\n  \"presents_in_a_picture\": %llu,\n  \"first_present\": %llu,\n  \"seconds\": %.3f,\n  \"pictures_per_second\": %.2f,\n  \"shown_per_second\": %.2f,\n", g_rows.size(),
++                 static_cast<unsigned long long>(g_group), static_cast<unsigned long long>(g_from), seconds, n / seconds, static_cast<double>(shown) / seconds);
++    std::fprintf(f, "  \"switches\": {");
++    bool first = true;
++#if !defined(__EMSCRIPTEN__)
++    for (char **e = environ; e && *e; ++e)  // values with a path in them stay out: the file may be shared
++        if ((!std::strncmp(*e, "PS2_", 4) || !std::strncmp(*e, "SS_RENDERER", 11)) && !std::strpbrk(*e, "/\\\"")) {
++            const char *eq = std::strchr(*e, '=');
++            if (!eq) continue;
++            std::fprintf(f, "%s\"%.*s\": \"%s\"", first ? "" : ", ", static_cast<int>(eq - *e), *e, eq + 1);
++            first = false;
++        }
++#endif
++    std::fprintf(f, "},\n  \"ms_per_picture\": {\n");
++    std::vector<double> v(g_rows.size());
++    const auto column = [&](const char *name, double scale, auto get, bool last = false) {
++        for (std::size_t i = 0; i < g_rows.size(); ++i) v[i] = static_cast<double>(get(g_rows[i])) / scale;
++        line(f, name, v, last);
++    };
++    column("picture", per_ms, [](const Row &r) { return r.gap; });
++    column("cpu_emulation_thread", thread_per_ms, [](const Row &r) { return r.threads[0]; });
++    column("cpu_vector_thread", thread_per_ms, [](const Row &r) { return r.threads[1]; });
++    column("cpu_drawing_thread", thread_per_ms, [](const Row &r) { return r.threads[2]; });
++    column("vu1_programs", per_ms, [](const Row &r) { return r.vu; });
++    for (unsigned z = 1; z < kZones; ++z) column((std::string("draw_") + kZoneNames[z]).c_str(), per_ms, [z](const Row &r) { return r.zones[z]; });
++    if (!g_gpu_sums.empty()) g_gpu_sums.erase(std::prev(g_gpu_sums.end()));  // the last one may lack a part
++    for (const auto &[group, ms] : g_gpu_sums) g_gpu.push_back(ms);
++    line(f, "gpu", g_gpu, true);
++    std::fprintf(f, "  },\n  \"per_picture\": {\n");
++    for (unsigned c = 0; c < kCounts; ++c) column(kCountNames[c], 1.0, [c](const Row &r) { return r.counts[c]; }, c + 1 == kCounts);
++    std::fprintf(f, "  },\n  \"memory_mb\": {\"resident\": %.1f, \"resident_top\": %.1f, \"graphics\": %.1f, \"graphics_top\": %.1f},\n", static_cast<double>(g_rss_last) / 1048576.0,
++                 static_cast<double>(g_rss_top) / 1048576.0, static_cast<double>(g_vram_last) / 1048576.0, static_cast<double>(g_vram_top) / 1048576.0);
++    {
++        std::lock_guard hold(g_programs_lock);
++        std::uint64_t all = 0;
++        std::vector<std::pair<std::pair<std::uint64_t, std::uint32_t>, Program>> order(g_programs.begin(), g_programs.end());
++        for (const auto &[k, p] : order) all += p.ticks;
++        std::sort(order.begin(), order.end(), [](const auto &a, const auto &b) { return a.second.ticks > b.second.ticks; });
++        std::fprintf(f, "  \"vu1\": {\"programs\": %zu, \"ms_per_picture\": %.4f, \"top\": [\n", order.size(), static_cast<double>(all) / per_ms / n);
++        const std::size_t rows = std::min<std::size_t>(order.size(), g_level > 1 ? 40 : 10);
++        for (std::size_t i = 0; i < rows; ++i)
++            std::fprintf(f, "    {\"key\": \"%016llX\", \"entry\": \"0x%04X\", \"share\": %.4f, \"calls_per_picture\": %.2f, \"us_per_call\": %.3f}%s\n", static_cast<unsigned long long>(order[i].first.first),
++                         order[i].first.second, all ? static_cast<double>(order[i].second.ticks) / static_cast<double>(all) : 0.0, static_cast<double>(order[i].second.calls) / n,
++                         static_cast<double>(order[i].second.ticks) / per_ms * 1000.0 / static_cast<double>(order[i].second.calls), i + 1 < rows ? "," : "");
++        std::fprintf(f, "  ]}");
++    }
++    if (g_level > 1) {
++        const auto kind = [&](const char *name, const Kind &k) {
++            std::fprintf(f, "    \"%s\": {\"per_picture\": %.2f, \"bytes\": %.0f, \"same_place_same_bytes\": %.4f, \"bytes_seen_before\": %.4f},\n", name, static_cast<double>(k.count) / n,
++                         static_cast<double>(k.bytes) / n, k.count ? static_cast<double>(k.same_place) / static_cast<double>(k.count) : 0.0, k.count ? static_cast<double>(k.seen_before) / static_cast<double>(k.count) : 0.0);
++        };
++        std::fprintf(f, ",\n  \"repeats\": {\n");
++        kind("textures", g_all_uploads);
++        kind("palettes", g_all_palettes);
++        std::fprintf(f, "    \"palette_loads\": {\"per_picture\": %.2f, \"distinct_registers\": %.2f, \"same_as_the_one_before\": %.2f},\n    \"by_size\": [\n", static_cast<double>(g_palette_calls) / n,
++                     static_cast<double>(g_palette_distinct) / n, static_cast<double>(g_palette_same) / n);
++        std::vector<std::pair<std::uint64_t, Kind>> sizes(g_kinds.begin(), g_kinds.end());
++        std::sort(sizes.begin(), sizes.end(), [](const auto &a, const auto &b) { return a.second.bytes > b.second.bytes; });
++        if (sizes.size() > 12) sizes.resize(12);
++        for (std::size_t i = 0; i < sizes.size(); ++i) {
++            const auto &[id, k] = sizes[i];
++            std::fprintf(f, "      {\"format\": \"0x%02X\", \"w\": %u, \"h\": %u, \"per_picture\": %.2f, \"bytes\": %.0f, \"same_place_same_bytes\": %.4f, \"bytes_seen_before\": %.4f}%s\n",
++                         static_cast<unsigned>(id >> 32), static_cast<unsigned>(id >> 16 & 0xFFFF), static_cast<unsigned>(id & 0xFFFF), static_cast<double>(k.count) / n, static_cast<double>(k.bytes) / n,
++                         static_cast<double>(k.same_place) / static_cast<double>(k.count), static_cast<double>(k.seen_before) / static_cast<double>(k.count), i + 1 < sizes.size() ? "," : "");
++        }
++        std::fprintf(f, "    ]\n  },\n  \"card_steps\": {\n    \"per_picture\": {");
++        const auto names = [&](const std::uint64_t *t, unsigned count) {
++            bool one = true;
++            for (unsigned i = 0; i < count; ++i)
++                if (t[i]) std::fprintf(f, "%s\"%s\": %.2f", one ? "" : ", ", kStepNames[i], static_cast<double>(t[i]) / n), one = false;
++        };
++        names(g_step_count, kSteps);
++        std::fprintf(f, "},\n    \"first_on_a_picture\": %.2f,\n    \"back_from_another_picture\": %.2f,\n    \"between_two_passes_on_one_picture\": {", static_cast<double>(g_first_passes) / n,
++                     static_cast<double>(g_other_target) / n);
++        std::vector<std::pair<std::uint32_t, std::uint64_t>> sets(g_between.begin(), g_between.end());
++        std::sort(sets.begin(), sets.end(), [](const auto &a, const auto &b) { return a.second > b.second; });
++        for (std::size_t i = 0; i < sets.size(); ++i) {
++            std::string what;
++            for (unsigned b = 0; b < kSteps; ++b)
++                if (sets[i].first >> b & 1u) what += (what.empty() ? "" : "+") + std::string(kStepNames[b]);
++            std::fprintf(f, "%s\"%s\": %.2f", i ? ", " : "", what.empty() ? "nothing" : what.c_str(), static_cast<double>(sets[i].second) / n);
++        }
++        std::vector<double> t(g_target_counts.begin(), g_target_counts.end()), m(g_most_on_one.begin(), g_most_on_one.end());
++        std::fprintf(f, "},\n    \"targets_per_picture\": %.2f,\n    \"most_passes_on_one_target\": %.2f\n  }", mean(t), mean(m));
++    }
++    std::fprintf(f, "\n}\n");
++    std::fclose(f);
++    std::fprintf(stderr, "[prof] %zu pictures in %.1f s: report written\n", g_rows.size(), seconds);
++}
++
++void upload_begins(std::uint64_t bitbltbuf, std::uint64_t trxpos, std::uint64_t trxreg) noexcept {
++    if (g_level < 2) return;
++    transfer_ends();
++    g_transfer = {bitbltbuf >> 32 & 0x3FFFFFFFull, trxpos >> 32 & 0x07FF07FFull, trxreg & 0x00000FFF00000FFFull, 0, 0, true};
++}
++
++void upload_bytes(const void *data, std::size_t bytes) noexcept {
++    if (g_level < 2) return;
++    if (!g_transfer.bytes) g_transfer.event = g_event;  // the message with the texture, not the one with the registers
++    g_transfer.hash = mix_bytes(g_transfer.hash, static_cast<const std::uint8_t *>(data), bytes);
++    g_transfer.bytes += bytes;
++}
++
++void palette(std::uint64_t tex0, std::uint64_t texclut) noexcept {
++    if (g_level < 2) return;
++    transfer_ends();
++    if (g_seen_list) g_seen_list->push_back({gs::trace_file::Seen::Palette, g_event, 0, 0, tex0 >> 37 << 37 | (tex0 >> 20 & 0x3Fu), texclut});
++    if (!g_measuring) return;
++    static std::uint64_t last = 0;
++    const std::uint64_t id = (tex0 >> 37) * 0x9E3779B97F4A7C15ull ^ texclut;  // CBP, CPSM, CSM, CSA and CLD
++    ++g_palette_calls;
++    g_palette_same += id == last;
++    last = id;
++    std::uint64_t &seen = g_palette_seen[id];
++    g_palette_distinct += seen != g_seen;
++    seen = g_seen;
++}
++
++void card_step(unsigned kind, const void *target, std::uint32_t event) noexcept {
++    if (g_level < 2) return;
++    if (g_seen_list) g_seen_list->push_back({gs::trace_file::Seen::Step, event, std::min(kind, kCardSteps - 1), 0, reinterpret_cast<std::uintptr_t>(target), 0});
++    g_steps.push_back({std::min(kind, kCardSteps - 1), target});
++}
++
++void compute_command(unsigned pipeline, std::uint32_t event) noexcept {
++    if (g_seen_list) g_seen_list->push_back({gs::trace_file::Seen::Step, event, std::min(kCardSteps + pipeline, kSteps - 2), 0, 0, 0});
++    if (g_level > 1) g_steps.push_back({std::min(kCardSteps + pipeline, kSteps - 2), nullptr});
++}
++
++void submit_ends() noexcept {
++    if (g_seen_list) g_seen_list->push_back({gs::trace_file::Seen::Step, g_event, kSteps - 1, 0, 0, 0});
++    if (g_level > 1) g_steps.push_back({kSteps - 1, nullptr});
++}
++
++const char *step_name(unsigned step) { return step < kSteps ? kStepNames[step] : "?"; }
++
++void render_pass(const void *colour, const void *depth) noexcept {
++    if (!g_on) return;
++    g_counts[kRenderPasses].fetch_add(1, std::memory_order_relaxed);
++    if (g_level > 1) ++g_pass_targets[colour ? colour : depth];
++}
++
++}  // namespace ps2::prof
+diff --git a/runtime/src/prof.hpp b/runtime/src/prof.hpp
+new file mode 100644
+--- /dev/null
++++ b/runtime/src/prof.hpp
+@@ -0,0 +1,84 @@
++#pragma once
++// SS_PROF_COARSE=1: how long each part of a picture takes, as one short JSON file. 2 adds what the uploads repeat and why render passes end.
++//   SS_PROF_OUT=<file>    where it goes (ss_prof.json by default)
++//   SS_PROF_GROUP=<n>     presents in one picture of the table (1 by default). The console presents 50 times a second and a fight draws 25: 2 there
++//   SS_PROF_FROM=<n>      presents left out at the start (120 by default)
++//   SS_PROF_FRAMES=<n>    pictures measured; the file is written when they are done (1500 by default), or when the program ends
++// Off, each place that is measured costs one test of a bool; nothing is allocated and no clock is read.
++#include "ps2/gs_trace.hpp"
++
++#include <cstddef>
++#include <cstdint>
++#include <string>
++#include <utility>
++#include <vector>
++
++namespace ps2::prof {
++
++extern bool g_on;    // SS_PROF_COARSE is set and not 0
++extern int g_level;  // its number
++inline bool on() { return g_on; }
++extern std::uint32_t g_event;  // ss_gs_replay: the message of the trace the drawing thread works on; what waits to be drawn keeps the number of the one that asked for it
++extern std::vector<gs::trace_file::Seen> *g_seen_list;  // ss_gs_replay --inspect, with level 2: what the calls below were told, in order
++
++enum class Who : unsigned { Emulation, Vector, Draw, Count };
++
++// The time of the drawing thread, by what it does. A zone inside another one stops the outer one: the times add up.
++enum Zone : unsigned { kOther, kUpload, kPalette, kCopy, kReadback, kBatch, kEncode, kZones };
++
++// Counted since the start; the report takes the difference of two pictures.
++enum Count : unsigned {
++    kUploads, kUploadBytes, kPalettes, kCopies, kCopyPixels, kReadbacks, kReadbackBytes, kReadbackWaits,
++    kCardBatches, kPainterBatches, kShapes, kRenderPasses, kDrawCalls, kRuns, kComputePasses, kDispatches, kSubmits, kSentBytes,
++    kLoads, kLoadPixels, kStores, kStorePixels, kShadowCopies, kTexAsked, kTexHits, kTexDecoded, kTexWords, kShown, kMatched, kMatchUs, kReplayUs, kCounts
++};
++
++void read_switches();   // at the start of main(), after the switches are in the environment
++void enter_thread(Who who);  // the calling thread is this one from now on
++void picture() noexcept;         // the drawing thread, once per picture of the game
++void report() noexcept;          // writes the file, once (nothing when it was written or nothing was measured)
++void add(Count what, std::uint64_t n) noexcept;
++void pairing(std::uint32_t primitives, double ms) noexcept;  // PS2_INTERP_FPS: a pair of pictures was matched (on threads of its own)
++void replayed(double ms) noexcept;                           // a picture between two of the game's was made
++
++std::uint64_t stamp();  // ticks of a clock that never changes its rate
++void enter(Zone zone, Zone &before, std::uint64_t &from) noexcept;
++void leave(Zone before) noexcept;
++
++struct Scope {
++    explicit Scope(Zone zone) : live(g_on) {
++        if (live) [[unlikely]] enter(zone, before, from);
++    }
++    ~Scope() {
++        if (live) [[unlikely]] leave(before);
++    }
++    Scope(const Scope &) = delete;
++    Scope &operator=(const Scope &) = delete;
++    bool live;
++    Zone before = kOther;
++    std::uint64_t from = 0;
++};
++
++// The programs of the second vector unit: vu_micro.cpp times every call of them while this is on.
++bool vu_timed() noexcept;        // PS2_VU_TIME or this profiler
++void vu_program(std::uint64_t key, std::uint32_t entry, std::uint64_t ticks) noexcept;
++
++// Level 2. An upload as the game asked for it (the registers) and its bytes; the palettes; the card's steps in the order they are encoded.
++void upload_begins(std::uint64_t bitbltbuf, std::uint64_t trxpos, std::uint64_t trxreg) noexcept;
++void upload_bytes(const void *data, std::size_t bytes) noexcept;
++void palette(std::uint64_t tex0, std::uint64_t texclut) noexcept;
++void card_step(unsigned kind, const void *target, std::uint32_t event) noexcept;  // hwdraw.cpp, LOp::Kind
++void compute_command(unsigned pipeline, std::uint32_t event) noexcept;  // gpu.cpp, Pipeline: a command encoded between the card's steps
++void submit_ends() noexcept;
++const char *step_name(unsigned step);
++void render_pass(const void *colour, const void *depth) noexcept;
++
++// What gpu.cpp and hwdraw.cpp count on their own, added to the table when a picture ends.
++void gpu_counts(std::uint64_t *table);
++void card_counts(std::uint64_t *table);
++std::vector<std::pair<std::string, std::uint64_t>> counts_now();  // the whole table, by name
++std::vector<double> take_gpu_ms();                                // the times of the graphics chip so far; the list starts again
++std::uint64_t graphics_memory();
++double gpu_picture_ms(std::uint64_t &which);  // gpu_clock.cpp: what the graphics chip took for a picture a few back and its number from 0, less than 0 when it is not known
++
++}  // namespace ps2::prof
+diff --git a/runtime/src/system.cpp b/runtime/src/system.cpp
+--- a/runtime/src/system.cpp
++++ b/runtime/src/system.cpp
+@@ -2,8 +2,11 @@
+ #include "gs/gif.hpp"
+ #include "vif.hpp"
+ #include "vu_micro.hpp"
++#include "gs/backend.hpp"
+ #include "gs/gs.hpp"
+ #include "gs/queue.hpp"
++#include "prof.hpp"
++#include "ps2/gs_replay.hpp"
+ #include "hw.hpp"
+ #include "gs/gpu/hwdraw.hpp"
+ #ifdef PS2_GPU
+@@ -811,6 +814,7 @@ std::string quick_newest_state() { return {}; }
+ #endif
+ 
+ std::uint64_t frame_count() { return g_frames; }
++void set_frame_count(std::uint64_t frame) { g_frames = frame; }
+ 
+ bool load_elf(const std::string &path, std::uint32_t &entry) {
+     std::ifstream file(os::path(path), std::ios::binary);
+@@ -1045,6 +1049,7 @@ void core_sample(Who who) {
+ 
+ int run() {
+     crash::enter_thread(crash::Thread::Game);
++    prof::enter_thread(prof::Who::Emulation);
+     thread_tune(Who::Emulation);
+     Cpu &c = g_cpu;
+     const std::uint64_t started_at = now();  // for the share of waiting loops skipped (hw.cpp)
+@@ -1130,6 +1135,8 @@ void read_switches() {
+     kernel::g_trace_irq = std::getenv("PS2_TRACE_INTC") != nullptr;  // PS2_TRACE_INTC=1: the interrupt trace
+     read_dispatch_switches();                                          // PS2_INTERP_RANGE
+     gs::gpu::hw::read_switches();                                      // PS2_GPU_HW_MEMLOG
++    gs::backend::read_switches();                                      // SS_RENDERER
++    prof::read_switches();                                             // SS_PROF_COARSE
+ }
+ void init_graphics() { gs::init(); }
+ void start_render_thread() { gs::start_thread(); }
+@@ -1155,6 +1162,7 @@ void run_vu_thread() {
+     gs::queue::role() = gs::queue::Role::Vu;
+     gs::queue::Ring &in = gs::queue::vu();
+     crash::enter_thread(crash::Thread::VectorUnit);
++    prof::enter_thread(prof::Who::Vector);
+     thread_tune(Who::Vu);
+ #if defined(__aarch64__) && PS2_VU_DAZ
+     const vuops::VuFlush flush;  // for as long as the thread lives (vu_ops.hpp)
+@@ -1248,6 +1256,7 @@ Rendered render_pending(bool surface, const std::function<void(const std::uint32
+     if (!tuned) {
+         tuned = true;
+         crash::enter_thread(crash::Thread::Gpu);
++        prof::enter_thread(prof::Who::Draw);
+         thread_tune(Who::Render);
+     }
+     core_sample(Who::Render);
+diff --git a/runtime/src/texture_mods.cpp b/runtime/src/texture_mods.cpp
+--- a/runtime/src/texture_mods.cpp
++++ b/runtime/src/texture_mods.cpp
+@@ -1,4 +1,5 @@
+ #include "ps2/texture_mods.hpp"
++#include "ps2/os.hpp"
+ 
+ #include <algorithm>
+ #include <array>
+@@ -191,7 +192,20 @@ std::uint64_t bytes(const void *data, std::size_t size) {
+     return (h ^ (h >> 32)) | 1;
+ }
+ 
+-void set(std::vector<Picture> pictures) { g_list = std::move(pictures); }
++void set(std::vector<Picture> pictures) {
++    g_list = std::move(pictures);
++    const std::string to = os::env("SS_TEXTURE_MODS_OUT");  // the list as a text, for ss_gs_replay --texture-mods: a trace holds no mods
++    if (to.empty()) return;
++    std::ofstream out(std::filesystem::path(std::u8string(to.begin(), to.end())), std::ios::binary);
++    for (const Picture &p : g_list) out << p.kind << ' ' << p.w << ' ' << p.h << ' ' << p.png_w << ' ' << p.png_h << ' ' << p.pixels << ' ' << p.palette << ' ' << p.file << '\n';
++}
++bool read_list(const std::string &file) {
++    std::ifstream in(std::filesystem::path(std::u8string(file.begin(), file.end())), std::ios::binary);
++    std::vector<Picture> pictures;
++    for (Picture p; in >> p.kind >> p.w >> p.h >> p.png_w >> p.png_h >> p.pixels >> p.palette && std::getline(in >> std::ws, p.file);) pictures.push_back(p);
++    g_list = std::move(pictures);
++    return !g_list.empty();
++}
+ const std::vector<Picture> &list() { return g_list; }
+ 
+ // words: one per pixel, red in the low byte, alpha in the GS scale (0x80 is opaque). file is a UTF-8 path.
+diff --git a/runtime/src/vif.cpp b/runtime/src/vif.cpp
+--- a/runtime/src/vif.cpp
++++ b/runtime/src/vif.cpp
+@@ -1211,6 +1211,7 @@ void write(int unit, std::uint32_t reg, std::uint32_t value) {
+ }
+ 
+ void flush(int unit) { flush_vu(unit); }
++bool start_waits() { return state(1).vu_pending; }
+ 
+ void idle_split() {
+     if (split(1)) flush_vu(1);
+diff --git a/runtime/src/vif.hpp b/runtime/src/vif.hpp
+--- a/runtime/src/vif.hpp
++++ b/runtime/src/vif.hpp
+@@ -28,6 +28,7 @@ void transfer_words(int unit, const std::uint32_t *words, std::uint32_t count);
+ // the DMA copies them as always.
+ bool transfer_trip(int unit, const std::uint8_t *data, std::uint32_t qwc, const gs::TripTicket &ticket);
+ bool stalled(int unit);
++bool start_waits();  // a program asked for on VU1 waits for the UNPACKs behind its MSCAL (the emulation thread's view; only a trace asks)
+ std::uint32_t read(int unit, std::uint32_t reg);
+ void write(int unit, std::uint32_t reg, std::uint32_t value);
+ void flush(int unit);
+diff --git a/runtime/src/vu_micro.cpp b/runtime/src/vu_micro.cpp
+--- a/runtime/src/vu_micro.cpp
++++ b/runtime/src/vu_micro.cpp
+@@ -1,11 +1,13 @@
+ #include "vu_native.hpp"
+ #include "vu_micro.hpp"
+ 
++#include "gs/capture.hpp"
+ #include "gs/gif.hpp"
+ #include "gs/queue.hpp"
+ #include "vif.hpp"
+ #include "vu_jit_web.hpp"
+ #include "hw.hpp"
++#include "prof.hpp"
+ #include "ps2/fpu.hpp"
+ #include "ps2/os.hpp"
+ #include "ps2/system.hpp"
+@@ -1184,7 +1186,7 @@ void interpret(int unit, std::uint32_t pc) {
+     // what run_entry and lookup would do for it, without their set-up. Anything else (a new program, a changed code memory, a program
+     // that is not compiled) takes the long way.
+     static const bool plain = std::getenv("PS2_VU_INTERPRET") == nullptr && std::getenv("PS2_VU_COUNT") == nullptr && std::getenv("PS2_VU_CHECK") == nullptr &&
+-                              std::getenv("PS2_VU_TIME") == nullptr && std::getenv("PS2_TRACE_VU1RUN") == nullptr && jit::mode() == 0 &&
++                              !prof::vu_timed() && std::getenv("PS2_TRACE_VU1RUN") == nullptr && jit::mode() == 0 &&
+                               !native::checking();
+     static const bool direct = native::on();  // PS2_NATIVE_VIF: asked here too, or only the long way would have it
+     for (;;) {
+@@ -1258,7 +1260,15 @@ void time_report() {
+                      static_cast<unsigned long long>(sorted[i].second.ticks / std::max<std::uint64_t>(1, sorted[i].second.calls)));
+ }
+ 
++[[gnu::noinline]] std::uint64_t time_begins(std::uint64_t key) noexcept {
++    gs::capture::mark_program(key);
++    return time_stamp();
++}
++
+ void time_note(std::uint64_t key, std::uint64_t ticks) {
++    if (prof::on()) return prof::vu_program(key, g_vu1_entry, ticks);
++    static const bool wanted = std::getenv("PS2_VU_TIME") != nullptr;
++    if (!wanted) return;  // timed only because a trace is written
+     static const bool registered = (std::atexit(time_report), time_start() = std::chrono::steady_clock::now(), time_first_stamp() = time_stamp(), true);
+     (void)registered;
+     TimeRow &row = time_rows()[key];
+@@ -1333,7 +1343,7 @@ void run_entry(int unit, std::uint32_t pc) {
+                 if (escape >= 0) interpret(1, static_cast<std::uint32_t>(escape));
+                 return;
+             }
+-            static const bool timed = std::getenv("PS2_VU_TIME") != nullptr;
++            static const bool timed = prof::vu_timed();
+             static const bool direct = native::on();
+             if (direct && native::known(g_entries[(pc & 16383u) >> 3].key) && !harness::active()) {
+                 const std::uint64_t key = g_entries[(pc & 16383u) >> 3].key;
+@@ -1341,14 +1351,14 @@ void run_entry(int unit, std::uint32_t pc) {
+                     native::check(key, g_vu1, g_vu1_mem, g_top, fn);
+                     return;
+                 }
+-                const std::uint64_t t0 = timed ? time_stamp() : 0;
++                const std::uint64_t t0 = timed ? time_begins(key) : 0;
+                 if (native::run(key, g_vu1, g_vu1_mem, g_top, pc & 16383u)) {
+                     if (timed) time_note(key, time_stamp() - t0);
+                     return;
+                 }
+             }
+             if (timed) {
+-                const std::uint64_t t0 = time_stamp();
++                const std::uint64_t t0 = time_begins(g_entries[(pc & 16383u) >> 3].key);
+                 fn(g_vu1, g_vu1_mem);
+                 time_note(g_entries[(pc & 16383u) >> 3].key, time_stamp() - t0);
+                 return;

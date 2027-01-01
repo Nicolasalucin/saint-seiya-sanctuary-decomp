@@ -19,7 +19,7 @@ constexpr std::uint32_t kRamSize = 0x02000000u;
 std::vector<std::uint8_t> g_memory(kRamSize);
 std::uint8_t *const g_ram = g_memory.data();
 std::atomic<float> g_picture_aspect{0.0f};
-std::atomic<bool> g_picture_fill{true};
+std::atomic<bool> g_picture_fill{true}, g_picture_room{false};
 std::uint64_t g_frame = 100;
 std::uint64_t frames_run() { return g_frame; }
 
@@ -230,6 +230,26 @@ int main() {
     }
     mode(15);
     CHECK(same(mesh(8, 112, 9, 301), 70, 148, 9, 301, 0, 1) && g_copies.empty());
+
+    // Lugar para la franja de la musica: en la seleccion de escenario, lo de la mitad de abajo sube 32 pixeles, sin cambiar de tamaño ni de X. Lo de arriba y lo que va de arriba a abajo, no.
+    mode(aspect::kSelect);
+    constexpr std::uint32_t kTasks = 0x240000u, kNode = 0x240100u, kTask = 0x240200u;
+    store(aspect::kTaskLists, kTasks), store(kTasks, kTasks + 32), store(kTasks + 32 + 16, kNode), store(kNode + 4, kNode + 32), store(kNode + 12, kTask), store(kTask + 36, 0x123456u);
+    store(kNode + 32 + 4, kTasks + 32 + 12), store(kNode + 32 + 12, kTask + 64);
+    const auto stage = [&](bool on) { store(kTask + 64 + 36, on ? aspect::kStageSelection : 0u); };
+    for (const float shape : {16.0f / 9.0f, 4.0f / 3.0f, 0.0f}) {
+        g_picture_aspect = shape;
+        const double left = shape > 1.5f ? 208 : 192, right = shape > 1.5f ? 304 : 320;
+        for (const bool room : {false, true})
+            for (const bool on : {false, true}) {
+                g_picture_room = room, stage(on);
+                const double up = room && on ? 32 : 0;
+                CHECK(same(textured(192, 320, 400, 480), left, right, 400 - up, 480 - up) && same(textured(192, 320, 50, 90), left, right, 50, 90) && same(textured(192, 320, 200, 250), left, right, 200, 250));
+                CHECK(same(flat(192, 320, 440, 450), left, right, 440 - up, 450 - up));
+                CHECK(textured(0, 512, 0, 512).top == (shape > 1.5f ? textured(0, 512, 0, 512).top : 0));
+            }
+    }
+    g_picture_room = false, stage(false), g_picture_aspect = 16.0f / 9.0f;
 
     // Titulo: los personajes se reparten; el que toca un borde lo sigue tocando. Sin fondo en el mismo fotograma, es interfaz.
     mode(8);

@@ -357,6 +357,8 @@ def main():
         body = ''.join(outs[p])
         if p:
             body += '\n' + '}\n' * depth_at_tail
+        # A call from a coroutine to a fixed function: INVOKE (overrides.cpp) is the same text on a PC and the short way in on 32-bit ARM.
+        body = re.sub(r'\bg\.invoke\((fn::\w+), ', r'g.INVOKE(\1) ', body)
         with open(os.path.join(outdir, name), 'w', encoding='utf-8', newline='\n') as f:
             f.write('// Generado por split_overrides.py desde overrides.cpp: no editar.\n' + body)
     print(f'{len(heavy)} funciones pesadas en {nparts} unidades; espacios abiertos al final de la zona pesada: {depth_at_tail}')

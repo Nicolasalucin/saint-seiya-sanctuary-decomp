@@ -1,0 +1,11 @@
+Mapas de material: hasta tres imágenes .png al lado de la que el juego usa, con el mismo nombre y un final.
+
+  AFS/IMAGEN_m.png   metal: blanco = metal pulido, negro = tela, piel o piedra. Solo se mira el rojo.
+  AFS/IMAGEN_r.png   aspereza: negro = espejo, blanco = mate. Solo se mira el rojo.
+  AFS/IMAGEN_e.png   luz propia: el color que brilla aunque esté a oscuras. Negro = nada.
+
+Lo transparente no dice nada: ahí queda como está. La imagen de siempre (AFS/IMAGEN.png) es opcional: los mapas también van sobre la del juego.
+Para saber los nombres: saintseiya.exe --export-mod-base
+
+Se ven con --renderer=native, Vulkan o Direct3D 12 y el brillo de armaduras prendido. _m y _r valen en lo que tiene luz (los luchadores y sus
+armaduras); _e vale en todo. En los demás casos no se cargan y el resto del mod se usa igual.

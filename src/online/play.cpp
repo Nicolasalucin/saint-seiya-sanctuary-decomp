@@ -13,6 +13,7 @@
 #include <charconv>
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <iterator>
@@ -27,7 +28,7 @@ using ps2online::Key;
 
 namespace {
 
-constexpr std::uint64_t kProtocol = 3;              // sube cuando cambia algo que hace distinta la pelea: el estado comun, los paquetes, el runtime
+constexpr std::uint64_t kProtocol = 4;              // sube cuando cambia algo que hace distinta la pelea: el estado comun, los paquetes, el runtime
 constexpr std::uint64_t kClock = 1104537600;        // 2005-01-01: la hora que ve el juego
 constexpr std::uint64_t kStartFrame = 3900;         // ya en la seleccion de personaje
 constexpr const char *kOwnCode = "own_code.txt";    // el codigo de la ultima sala propia que se copio: JOIN no lo ofrece, tampoco al abrir el juego de nuevo
@@ -116,7 +117,7 @@ std::uint32_t word(std::uint32_t at) {
 std::uint32_t mode() { return word(word(word(word(0x4EE014) + 24) + 4) + 60); }
 
 // Las reglas de la sala: el aspecto, que decide que luchadores y piezas se calculan.
-std::uint32_t picture_rules() { return (std::bit_cast<std::uint32_t>(ps2::g_picture_aspect.load()) & ~1u) | (ps2::g_picture_fill ? 1u : 0u); }
+std::uint32_t picture_rules() { return (std::bit_cast<std::uint32_t>(ps2::g_picture_aspect.load()) & ~3u) | (ps2::g_picture_fill ? 1u : 0u) | (ps2::g_picture_room ? 2u : 0u); }
 
 }  // namespace
 
@@ -563,7 +564,9 @@ void Play::start(Intent intent) {
     write(folder() / "progress.txt", "0", 1);
     std::string mods;
     for (const std::string &name : options_.mods) mods += (mods.empty() ? "" : ",") + name;
-    if (!child_.start({"--headless", "--online-prepare", assets::utf8(folder()), "--assets", assets::utf8(options_.assets), "--saves", assets::utf8(folder() / "run"), "--mods", mods}))
+    std::vector<std::string> arguments{"--headless", "--online-prepare", assets::utf8(folder()), "--assets", assets::utf8(options_.assets), "--saves", assets::utf8(folder() / "run"), "--mods", mods};
+    if (const char *drawer = std::getenv("SS_RENDERER"); drawer && *drawer) arguments.push_back(std::string("--renderer=") + drawer);  // en el telefono el auxiliar no hereda el entorno
+    if (!child_.start(arguments))
         return stop("CANNOT PREPARE");
     std::fprintf(stderr, "[online] preparando el estado comun %s\n", assets::utf8(folder().filename()).c_str());
     stage_ = Stage::preparing;
@@ -830,6 +833,7 @@ bool Play::pads(const netplay::Pad &local, netplay::Pad (&pads)[2]) {
         std::fprintf(stderr, "[online] cuadro %u: %s\n", frame_, hex(all).c_str());
         session_->digest(frame_, all);
     } else if (frame_ % kDigestEvery == 0) session_->digest(frame_, netplay::quick_digest());
+    pressed_ = own.buttons;
     own.covered = netplay::flares_covered();
     session_->press(frame_, own);
     session_->poll(now);
@@ -870,13 +874,13 @@ void Play::enter() {
     if (!netplay::keep(own_, true)) return;  // pads() lo pide otra vez
     if (!netplay::lend_card(&card_)) return stop("MEMORY CARD ERROR");
     own_epoch_ = std::exchange(ps2::g_options.rtc_epoch, kClock);
-    own_aspect_ = ps2::g_picture_aspect, own_fill_ = ps2::g_picture_fill;
+    own_aspect_ = ps2::g_picture_aspect, own_fill_ = ps2::g_picture_fill, own_room_ = ps2::g_picture_room;
     own_sixty_ = std::exchange(ps2::g_options.sixty, true);  // el estado comun se arma a 50; el juego cuenta el tiempo con los cuadros de cada momento
     in_match_ = true;
     netplay::together(true);  // cada placa redondea y contesta a su manera: el juego tiene que leer lo mismo en las dos maquinas
     const std::uint32_t r = session_->terms().rules;
-    ps2::g_picture_aspect = std::bit_cast<float>(r & ~1u);
-    ps2::g_picture_fill = (r & 1u) != 0;
+    ps2::g_picture_aspect = std::bit_cast<float>(r & ~3u);
+    ps2::g_picture_fill = (r & 1u) != 0, ps2::g_picture_room = (r & 2u) != 0;
     ps2online::g_plain = true;
     ps2online::g_team = match_rules_.team, ps2online::g_revives = match_rules_.revives;
     for (auto &side : ps2online::g_picks)
@@ -907,7 +911,7 @@ void Play::leave() {
         for (auto &pick : side) pick = kNoPick;
     netplay::lend_card(nullptr);
     ps2::g_options.rtc_epoch = own_epoch_;
-    ps2::g_picture_aspect = own_aspect_, ps2::g_picture_fill = own_fill_;
+    ps2::g_picture_aspect = own_aspect_, ps2::g_picture_fill = own_fill_, ps2::g_picture_room = own_room_;
     ps2::g_options.sixty = own_sixty_;
     std::vector<std::uint8_t>().swap(own_);
     in_match_ = false;

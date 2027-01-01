@@ -239,12 +239,14 @@ struct App {
     Options options, saved;
     std::vector<std::string> folders;
     ModList mods;
+    std::string advice;  // lo que el juego dice de la última pelea (saves/ahorro.txt)
     std::string notice;  // un aviso bajo las pestañas (por ejemplo, al volver del juego con un error)
     std::string capturing;  // botón esperando una tecla
     std::string key_message;
 
     void load() {
         options = saved = read_options(read_text(ini_path(home)));
+        advice = read_text(home / "saves" / "ahorro.txt");
         folders = mod_folders(home);
         mods = read_mods(home, options);
     }
@@ -419,6 +421,8 @@ void draw_installing(App &app) {
 void tab_video(App &app, float right) {
     Options &o = app.options;
     const float cw = 380, cx = right - cw;
+    if (const Advice a = read_advice(app.advice, o.saving); !a.saving.empty())
+        ImGui::TextColored(kGold, "La última pelea se vio a unas %d imágenes por segundo: probá Ahorro %s.", a.pictures, a.saving == "medio" ? "Medio" : "Máximo");
     int mode = o.fullscreen ? 1 : 0;
     row_label("Modo");
     ImGui::SameLine(cx);
@@ -439,20 +443,46 @@ void tab_video(App &app, float right) {
     row_label("Velocidad");
     ImGui::SameLine(cx);
     if (segmented("velocidad", speed, {"50 FPS Original", "60 FPS"}, cw)) o.sixty = speed == 1;
+    // MOD-HOOK: las imagenes por segundo que se buscan; valores, etiquetas y lo que acepta read_options van juntos.
+    static const char *const kGoals[] = {"auto", "60", "50", "25"};
+    int goal = o.goal == kGoals[1] ? 1 : o.goal == kGoals[2] ? 2 : o.goal == kGoals[3] ? 3 : 0;
+    row_label("FPS objetivo");
+    ImGui::SameLine(cx);
+    if (segmented("objetivo", goal, {"Auto", "60", "50", "25"}, cw)) o.goal = kGoals[goal];
     // MOD-HOOK: renderizadores ofrecidos; valores, etiquetas, el tope 6 del bucle y lo que acepta read_options van juntos.
-    static const char *const kRenderers[] ={"auto", "vulkan", "dx12", "opengl", "gdi", "gl1"};
+    static const char *const kRenderers[] = {"auto", "vulkan", "dx12", "opengl", "gl2", "gl1"};
     int renderer = 0;
     for (int i = 0; i < 6; ++i)
         if (o.renderer == kRenderers[i]) renderer = i;
     row_label("Renderizador");
     ImGui::SameLine(cx);
-    if (segmented("graficos", renderer, {"Auto", "Vulkan", "DX12", "GL 3.3", "GDI", "GL 1.1"}, cw)) o.renderer = kRenderers[renderer];
+    if (segmented("graficos", renderer, {"Auto", "Vulkan", "DX12", "GL 3.3", "GL 2.1", "GL 1.1"}, cw)) o.renderer = kRenderers[renderer];
+    // MOD-HOOK: pasos del juego por segundo; valores, etiquetas y lo que acepta read_options van juntos.
+    static const char *const kSteps[] = {"auto", "50", "60"};
+    int steps = o.steps == kSteps[1] ? 1 : o.steps == kSteps[2] ? 2 : 0;
+    row_label("Pasos por segundo");
+    ImGui::SameLine(cx);
+    if (segmented("frecuencia", steps, {"Auto", "50 (Europa)", "60 (Japón)"}, cw)) o.steps = kSteps[steps];
+    // MOD-HOOK: el ahorro para una PC vieja; valores, etiquetas y lo que acepta read_options van juntos.
+    static const char *const kSavings[] = {"auto", "no", "medio", "maximo"};
+    int saving = o.saving == kSavings[1] ? 1 : o.saving == kSavings[2] ? 2 : o.saving == kSavings[3] ? 3 : 0;
+    row_label("Ahorro (PC vieja)");
+    ImGui::SameLine(cx);
+    if (segmented("ahorro", saving, {"Auto", "No", "Medio", "Máximo"}, cw)) o.saving = kSavings[saving];
+    // MOD-HOOK: cuantas particulas se dibujan; valores, etiquetas y lo que acepta read_options van juntos.
+    static const char *const kParticles[] = {"auto", "todas", "menos", "pocas"};
+    int particles = o.particles == kParticles[1] ? 1 : o.particles == kParticles[2] ? 2 : o.particles == kParticles[3] ? 3 : 0;
+    row_label("Partículas");
+    ImGui::SameLine(cx);
+    if (segmented("particulas", particles, {"Auto", "Todas", "Menos", "Pocas"}, cw)) o.particles = kParticles[particles];
     ImGui::Separator();
     toggle_row("Mostrar contador de FPS", nullptr, o.fps_counter, right);
-    toggle_row("Particulas livianas", "Menos polvo y escombros en pantalla (--light-particles): mas imagenes por segundo en placas de video viejas.", o.light_particles, right);
+    toggle_row("Saltear imágenes si la PC no llega", nullptr, o.skip_pictures, right);
     ImGui::Dummy(ImVec2(0, 4));
-    ImGui::TextColored(kDim, "La resolución alta pide una placa de video más potente. En el juego: F11 pantalla completa, F10 aspecto.");
-    ImGui::TextColored(kDim, "Renderizador Auto: Direct3D 12 o Vulkan y, si la placa no sirve, OpenGL 3.3 (dibujo por software, más lento). GDI: dibujo por software mostrado con Windows GDI, para placas sin OpenGL 3.3. OpenGL 1.1: experimental, para placas muy viejas.");
+    ImGui::TextColored(kDim, "Más resolución pide más placa; menos partículas, menos trabajo. En el juego: F11 pantalla completa, F10 aspecto.");
+    ImGui::TextColored(kDim, "Renderizador Auto: Vulkan o Direct3D 12; si la placa no los tiene, OpenGL 3.3, 2.1 o 1.1 (PS2 fiel).");
+    ImGui::TextColored(kDim, "Pasos Auto: 60 con Vulkan o Direct3D 12, 50 con OpenGL. La velocidad es la misma; con 60 responde antes.");
+    ImGui::TextColored(kDim, "Ahorro (con OpenGL): Medio achica la imagen a 3/4; Máximo, a la mitad y busca 25 por segundo. Los dos bajan las partículas.");
 }
 
 void tab_look(App &app, float right) {
@@ -467,30 +497,34 @@ void tab_look(App &app, float right) {
         ImGui::SliderInt(id, &value, 0, 100, "%d %%", ImGuiSliderFlags_AlwaysClamp);
         ImGui::EndDisabled();
     };
-    ImGui::BeginDisabled(!by_card);
+    const bool plainly = o.renderer == "opengl" || o.renderer == "gl2" || o.renderer == "gl1";  // daño y sangre en su versión económica; sin brillo
+    ImGui::BeginDisabled(!by_card && !plainly);
     int look = faithful(o) ? 0 : 1;
     row_label("Aspecto");
     ImGui::SameLine(cx);
     if (segmented("aspecto_armaduras", look, {"PS2 fiel", "Mejorado"}, cw)) choose_look(o, look == 1);
     ImGui::PushTextWrapPos(right);
     ImGui::TextColored(kGold, "Al cambiar el aspecto, también para volver a «PS2 fiel», cerrá el juego y volvé a abrirlo.");
-    // La memoria se midió en F-0268; el motor dibuja las armaduras en la placa solo a 1x (F-0262).
-    ImGui::TextColored(kDim, "%s", by_card ? "Mejorado usa 160 a 242 MB más de memoria de video en peleas de dorados (ojo con placas integradas) y queda en 1x." : "Mejorado necesita Vulkan o Direct3D 12.");
+    ImGui::TextColored(kDim, "%s", by_card ? "Vale con cualquier resolución interna." : plainly ? "Con OpenGL, daño y sangre en versión económica y sin brillo." : "Mejorado necesita Vulkan o Direct3D 12.");
     ImGui::PopTextWrapPos();
     ImGui::Separator();
+    ImGui::BeginDisabled(!by_card);
     toggle_row("Brillo de las armaduras", nullptr, o.armor_sheen, right);
     percent_row("Intensidad del brillo", "##brillo", o.sheen_percent, o.armor_sheen);
+    ImGui::EndDisabled();
     toggle_row("Daño de las armaduras", "Desgaste, grietas, marcas de los golpes y pedazos que se sueltan.", o.armor_damage, right);
     percent_row("Intensidad del daño", "##danio", o.damage_percent, o.armor_damage);
-    toggle_row("Sangre en los ataques que hacen sangrar", nullptr, o.blood, right);
-    ImGui::Separator();
     ImGui::BeginDisabled(faithful(o));
-    toggle_row("Mezcla en placa (experimental)", nullptr, o.card_mix, right);
-    ImGui::EndDisabled();
-    // Medido en F-0271: con menos de tres imágenes por cada una del juego (60 FPS) el motor no la usa.
+    row_label("Sangre");
+    ImGui::SameLine(cx);
+    segmented("sangre", o.blood, {"No", "Sutil", "Intensa"}, cw);
     ImGui::PushTextWrapPos(right);
-    ImGui::TextColored(kGold, "Solo con Mejorado a 120 FPS (en el juego, F7). Usa hasta ~1,8 GB de memoria de video en peleas de dorados. Reabrí el juego.");
+    ImGui::TextColored(kDim, "Heridas y gotas de sangre en los golpes fuertes, el Big Bang Attack y cuando la armadura está rota.");
     ImGui::PopTextWrapPos();
+    ImGui::EndDisabled();
+    ImGui::BeginDisabled(!by_card || !o.armor_sheen);
+    toggle_row("Colores del Big Bang Attack", "La luz de cada ataque con el color de su personaje. Va con el brillo.", o.bba_colors, right);
+    ImGui::EndDisabled();
     ImGui::EndDisabled();
 }
 
@@ -729,6 +763,14 @@ int main(int argc, char **argv) {
         return 1;
     }
     SDL_SetWindowMinimumSize(window, 820, 580);
+    SDL_Rect room{};  // en una pantalla chica, que entre entera: abajo esta el boton de jugar
+    int top = 0, left = 0, bottom = 0, right = 0;
+    SDL_GetWindowBordersSize(window, &top, &left, &bottom, &right);
+    if (SDL_GetDisplayUsableBounds(SDL_GetWindowDisplayIndex(window), &room) == 0 && (room.w < 900 + left + right || room.h < 700 + top + bottom)) {
+        const int w = std::max(820, std::min(900, room.w - left - right)), h = std::max(580, std::min(700, room.h - top - bottom));
+        SDL_SetWindowSize(window, w, h);
+        SDL_SetWindowPosition(window, room.x + left + std::max(0, room.w - left - right - w) / 2, room.y + top + std::max(0, room.h - top - bottom - h) / 2);
+    }
     IMGUI_CHECKVERSION();
     ImGui::CreateContext();
     setup_style();

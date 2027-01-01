@@ -29,7 +29,7 @@ int main() {
 
     // Opciones por omisión: las del juego
     const Options none = read_options("");
-    CHECK(none.fullscreen && none.wide && none.scale == "1x" && none.sixty && !none.fps_counter && !none.audio_hd && !none.light_particles && none.textures && none.mods && !none.keyboard_p2 && none.keys.empty());
+    CHECK(none.fullscreen && none.wide && none.scale == "1x" && none.sixty && !none.fps_counter && !none.audio_hd && none.particles == "auto" && none.textures && none.mods && !none.keyboard_p2 && none.keys.empty());
 
     // Un ini como el que escribe el juego, con líneas que el launcher no toca
     const std::string game_ini =
@@ -48,12 +48,39 @@ int main() {
     CHECK(read_options(out) == o);
 
     // Cambios: 50 FPS, 3x, 16:9, contador, audio HD, texturas, segundo jugador en teclado
-    o.sixty = false, o.scale = "3x", o.wide = true, o.fps_counter = o.audio_hd = o.light_particles = o.textures = o.keyboard_p2 = true;
+    o.sixty = false, o.scale = "3x", o.wide = true, o.fps_counter = o.audio_hd = o.textures = o.keyboard_p2 = true, o.particles = "pocas";
     out = write_options(game_ini, o, folders);
     CHECK(contains(out, "interpolacion = no\n") && contains(out, "limite_fps = vsync\n") && contains(out, "escala = 3x\n") && contains(out, "aspecto = 16:9\n"));
-    CHECK(contains(out, "contador_fps = si\n") && contains(out, "audio_hd = si\n") && contains(out, "efectos_ligeros = si\n") && contains(out, "teclado_2p = si\n"));
+    CHECK(contains(out, "contador_fps = si\n") && contains(out, "audio_hd = si\n") && contains(out, "particulas = pocas\n") && contains(out, "teclado_2p = si\n"));
     CHECK(contains(out, "mods = DoblajeLatino, textures\n"));
     CHECK(read_options(out) == o);
+    CHECK(read_options("").skip_pictures && !read_options("saltar_imagenes = no\n").skip_pictures && read_options("saltar_imagenes = quizas\n").skip_pictures);
+    {
+        // Lo que el launcher no conoce o no toca queda como estaba: la pista que se eligió en el juego, por ejemplo.
+        const std::string before = "pista = mi-mod:Tema 1\nsaltar_imagenes = auto\nonline_retraso = 4\n";
+        Options slow = read_options(before);
+        slow.skip_pictures = false;
+        const std::string after = write_options(before, slow, {});
+        CHECK(contains(after, "pista = mi-mod:Tema 1\n") && contains(after, "saltar_imagenes = no\n") && contains(after, "online_retraso = 4\n") && !read_options(after).skip_pictures);
+    }
+    CHECK(read_options("").goal == "auto" && read_options("fps_objetivo = 25\n").goal == "25" && read_options("fps_objetivo = 30\n").goal == "auto");
+    {
+        Options light = read_options("fps_objetivo = auto\npista = azar\n");
+        light.goal = "25";
+        const std::string after = write_options("fps_objetivo = auto\npista = azar\n", light, {});
+        CHECK(contains(after, "fps_objetivo = 25\n") && contains(after, "pista = azar\n") && read_options(after).goal == "25");
+    }
+    CHECK(read_options("").saving == "auto" && read_options("ahorro = medio\n").saving == "medio" && read_options("ahorro = mucho\n").saving == "auto");
+    {
+        Options old = read_options("ahorro = auto\npista = azar\n");
+        old.saving = "maximo";
+        const std::string after = write_options("ahorro = auto\npista = azar\n", old, {});
+        CHECK(contains(after, "ahorro = maximo\n") && contains(after, "pista = azar\n") && read_options(after).saving == "maximo");
+        const std::string note = "sugerido = medio\nimagenes = 12\n";  // saves/ahorro.txt
+        CHECK(read_advice(note, "auto").saving == "medio" && read_advice(note, "auto").pictures == 12 && read_advice("", "auto").saving.empty() && read_advice("sugerido = todo\n", "auto").saving.empty());
+        CHECK(read_advice(note, "medio").saving.empty() && read_advice(note, "maximo").saving.empty() && read_advice(note, "no").saving.empty() && read_advice("sugerido = maximo\n", "medio").saving == "maximo");
+    }
+    CHECK(read_options("efectos_ligeros = si\n").particles == "menos" && read_options("particulas = ninguna\n").particles == "auto" && read_options("particulas = todas\n").particles == "todas" && read_options("aspecto = auto\n").wide);
     // Volver a 60 FPS pone el límite en 60
     o.sixty = true;
     out = write_options(out, o, folders);
@@ -69,30 +96,48 @@ int main() {
     Options gl;
     gl.renderer = "opengl";
     CHECK(contains(write_options("graficos = auto\n", gl, {}), "graficos = opengl\n") && !contains(write_options("", Options{}, {}), "graficos"));
-    // Graficos mejorados: tres interruptores sueltos y la intensidad; sin cambios no se escribe nada, y no toca la lista de mods
-    CHECK(!none.armor_sheen && !none.armor_damage && !none.blood && none.sheen_percent == 100);
+    // Un solo dibujador: la clave de antes no cuenta y no se toca. Los pasos por segundo si se eligen (frecuencia), y GDI, que era del procesador, vale como OpenGL 1.1.
+    CHECK(read_options("dibujador = clasico\nmezcla_en_placa = si\n") == none && contains(write_options("dibujador = clasico\n", none, {}), "dibujador = clasico\n") && !contains(write_options("", none, {}), "dibujador"));
+    CHECK(none.steps == "auto" && read_options("frecuencia = 60\n").steps == "60" && read_options("frecuencia = 50\n").steps == "50" && read_options("frecuencia = 59\n").steps == "auto");
+    Options paced;
+    paced.steps = "60";
+    CHECK(paced != Options{} && contains(write_options("frecuencia = auto\n", paced, {}), "frecuencia = 60\n") && contains(write_options("", paced, {}), "frecuencia = 60\n") && !contains(write_options("", Options{}, {}), "frecuencia"));
+    CHECK(read_options("graficos = gdi\n").renderer == "gl1" && read_options("graficos = gl2\n").renderer == "gl2" && contains(write_options("graficos = gdi\n", read_options("graficos = gdi\n"), {}), "graficos = gdi\n"));
+    // Graficos mejorados: dos interruptores sueltos, las intensidades y la sangre; sin cambios no se escribe nada, y no toca la lista de mods
+    CHECK(!none.armor_sheen && !none.armor_damage && none.blood == 2 && none.sheen_percent == 100);
     Options look = read_options("brillo_armaduras = si\nbrillo_intensidad = 40\nmods = DoblajeLatino\n");
-    CHECK(look.armor_sheen && !look.armor_damage && !look.blood && look.sheen_percent == 40 && look.mods);
-    look.blood = true, look.sheen_percent = 55;
+    CHECK(look.armor_sheen && !look.armor_damage && look.blood == 2 && look.sheen_percent == 40 && look.mods);
+    look.blood = 1, look.sheen_percent = 55;
     const std::string shone = write_options("brillo_armaduras = si\nbrillo_intensidad = 40\nmods = DoblajeLatino\n", look, folders);
-    CHECK(contains(shone, "sangre = si\n") && contains(shone, "brillo_intensidad = 55\n") && contains(shone, "mods = DoblajeLatino\n") && !contains(shone, "danio_armaduras"));
+    CHECK(contains(shone, "sangre = 1\n") && contains(shone, "brillo_intensidad = 55\n") && contains(shone, "mods = DoblajeLatino\n") && !contains(shone, "danio_armaduras"));
     CHECK(read_options(shone) == look && read_options("brillo_intensidad = 101\n").sheen_percent == 100);
-    // Mezcla en placa: apagada de fabrica; solo se escribe si cambia y no cuenta como aspecto
-    CHECK(!none.card_mix && !contains(write_options("", none, folders), "mezcla_en_placa"));
-    Options mix;
-    mix.card_mix = true;
-    CHECK(faithful(mix) && contains(write_options("", mix, folders), "mezcla_en_placa = si\n") && read_options("mezcla_en_placa = si\n") == mix && read_options("mezcla_en_placa = 1\n") == none);
-    // El selector: de fabrica «PS2 fiel»; «Mejorado» enciende brillo y danio, y al volver no queda nada encendido
+    // sangre: 0, 1 o 2; los valores de antes se leen, no se tocan si nadie los cambia, y lo demas del archivo queda igual
+    for (const auto &[value, level] : {std::pair<const char *, int>{"0", 0}, {"1", 1}, {"2", 2}, {"no", 0}, {"si", 2}, {"sí", 2}, {"3", 2}, {"01", 2}, {"-1", 2}, {"mucha", 2}, {"", 2}})
+        CHECK(read_options(std::string("sangre = ") + value + "\n").blood == level);
+    {
+        const std::string before = "mods =\ndanio_armaduras = si\nsangre = si\npista = azar\nonline_retraso = 4\n";
+        Options red = read_options(before);
+        CHECK(red.blood == 2 && contains(write_options(before, red, {}), "sangre = si\n"));
+        red.blood = 0;
+        const std::string after = write_options(before, red, {});
+        CHECK(contains(after, "danio_armaduras = si\nsangre = 0\npista = azar\nonline_retraso = 4\n") && !contains(after, "sangre = si") && read_options(after) == red);
+    }
+    CHECK(faithful(read_options("sangre = 2\n")) && !faithful(read_options("danio_armaduras = si\nsangre = 0\n")));
+    CHECK(none.bba_colors && !contains(shone, "bba_colores"));
+    Options dull = look;
+    dull.bba_colors = false;
+    CHECK(dull != look && contains(write_options(shone, dull, folders), "bba_colores = no\n") && read_options(write_options(shone, dull, folders)) == dull && !read_options("bba_colores = no\n").bba_colors);
+    // El selector: de fabrica «PS2 fiel»; «Mejorado» enciende brillo, danio y sangre, y al volver no queda nada encendido
     Options chosen;
     CHECK(faithful(chosen) && !faithful(look));
     choose_look(chosen, true);
-    CHECK(!faithful(chosen) && chosen.armor_sheen && chosen.armor_damage && !chosen.blood && chosen.sheen_percent == 70 && chosen.damage_percent == 100);
-    chosen.sheen_percent = 45, chosen.damage_percent = 60, chosen.blood = true;
+    CHECK(!faithful(chosen) && chosen.armor_sheen && chosen.armor_damage && chosen.blood == 2 && chosen.sheen_percent == 70 && chosen.damage_percent == 100);
+    chosen.sheen_percent = 45, chosen.damage_percent = 60, chosen.blood = 1;
     const Options mine = chosen;
     choose_look(chosen, true);
     CHECK(chosen == mine && read_options(write_options("", chosen, folders)) == chosen);
     choose_look(chosen, false);
-    CHECK(faithful(chosen) && faithful(read_options(write_options(write_options("", mine, folders), chosen, folders))));
+    CHECK(chosen.blood == 0 && faithful(chosen) && faithful(read_options(write_options(write_options("", mine, folders), chosen, folders))));
     // Con la lista de mods vacía en el archivo, los dos interruptores quedan apagados
     const Options off = read_options("mods =\n");
     CHECK(!off.textures && !off.mods);

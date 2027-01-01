@@ -1,4 +1,5 @@
 #include "platform.hpp"
+#include "sound_queue.hpp"
 
 #include <SDL3/SDL.h>
 #ifdef __ANDROID__
@@ -9,6 +10,7 @@
 #include <atomic>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <mutex>
 #include <set>
 #include <stdexcept>
@@ -59,6 +61,8 @@ std::vector<std::pair<SDL_Scancode, Bit>> key_table(const std::map<std::string, 
 
 }
 
+std::uint64_t ram_mb() { return static_cast<std::uint64_t>(std::max(SDL_GetSystemRAM(), 0)); }
+
 std::optional<Backend> parse_backend(const std::string &text) {
     if (text == "auto") return Backend::automatic;
     if (text == "opengl" || text == "gl") return Backend::opengl;
@@ -66,6 +70,7 @@ std::optional<Backend> parse_backend(const std::string &text) {
     if (text == "dx12" || text == "d3d12") return Backend::dx12;
     if (text == "gdi") return Backend::gdi;
     if (text == "gl1") return Backend::gl1;
+    if (text == "gl2") return Backend::gl2;
     return std::nullopt;
 }
 
@@ -76,6 +81,7 @@ const char *backend_name(Backend backend) {
     case Backend::dx12: return "dx12";
     case Backend::gdi: return "gdi";
     case Backend::gl1: return "gl1";
+    case Backend::gl2: return "gl2";
     default: return "auto";
     }
 }
@@ -102,7 +108,7 @@ struct Window::Impl {
     double rumbled[2][2] = {};
     std::uint64_t rumble_at[2] = {};
     std::set<SDL_Scancode> pressed;
-    bool resized = false, typing = false, keyboard_p2 = false;
+    bool resized = false, typing = false, keyboard_p2 = false, by_keyboard = true;
     std::vector<std::pair<SDL_Scancode, Bit>> keys{std::begin(kKeys), std::end(kKeys)};
     std::string typed;
 #ifdef __ANDROID__
@@ -115,7 +121,7 @@ struct Window::Impl {
             if (slot && SDL_GetGamepadID(slot) == id) return;
         for (SDL_Gamepad *&slot : pads) {
             if (slot) continue;
-            if ((slot = SDL_OpenGamepad(id))) SDL_Log("[pad] %d: %s", static_cast<int>(&slot - pads) + 1, SDL_GetGamepadName(slot));
+            if ((slot = SDL_OpenGamepad(id))) by_keyboard = false, SDL_Log("[pad] %d: %s", static_cast<int>(&slot - pads) + 1, SDL_GetGamepadName(slot));
             return;
         }
     }
@@ -128,6 +134,7 @@ struct Window::Impl {
     }
     void read() {
         const int keyboard = keyboard_p2 && pads[0] ? 1 : 0;  // --teclado-2p: con un mando, el teclado pasa al jugador 2
+        if (!pads[0] && !pads[1]) by_keyboard = true;
         for (int port = 0; port < 2; ++port) {
             Pad p;
             p.connected = port == 0 || keyboard_p2;  // el primero siempre está: es también el teclado
@@ -141,6 +148,7 @@ struct Window::Impl {
                 p.r2 = static_cast<std::uint8_t>(SDL_GetGamepadAxis(g, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) >> 7);
                 if (p.l2 > 30) p.buttons |= bit(kL2);
                 if (p.r2 > 30) p.buttons |= bit(kR2);
+                if (p.buttons || std::any_of(p.axes.begin(), p.axes.end(), [](std::uint8_t a) { return a < 0x40 || a > 0xC0; })) by_keyboard = false;
             }
             if (port == 0 && typing) {  // las letras son texto
                 const bool *keys = SDL_GetKeyboardState(nullptr);
@@ -156,7 +164,7 @@ struct Window::Impl {
                 const bool *keys = SDL_GetKeyboardState(nullptr);
                 const bool alt = keys[SDL_SCANCODE_LALT] || keys[SDL_SCANCODE_RALT];
                 for (const auto &[from, to] : this->keys)
-                    if (keys[from] && !(alt && from == SDL_SCANCODE_RETURN)) p.buttons |= bit(to);
+                    if (keys[from] && !(alt && from == SDL_SCANCODE_RETURN)) p.buttons |= bit(to), by_keyboard = true;
                 if ((p.buttons & bit(kL2)) && p.l2 <= 30) p.l2 = 255;
                 if ((p.buttons & bit(kR2)) && p.r2 <= 30) p.r2 = 255;
                 const int x = keys[SDL_SCANCODE_D] - keys[SDL_SCANCODE_A], y = keys[SDL_SCANCODE_S] - keys[SDL_SCANCODE_W];
@@ -170,6 +178,25 @@ struct Window::Impl {
         }
     }
 };
+
+namespace {
+#ifndef __ANDROID__
+// Una ventana con borde que no entra en la pantalla (sin la barra de tareas) se achica con su misma proporcion y queda centrada.
+void keep_inside(SDL_Window *window) {
+    if (SDL_GetWindowFlags(window) & (SDL_WINDOW_FULLSCREEN | SDL_WINDOW_MAXIMIZED | SDL_WINDOW_MINIMIZED)) return;
+    SDL_Rect room{};
+    int top = 0, left = 0, bottom = 0, right = 0, x = 0, y = 0;
+    WindowSize now;
+    if (!SDL_GetDisplayUsableBounds(SDL_GetDisplayForWindow(window), &room) || !SDL_GetWindowSize(window, &now.width, &now.height)) return;
+    SDL_GetWindowBordersSize(window, &top, &left, &bottom, &right);
+    const WindowSize inside{room.w - left - right, room.h - top - bottom}, size = fit_window(now, inside);
+    if (!(size == now)) SDL_SetWindowSize(window, size.width, size.height);
+    SDL_GetWindowPosition(window, &x, &y);
+    if (x < room.x + left || y < room.y + top || x + size.width > room.x + room.w - right || y + size.height > room.y + room.h - bottom)
+        SDL_SetWindowPosition(window, room.x + left + std::max(0, inside.width - size.width) / 2, room.y + top + std::max(0, inside.height - size.height) / 2);
+}
+#endif
+}  // namespace
 
 Window::Window(const WindowOptions &o) : impl_(std::make_unique<Impl>()) {
 #ifdef __ANDROID__
@@ -192,6 +219,9 @@ Window::Window(const WindowOptions &o) : impl_(std::make_unique<Impl>()) {
     impl_->keyboard_p2 = o.keyboard_p2;
     impl_->keys = key_table(o.keys);
     if (!(impl_->window = SDL_CreateWindow(o.title.c_str(), o.width, o.height, flags))) fail("no se puede abrir la ventana");
+#ifndef __ANDROID__
+    keep_inside(impl_->window);
+#endif
     SDL_RaiseWindow(impl_->window);
     if (o.fullscreen) SDL_HideCursor();
     int count = 0;
@@ -221,7 +251,12 @@ bool Window::poll() {
         case SDL_EVENT_GAMEPAD_REMOVED: impl_->close(e.gdevice.which); break;
         case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED: impl_->resized = true; break;
         case SDL_EVENT_WINDOW_ENTER_FULLSCREEN: SDL_HideCursor(); break;
-        case SDL_EVENT_WINDOW_LEAVE_FULLSCREEN: SDL_ShowCursor(); break;
+        case SDL_EVENT_WINDOW_LEAVE_FULLSCREEN:
+            SDL_ShowCursor();
+#ifndef __ANDROID__
+            keep_inside(impl_->window);
+#endif
+            break;
         case SDL_EVENT_TEXT_INPUT:
             if (impl_->typing) impl_->typed += e.text.text;
             break;
@@ -246,6 +281,7 @@ bool Window::poll() {
 }
 
 const Pad &Window::pad(int port) const { return impl_->state[port & 1]; }
+bool Window::keyboard() const { return impl_->by_keyboard; }
 
 void Window::rumble(int port, double strong, double weak) {
     port &= 1;
@@ -382,6 +418,8 @@ std::optional<std::filesystem::path> ask_for_iso(Window &window, const std::file
     }
 }
 
+void quit() { SDL_Quit(); }
+
 void message(Window *window, bool error, const std::string &title, const std::string &text) {
     SDL_ShowSimpleMessageBox(error ? SDL_MESSAGEBOX_ERROR : SDL_MESSAGEBOX_INFORMATION, title.c_str(), text.c_str(), window ? window->sdl() : nullptr);
 }
@@ -389,7 +427,16 @@ void message(Window *window, bool error, const std::string &title, const std::st
 struct Audio::Impl {
     SDL_AudioStream *stream = nullptr;
     std::string why;
-    std::atomic<std::uint64_t> pushed{0}, dry{0};
+    SoundQueue queue = refill();      // solo el hilo que emula
+    double ends = 0;                  // cuando termina lo que ya se mando, en seconds()
+    std::vector<std::int16_t> held;   // lo que espera a que se junte bastante
+    std::atomic<std::uint64_t> dry{0}, heard{0};
+    bool loud = false, cut = false;   // si el ultimo tramo mandado terminaba con sonido; si despues se vacio la cola
+    std::atomic<double> held_ms{0}, silent_ms{0};
+    static SoundQueue refill() {  // SS_SOUND_REFILL=0 (pruebas): como antes, cada tramo suena apenas llega
+        const char *ms = std::getenv("SS_SOUND_REFILL");
+        return ms ? SoundQueue(std::atof(ms)) : SoundQueue();
+    }
 };
 
 Audio::Audio() : impl_(std::make_unique<Impl>()) {
@@ -401,14 +448,33 @@ Audio::~Audio() { SDL_DestroyAudioStream(impl_->stream); }
 bool Audio::ok() const { return impl_->stream && impl_->why.empty(); }
 const std::string &Audio::why() const { return impl_->why; }
 void Audio::push(const std::int16_t *samples, std::size_t frames) {
-    // Con más de un cuarto de segundo en espera el juego viene adelantado (una carga): se descarta en vez de sumar retraso.
     if (!ok()) return;
-    const int waiting = SDL_GetAudioStreamQueued(impl_->stream);
-    if (impl_->pushed.fetch_add(1, std::memory_order_relaxed) && waiting <= 0) impl_->dry.fetch_add(1, std::memory_order_relaxed);
-    if (waiting / 4 / 48.0 < 250) SDL_PutAudioStreamData(impl_->stream, samples, static_cast<int>(frames * 4));
+    constexpr double kPerMs = 48.0;
+    const double waiting = SDL_GetAudioStreamQueued(impl_->stream) / 4 / kPerMs;
+    const std::uint64_t before = impl_->queue.dry();
+    const SoundQueue::Do what = impl_->queue.take(waiting, static_cast<double>(frames) / kPerMs);
+    impl_->dry.store(impl_->queue.dry(), std::memory_order_relaxed), impl_->held_ms.store(impl_->queue.held_ms(), std::memory_order_relaxed);
+    if (impl_->queue.dry() != before) impl_->cut = true;
+    if (what == SoundQueue::Do::Hold) impl_->held.insert(impl_->held.end(), samples, samples + frames * 2);
+    if (what != SoundQueue::Do::Play) return;
+    const auto any = [](const std::int16_t *at, std::size_t n) { return std::any_of(at, at + n, [](std::int16_t v) { return v > 32 || v < -32; }); };
+    if (std::exchange(impl_->cut, false) && (impl_->loud || any(samples, frames * 2) || any(impl_->held.data(), impl_->held.size()))) impl_->heard.fetch_add(1, std::memory_order_relaxed);
+    impl_->loud = any(samples, frames * 2);
+    const double now = seconds(), long_s = (static_cast<double>(frames) + static_cast<double>(impl_->held.size() / 2)) / kPerMs / 1000;
+    if (impl_->ends > 0 && now > impl_->ends) impl_->silent_ms.store(impl_->silent_ms.load(std::memory_order_relaxed) + (now - impl_->ends) * 1000, std::memory_order_relaxed);
+    impl_->ends = std::max(now, impl_->ends) + long_s;
+    if (!impl_->held.empty()) {
+        constexpr std::size_t kRise = 96;  // dos milisegundos para subir, sin chasquido
+        for (std::size_t i = 0; i < kRise * 2 && i < impl_->held.size(); ++i) impl_->held[i] = static_cast<std::int16_t>(impl_->held[i] * static_cast<int>(i / 2) / static_cast<int>(kRise));
+        SDL_PutAudioStreamData(impl_->stream, impl_->held.data(), static_cast<int>(impl_->held.size() * sizeof(std::int16_t)));
+        impl_->held.clear();
+    }
+    SDL_PutAudioStreamData(impl_->stream, samples, static_cast<int>(frames * 4));
 }
 std::uint64_t Audio::dry() const { return impl_->dry.load(std::memory_order_relaxed); }
-double Audio::queued_ms() const { return ok() ? SDL_GetAudioStreamQueued(impl_->stream) / 4 / 48.0 : 0.0; }
+std::uint64_t Audio::heard() const { return impl_->heard.load(std::memory_order_relaxed); }
+double Audio::silent_ms() const { return impl_->silent_ms.load(std::memory_order_relaxed); }
+double Audio::queued_ms() const { return ok() ? SDL_GetAudioStreamQueued(impl_->stream) / 4 / 48.0 + impl_->held_ms.load(std::memory_order_relaxed) : 0.0; }
 
 double seconds() { return static_cast<double>(SDL_GetTicksNS()) * 1e-9; }
 void sleep_until(double when) {

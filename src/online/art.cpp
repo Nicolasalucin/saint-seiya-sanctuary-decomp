@@ -12,7 +12,7 @@ namespace online {
 namespace {
 
 // MOD-HOOK: de que imagenes de CHARSELPARTS salen el marco, el fondo y las letras de las placas.
-constexpr std::uint32_t kPlaque = 97,kStage = 70, kDueling = 0, kStageTitle = 4;  // en CHARSELPARTS: "1P vs 2P", "Random" y dos titulos
+constexpr std::uint32_t kPlaque = 97, kStage = 70, kDueling = 0, kStageTitle = 4, kArrow = 110;  // en CHARSELPARTS: "1P vs 2P", "Random", dos titulos y la flecha dorada
 
 std::uint32_t u16(std::span<const std::uint8_t> b, std::size_t at) {
     if (at + 2 > b.size()) throw std::runtime_error("imagen del menu cortada");
@@ -50,6 +50,11 @@ std::size_t swizzled(std::size_t i) {
 int glyph(char32_t ch) {
     static constexpr std::u32string_view kOrder =
         U" !\"'()*+,-./0123456789:?ABCDEFGHIJKLMNOPQRSTUVWXYZ[]abcdefghijklmnopqrstuvwxyz¡°º¿ÁÄÇÈÉÌÍÑÓÖÚÜßàáâäçèéêëìíîïñòóôöùúûü—…→";
+    if (ch == U'&') ch = U'+';
+    else if (ch == U'_' || ch == U'\u00A0' || ch == U'|') ch = U' ';
+    else if (ch == U'\u2019' || ch == U'\u2018' || ch == U'`') ch = U'\'';
+    else if (ch == U'\u201C' || ch == U'\u201D') ch = U'"';
+    else if (ch == U'\u2013') ch = U'-';
     const std::size_t at = kOrder.find(ch);
     return at == std::u32string_view::npos ? -1 : static_cast<int>(at);
 }
@@ -64,6 +69,23 @@ std::u32string decode_utf8(std::string_view s) {
         out += v;
     }
     return out;
+}
+
+#include "online/serif.inc"
+constexpr float kSerifBase = 37, kSerifTall = 26.5f;  // la fila donde se apoyan y las filas de una mayuscula
+
+const SerifGlyph &serif(char32_t ch) {
+    if (ch == U'\u00A0' || ch == U'_' || ch == U'|') ch = U' ';
+    else if (ch == U'\u2019' || ch == U'\u2018' || ch == U'`') ch = U'\'';
+    else if (ch == U'\u201C' || ch == U'\u201D' || ch == U'\u00AB' || ch == U'\u00BB') ch = U'"';
+    else if (ch == U'\u2013') ch = U'-';
+    const std::size_t at = kSerifOrder.find(ch);
+    return kSerif[at == std::u32string_view::npos ? kSerifOrder.find(U'?') : at];
+}
+float serif_width(std::u32string_view words) {  // en columnas de la tabla
+    float n = 0;
+    for (const char32_t ch : words) n += static_cast<float>(serif(ch).next) / 8;
+    return n;
 }
 
 }  // namespace
@@ -91,9 +113,9 @@ Art::Art(const std::vector<std::uint8_t> &packed, const std::vector<std::uint8_t
     const std::vector<std::uint8_t> parts = unpack(packed);
     const Tim shell = tim(parts, kPlaque);
     const Image plaque = decode(parts, kPlaque), stage = decode(parts, kStage);
-    title_ = decode(parts, kDueling), letters_ = decode(parts, kStageTitle);
+    title_ = decode(parts, kDueling), letters_ = decode(parts, kStageTitle), arrow_ = decode(parts, kArrow);
     if (plaque.width != kWidth || plaque.height != kHeight || stage.width < 120 || stage.height < 56 || title_.width != 328 || title_.height != 32 ||
-        letters_.width != 328 || letters_.height != 32)
+        letters_.width != 328 || letters_.height != 32 || stage.width != 288 || stage.height != 64 || arrow_.width != 24 || arrow_.height != 24)
         throw std::runtime_error("las imagenes del menu no son las de esta version del juego");
     if (tim(font_, 120).kind != 4) throw std::runtime_error("la fuente no es la de esta version del juego");
     shell_.assign(shell.file.begin(), shell.file.end());
@@ -119,6 +141,7 @@ Art::Art(const std::vector<std::uint8_t> &packed, const std::vector<std::uint8_t
             const float shade = edge < 4 ? 0.4f + 0.15f * edge : 1.0f;  // la sombra del marco
             blank_(x, y) = {c.r * shade, c.g * shade, c.b * shade, 1.0f};
         }
+    stage_ = stage, post_ = plaque;
 }
 
 std::vector<std::uint8_t> Art::encode(const Image &image) const {
@@ -177,6 +200,170 @@ std::vector<std::uint8_t> Art::compose(const std::vector<Label> &labels) const {
     return encode(out);
 }
 
+std::vector<std::uint32_t> Art::strip(int width, int height, const Strip &what) const {
+    Image out{width, height, std::vector<Color>(static_cast<std::size_t>(width) * static_cast<std::size_t>(height))};
+    // MOD-HOOK: la franja, en pixeles del juego: el alto total, el del filo de piedra, el ancho de los postes, el alto de una mayuscula, el de una flecha y el de un boton.
+    constexpr float kTall = 42, kEdge = 6, kPost = 7, kCapital = 16.5f, kPoint = 22, kButton = 20;
+    // MOD-HOOK: de que lugar de las imagenes sale cada parte {columna, fila, ancho, alto}.
+    struct Patch {
+        const Image &from;
+        int x, y, width, height;
+    };
+    const Patch stone{stage_, 6, 58, 276, 6}, bricks{stage_, 22, 23, 84, 27}, post{post_, 5, 12, 7, 38}, point{arrow_, 0, 0, 24, 24};
+    const float wide = static_cast<float>(width), high = static_cast<float>(height), s = high / kTall, edge = kEdge * s, side = kPost * s;
+
+    // Un punto entre cuatro pixeles de una parte; afuera se repite en espejo, para que no se note el corte.
+    const auto sample = [](const Patch &p, float u, float v) {
+        const auto mirror = [](int at, int n) { return at = (at % (2 * n) + 2 * n) % (2 * n), at < n ? at : 2 * n - 1 - at; };
+        u -= 0.5f, v -= 0.5f;
+        const int x = static_cast<int>(std::floor(u)), y = static_cast<int>(std::floor(v));
+        const float across = u - static_cast<float>(x), down = v - static_cast<float>(y);
+        Color c;
+        for (int k = 0; k < 4; ++k) {
+            const Color &from = p.from(p.x + mirror(x + (k & 1), p.width), p.y + mirror(y + (k >> 1), p.height));
+            const float part = (k & 1 ? across : 1 - across) * (k >> 1 ? down : 1 - down) * from.a;
+            c.r += from.r * part, c.g += from.g * part, c.b += from.b * part, c.a += part;
+        }
+        return c.a > 0 ? Color{c.r / c.a, c.g / c.a, c.b / c.a, c.a} : Color{};
+    };
+    for (int y = 0; y < height; ++y)
+        for (int x = 0; x < width; ++x) {
+            const float px = static_cast<float>(x) + 0.5f, py = static_cast<float>(y) + 0.5f, near = std::min(px, wide - px);  // near: al extremo mas cercano
+            const float along = px < wide / 2 ? px / s : static_cast<float>(stone.width) - (wide - px) / s;                   // las puntas del filo son las suyas
+            Color &c = out(x, y);
+            if (py < edge) c = sample(stone, along, py / s);
+            else if (py >= high - edge) c = sample(stone, along, (py - high + edge) / s);
+            else if (near < side) c = sample(post, near / s, (py - edge) / s);
+            else {
+                c = sample(bricks, (px - side) / s, (py - edge) / s);
+                const float in = std::min({near - side, py - edge, high - edge - py}) / s, shade = in < 4 ? 0.4f + 0.15f * in : 1.0f;  // la sombra del marco
+                c.r *= shade, c.g *= shade, c.b *= shade;
+            }
+            c.a = 1;
+        }
+
+    // ---- las letras: una sombra que las despega del fondo y, encima, el degrade del cartel, mas claro del lado de la luz
+    struct Ink {
+        Color top, middle, bottom;
+        float shadow = 0.9f;
+    };
+    // MOD-HOOK: los colores de las letras, arriba, en el medio y abajo: el titulo, el numero de pista y la letra de un boton.
+    constexpr Ink kGold{{255, 251, 238, 1}, {250, 216, 170, 1}, {204, 128, 56, 1}}, kSilver{{214, 218, 222, 1}, {172, 180, 188, 1}, {126, 136, 146, 1}}, kDark{{20, 22, 28, 1}, {20, 22, 28, 1}, {34, 38, 46, 1}, 0};
+    const auto words_in = [&](std::u32string words, float left, float right, float base, float size, Align align, const Ink &ink) {
+        const float down = size / kSerifTall, room = right - left;
+        if (words.empty() || room <= 0) return;
+        const float across = std::clamp(room / std::max(1.0f, serif_width(words) * down), 0.75f, 1.0f) * down;  // lo que no entra se angosta un poco
+        if (serif_width(words) * across > room) {                                                               // y si no alcanza, se corta
+            while (!words.empty() && (words.back() == U' ' || serif_width(words + U"…") * across > room)) words.pop_back();
+            words += U'…';
+        }
+        const float total = serif_width(words) * across;
+        float at = align == Align::left ? left : align == Align::right ? right - total : left + (room - total) / 2;
+        // Cuanto tapa la tinta cada pixel, en un recuadro con un margen para la sombra.
+        const int reach = std::max(1, static_cast<int>(std::lround(size * 0.075f))), margin = 2 * reach + 2;
+        const int x0 = static_cast<int>(std::floor(at)) - margin, y0 = static_cast<int>(std::floor(base - kSerifBase * down)) - margin;
+        const int w = static_cast<int>(std::ceil(total)) + 2 * margin + 4, h = static_cast<int>(std::ceil(static_cast<float>(kSerifHigh) * down)) + 2 * margin;
+        std::vector<float> cover(static_cast<std::size_t>(w) * static_cast<std::size_t>(h)), dark(cover.size());
+        const auto of = [w, h](const std::vector<float> &from, int x, int y) { return x < 0 || y < 0 || x >= w || y >= h ? 0.0f : from[static_cast<std::size_t>(y) * static_cast<std::size_t>(w) + static_cast<std::size_t>(x)]; };
+        const int fine = std::clamp(static_cast<int>(std::ceil(1.5f / across)), 1, 4);  // puntos por lado de cada pixel
+        for (const char32_t ch : words) {
+            const SerifGlyph &g = serif(ch);
+            std::vector<std::uint8_t> dots;
+            for (std::size_t i = g.at; dots.size() < std::size_t{g.width} * kSerifHigh; ++i) {
+                const int n = kSerifInk[i] - (kSerifInk[i] < 92 ? 35 : 36);
+                dots.insert(dots.end(), static_cast<std::size_t>((n & 7) + 1), static_cast<std::uint8_t>(n >> 3));
+            }
+            const auto dot = [&](int x, int y) { return x < 0 || y < 0 || x >= g.width || y >= kSerifHigh ? 0.0f : static_cast<float>(dots[static_cast<std::size_t>(y) * g.width + static_cast<std::size_t>(x)]); };
+            const float gx = at + static_cast<float>(g.left) * across, gy = base - kSerifBase * down;
+            for (int y = 0; g.width && y < h; ++y)
+                for (int x = std::max(0, static_cast<int>(gx) - x0 - 1); x < std::min(w, static_cast<int>(gx + static_cast<float>(g.width) * across) - x0 + 2); ++x) {
+                    float sum = 0;
+                    for (int k = 0; k < fine * fine; ++k) {
+                        const float u = (static_cast<float>(x0 + x) + (static_cast<float>(k % fine) + 0.5f) / static_cast<float>(fine) - gx) / across - 0.5f;
+                        const float v = (static_cast<float>(y0 + y) + (static_cast<float>(k / fine) + 0.5f) / static_cast<float>(fine) - gy) / down - 0.5f;
+                        const int ux = static_cast<int>(std::floor(u)), vy = static_cast<int>(std::floor(v));
+                        const float a = u - static_cast<float>(ux), b = v - static_cast<float>(vy);
+                        sum += (dot(ux, vy) * (1 - a) + dot(ux + 1, vy) * a) * (1 - b) + (dot(ux, vy + 1) * (1 - a) + dot(ux + 1, vy + 1) * a) * b;
+                    }
+                    float &c = cover[static_cast<std::size_t>(y) * static_cast<std::size_t>(w) + static_cast<std::size_t>(x)];
+                    c = std::min(1.0f, c + sum / static_cast<float>(7 * fine * fine));
+                }
+            at += static_cast<float>(g.next) / 8 * across;
+        }
+        for (int y = 0; y < h; ++y)
+            for (int x = 0; x < w; ++x) {
+                float most = 0;
+                for (int k = -reach; k <= reach; ++k)
+                    for (int j = -reach; j <= reach; ++j)
+                        if (j * j + k * k <= reach * reach + 1) most = std::max(most, of(cover, x + j - reach / 2, y + k - (reach + 1) / 2));
+                dark[static_cast<std::size_t>(y) * static_cast<std::size_t>(w) + static_cast<std::size_t>(x)] = most;
+            }
+        for (int y = std::max(0, -y0); y < h && y0 + y < height; ++y)
+            for (int x = std::max(0, -x0); x < w && x0 + x < width; ++x) {
+                Color &under = out(x0 + x, y0 + y);
+                if (const float d = of(dark, x, y) * ink.shadow; d > 0) over(under, {0, 0, 0, d});
+                const float c = of(cover, x, y);
+                if (c <= 0) continue;
+                const float fall = std::clamp((static_cast<float>(y0 + y) + 0.5f - base + size) / size, 0.0f, 1.0f) * 2, light = of(cover, x + 1, y) - of(cover, x - 1, y);  // light: 1 en el borde izquierdo
+                const Color &from = fall < 1 ? ink.top : ink.middle, &to = fall < 1 ? ink.middle : ink.bottom;
+                const float k = fall < 1 ? fall : fall - 1;
+                const auto mix = [&](float p, float q) { return std::clamp((p + (q - p) * k) * (1 + (ink.shadow > 0 ? 0.22f : 0.0f) * light), 0.0f, 255.0f); };
+                over(under, {mix(from.r, to.r), mix(from.g, to.g), mix(from.b, to.b), c});
+            }
+    };
+
+    // ---- lo que lleva: [boton] flecha | titulo | lugar | flecha [boton]
+    const float middle = high / 2, base = middle + kCapital * s * 0.5f, gap = 6 * s;
+    float left = side + gap, right = wide - side - gap;
+    const auto button = [&](const std::string &name, bool first) {
+        if (name.empty()) return;
+        const std::u32string words = decode_utf8(name);
+        const float tall = kButton * s, size = tall * 0.56f, w = std::max(tall, serif_width(words) * size / kSerifTall + tall * 0.6f), x0 = first ? left : right - w, y0 = middle - tall / 2, round = 4 * s;
+        for (int y = static_cast<int>(y0) - 1; y < static_cast<int>(y0 + tall) + 2; ++y)
+            for (int x = static_cast<int>(x0) - 1; x < static_cast<int>(x0 + w) + 2; ++x) {
+                if (x < 0 || y < 0 || x >= width || y >= height) continue;
+                const float px = static_cast<float>(x) + 0.5f, py = static_cast<float>(y) + 0.5f;
+                const float dx = std::max(std::abs(px - x0 - w / 2) - w / 2 + round, 0.0f), dy = std::max(std::abs(py - middle) - tall / 2 + round, 0.0f), out_by = std::hypot(dx, dy) - round;
+                const float cover = std::clamp(0.5f - out_by, 0.0f, 1.0f), rim = std::clamp((out_by + 1.6f * s) / s + 0.5f, 0.0f, 1.0f), fall = (py - y0) / tall;
+                if (cover <= 0) continue;
+                const float gray = 232 - 96 * fall;  // plateado, mas claro arriba, con el borde negro
+                over(out(x, y), {gray * (1 - rim), (gray + 3) * (1 - rim), (gray + 7) * (1 - rim), cover});
+            }
+        words_in(words, x0, x0 + w, middle + size * 0.5f, size, Align::center, kDark);
+        (first ? left : right) += first ? w + gap : -w - gap;
+    };
+    const auto arrow = [&](bool first) {
+        const float size = kPoint * s * 24 / 22, x0 = first ? left - size * 0.08f : right - size * 0.92f, y0 = middle - size / 2;
+        for (int y = std::max(0, static_cast<int>(y0)); y < std::min(height, static_cast<int>(y0 + size) + 1); ++y)
+            for (int x = std::max(0, static_cast<int>(x0)); x < std::min(width, static_cast<int>(x0 + size) + 1); ++x) {
+                const float u = (static_cast<float>(x) + 0.5f - x0) / size * 24, v = (static_cast<float>(y) + 0.5f - y0) / size * 24;
+                if (u > 0 && u < 24 && v > 0 && v < 24) over(out(x, y), sample(point, first ? u : 24 - u, v));
+            }
+        (first ? left : right) += (first ? 1.0f : -1.0f) * (size * 0.72f + gap);
+    };
+    button(what.left, true), button(what.right, false);
+    if (what.arrows) arrow(true), arrow(false);
+    if (!what.place.empty()) {
+        const std::u32string place = decode_utf8(what.place);
+        const float size = kCapital * 0.72f * s, w = std::max(serif_width(place), serif_width(U"000/000") * 0.8f) * size / kSerifTall;
+        words_in(place, right - w, right, middle + size * 0.5f, size, Align::right, kSilver);
+        right -= w + gap;
+    }
+    // El titulo va en el medio de la franja; si es largo, en el medio de lo que queda.
+    const std::u32string title = decode_utf8(what.title);
+    const float need = serif_width(title) * kCapital * s / kSerifTall, half = std::min(wide / 2 - left, right - wide / 2);
+    if (need <= 2 * half) left = wide / 2 - half, right = wide / 2 + half;
+    words_in(title, left, right, base, kCapital * s, Align::center, kGold);
+
+    std::vector<std::uint32_t> rgba(out.at.size());
+    for (std::size_t i = 0; i < rgba.size(); ++i) {
+        const auto byte = [](float v) { return static_cast<std::uint32_t>(std::lround(std::clamp(v, 0.0f, 255.0f))); };
+        const Color &p = out.at[i];
+        rgba[i] = byte(p.r) | byte(p.g) << 8 | byte(p.b) << 16 | byte(p.a * 255.0f) << 24;
+    }
+    return rgba;
+}
+
 void Art::write(Image &out, const Label &label) const {
     constexpr int kGlyph = 24, kAccent = 6;  // las mayusculas con acento son hasta 6 filas mas altas, hacia arriba
     // Una tira con las letras tal como estan en la fuente: 0..4 es el borde negro, hasta 15 la letra.
@@ -189,7 +376,7 @@ void Art::write(Image &out, const Label &label) const {
         line.emplace_back(t, width);
         width += static_cast<int>(t.width);
     }
-    const float scale = std::clamp(label.scale, 0.25f, 1.0f);
+    const float scale = std::clamp(label.scale, 0.25f, 4.0f);
     if (!width || label.width <= 0) return;
     // Cuantos pixeles de la fuente por cada uno de la placa: a lo ancho, ademas, lo que no entra se angosta.
     const float across = std::max(1.0f / scale, float(width) / float(label.width)), down = 1.0f / scale;
@@ -222,11 +409,11 @@ void Art::write(Image &out, const Label &label) const {
     const int first = static_cast<int>(std::floor(-kAccent * scale)), last = static_cast<int>(std::ceil(kGlyph * scale));
     for (int oy = first; oy < last; ++oy) {
         const int py = label.y + oy;
-        if (py < 0 || py >= kHeight) continue;
+        if (py < 0 || py >= out.height) continue;
         const float sy = (oy + 0.5f) * down - 0.5f, ylow = std::floor(sy), ypart = sy - ylow;
         for (int x = 0; x < shown; ++x) {
             const int px = left + x;
-            if (px < 0 || px >= kWidth) continue;
+            if (px < 0 || px >= out.width) continue;
             const float sx = (x + 0.5f) * across - 0.5f;
             bool lit = false, below = false;
             float v = row(int(ylow), sx, lit);

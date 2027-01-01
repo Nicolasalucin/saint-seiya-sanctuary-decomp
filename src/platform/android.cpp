@@ -5,6 +5,7 @@
 #include <SDL3/SDL.h>
 
 #include <android/log.h>
+#include <android/native_window.h>
 #include <jni.h>
 #include <unistd.h>
 
@@ -173,6 +174,28 @@ void notice(const std::string &what) {
     env->DeleteLocalRef(s);
 }
 
+std::mutex g_track_lock;
+std::function<void(int)> g_track;
+void on_track(std::function<void(int)> call) {
+    const std::lock_guard<std::mutex> hold(g_track_lock);
+    g_track = std::move(call);
+}
+void track_bar(const std::vector<std::uint32_t> &rgba, const Place &p, bool fixed) {
+    const Env env;
+    if (!env) return;
+    const jmethodID m = env->GetStaticMethodID(g_activity, "pista", "(Ljava/nio/ByteBuffer;[IZ)V");
+    if (!m) return;
+    const jobject bytes = rgba.empty() ? nullptr : env->NewDirectByteBuffer(const_cast<std::uint32_t *>(rgba.data()), static_cast<jlong>(rgba.size() * 4));  // Java la copia antes de volver
+    const jint place[6] = {static_cast<jint>(p.width), static_cast<jint>(p.height), static_cast<jint>(p.x), static_cast<jint>(p.y), static_cast<jint>(p.screen_width), static_cast<jint>(p.screen_height)};
+    const jintArray where = env->NewIntArray(6);
+    if (where) {
+        env->SetIntArrayRegion(where, 0, 6, place);
+        env->CallStaticVoidMethod(g_activity, m, bytes, where, static_cast<jboolean>(fixed));
+        env->DeleteLocalRef(where);
+    }
+    if (bytes) env->DeleteLocalRef(bytes);
+}
+
 void fast_network(bool on) {
     static bool now = false;
     if (on == now) return;
@@ -244,6 +267,8 @@ void log_to(const std::filesystem::path &file) {
     }).detach();
 }
 
+bool drawable(void *window) { return window && ANativeWindow_getWidth(static_cast<ANativeWindow *>(window)) > 0; }
+
 void log_flush() {
     std::fflush(nullptr);
     if (g_log_pipe < 0) return;
@@ -282,6 +307,11 @@ extern "C" JNIEXPORT void JNICALL Java_com_nicolasalucin_saintseiya_JuegoActivit
 extern "C" JNIEXPORT void JNICALL Java_com_nicolasalucin_saintseiya_JuegoActivity_nativeMando(JNIEnv *, jclass, jint buttons, jint x, jint y) {
     g_buttons.store(static_cast<std::uint32_t>(buttons), std::memory_order_relaxed);
     g_stick.store((static_cast<std::uint32_t>(y) & 0xFFFFu) << 16 | (static_cast<std::uint32_t>(x) & 0xFFFFu), std::memory_order_relaxed);
+}
+
+extern "C" JNIEXPORT void JNICALL Java_com_nicolasalucin_saintseiya_JuegoActivity_nativePista(JNIEnv *, jclass, jint steps) {
+    const std::lock_guard<std::mutex> hold(g_track_lock);
+    if (g_track) g_track(steps);
 }
 
 extern "C" JNIEXPORT void JNICALL Java_com_nicolasalucin_saintseiya_JuegoActivity_nativePantalla(JNIEnv *, jclass, jint turn) {

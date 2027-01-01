@@ -37,32 +37,44 @@ bool installed(const fs::path &home);  // la instalación terminó (assets/disc_
 // Las opciones de las pestañas. Por omisión, las del juego.
 struct Options {
     bool fullscreen = true;
-    bool wide = true;          // 16:9; si no, 4:3
+    bool wide = true;          // 16:9 (o auto: en la PC es lo mismo); si no, 4:3
     std::string scale = "1x";  // 1x, 2x, 3x, 4x (o 1.5x si venía así del archivo)
     bool sixty = true;         // 60 FPS (imágenes intermedias); si no, 50 como el original
     bool fps_counter = false;
     bool audio_hd = false;
-    bool light_particles = false;  // efectos_ligeros: polvo y escombros mas livianos
+    std::string particles = "auto";  // auto, todas, menos o pocas (particulas en el ini)
+    std::string goal = "auto";  // fps_objetivo: auto, 60, 50 o 25
+    std::string saving = "auto";  // ahorro: auto, no, medio o maximo
+    bool skip_pictures = true;  // un equipo que no llega muestra menos imagenes y sigue a su velocidad
     bool textures = true;  // usar mods/textures
     bool mods = true;      // usar las demás carpetas de mods/ (audio, subtítulos)
     bool keyboard_p2 = false;
-    // Graficos mejorados: tres interruptores independientes (brillo_armaduras, danio_armaduras, sangre) y dos intensidades
-    bool armor_sheen = false, armor_damage = false, blood = false;
+    // Graficos mejorados: dos interruptores independientes (brillo_armaduras, danio_armaduras), sus intensidades y la sangre
+    bool armor_sheen = false, armor_damage = false;
+    int blood = 2;            // sangre: 0 no, 1 sutil, 2 intensa; se ve con el brillo o el danio encendidos
+    bool bba_colors = true;   // bba_colores: la luz de cada Big Bang Attack con el color de su personaje; va con el brillo
     int sheen_percent = 100;  // brillo_intensidad, de 0 a 100
     int damage_percent = 100;  // danio_intensidad, de 0 a 100
-    bool card_mix = false;     // mezcla_en_placa: experimental, solo cuenta con «Mejorado» a 120 FPS
-    std::string renderer = "auto";  // auto, vulkan, dx12 u opengl (graficos en el ini)
+    std::string renderer = "auto";  // auto, vulkan, dx12, opengl, gl2 o gl1 (graficos en el ini)
+    std::string steps = "auto";     // auto, 50 o 60: pasos del juego por segundo (frecuencia en el ini)
     std::map<std::string, std::string> keys;  // botón -> tecla de SDL, solo las que no son las de fábrica
     bool operator==(const Options &o) const;
     bool operator!=(const Options &o) const { return !(*this == o); }
 };
 
-// «PS2 fiel»: los tres interruptores apagados. choose_look() pasa de un aspecto al otro y no toca nada si ya es ese.
+// «PS2 fiel»: sin brillo ni danio (la sangre sola no se ve). choose_look() pasa de un aspecto al otro y no toca nada si ya es ese.
 bool faithful(const Options &o);
 void choose_look(Options &o, bool improved);
 
 inline constexpr const char *kScales[] = {"1x", "2x", "3x", "4x"};
 inline constexpr const char *kTexturesMod = "textures";
+
+// Lo que dejó escrito el juego en saves/ahorro.txt si la última pelea no anduvo fluida: el ahorro que conviene y las imágenes por segundo que se vieron.
+struct Advice {
+    std::string saving;  // vacío: nada que decir
+    int pictures = 0;
+};
+Advice read_advice(const std::string &text, const std::string &saving_now);  // nada si ya se ahorra eso o más, o si se eligió no ahorrar
 
 // Lee las opciones del texto del ini (lo que falta vale lo de omisión).
 Options read_options(const std::string &ini);

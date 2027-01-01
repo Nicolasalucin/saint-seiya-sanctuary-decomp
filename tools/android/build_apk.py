@@ -1,6 +1,6 @@
-"""Compila libmain.so y arma el APK arm64-v8a, sin Gradle: cmake + ninja, javac, d8, aapt2, zipalign y apksigner.
+"""Compila libmain.so y arma el APK, sin Gradle: cmake + ninja, javac, d8, aapt2, zipalign y apksigner.
 
-    python tools/android/build_apk.py --runtime <motor compilado para arm64> --sdl <aar de SDL3 descomprimido> --out <carpeta>
+    python tools/android/build_apk.py --runtime <motor compilado para el mismo --abi> --sdl <aar de SDL3 descomprimido> --out <carpeta>
 
 Usa ANDROID_HOME (platforms/android-35, build-tools, ndk) y JAVA_HOME. --keystore/--password-file firman con una clave propia; sin ellos se
 crea una de prueba en --out. La clave de las versiones publicadas no esta en el repositorio.
@@ -16,7 +16,11 @@ import zipfile
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 SOURCES = ROOT / "android"
-MIN_SDK, TARGET_SDK = 29, 35
+TARGET_SDK = 35
+ABIS = {"arm64-v8a": "arm64", "armeabi-v7a": "arm32"}  # como se llama el .apk
+# El Android mas viejo donde se instala. 21 (Android 5.0) es lo minimo del NDK r28 y de SDL3. Antes del 29 el sistema no tiene variables por hilo y el compilador las imita, mas
+# lentas: el de 64 bits pide Android 10, y un telefono de 64 bits mas viejo usa el de 32.
+MIN_SDKS = {"arm64-v8a": 29, "armeabi-v7a": 21}
 EXE = ".exe" if os.name == "nt" else ""
 
 
@@ -32,8 +36,9 @@ def newest(folder):
 
 
 def version_code(name):
+    """El numero que Android compara: solo deja actualizar a uno mayor. La v1.1 salio con 10100 y despues la numeracion volvio a 0.2, asi que se cuenta desde 20000."""
     a, b, c = (re.findall(r"\d+", name) + ["0", "0", "0"])[:3]
-    return int(a) * 10000 + int(b) * 100 + int(c)
+    return (int(a) + 2) * 10000 + int(b) * 100 + int(c)
 
 
 def icon(folder):
@@ -57,12 +62,15 @@ def main():
     p.add_argument("--runtime", type=pathlib.Path, required=True)
     p.add_argument("--sdl", type=pathlib.Path, required=True)
     p.add_argument("--out", type=pathlib.Path, required=True)
-    p.add_argument("--version", default="1.1")
+    p.add_argument("--version", default="0.2.1")
+    p.add_argument("--abi", choices=ABIS, default="arm64-v8a", help="armeabi-v7a es para telefonos de 32 bits")
     p.add_argument("--jobs", type=int, default=max(1, (os.cpu_count() or 2) - 1))
     p.add_argument("--keystore", type=pathlib.Path)
     p.add_argument("--password-file", type=pathlib.Path)
     p.add_argument("--notices", type=pathlib.Path, help="licencias de terceros que van dentro del APK")
+    p.add_argument("--id", help="otro nombre de paquete: queda instalada al lado de la app publicada, con sus propios datos (para probar)")
     a = p.parse_args()
+    min_sdk = MIN_SDKS[a.abi]
     sdk = pathlib.Path(os.environ["ANDROID_HOME"])
     java = pathlib.Path(os.environ["JAVA_HOME"]) / "bin"
     tools, ndk = newest(sdk / "build-tools"), newest(sdk / "ndk")
@@ -71,33 +79,33 @@ def main():
     out = a.out.resolve()
     work = out / "apk"
     shutil.rmtree(work, ignore_errors=True)
-    for name in ("clases", "dex", "res", "lib/arm64-v8a"):
+    for name in ("clases", "dex", "res", f"lib/{a.abi}"):
         (work / name).mkdir(parents=True)
 
     native = out / "native"
-    run(["cmake", "-S", ROOT, "-B", native, "-G", "Ninja", f"-DCMAKE_TOOLCHAIN_FILE={(ndk / 'build/cmake/android.toolchain.cmake').as_posix()}", "-DANDROID_ABI=arm64-v8a",
-         f"-DANDROID_PLATFORM=android-{MIN_SDK}", "-DANDROID_STL=c++_static", "-DCMAKE_BUILD_TYPE=Release", "-DCMAKE_CXX_FLAGS_RELEASE=-O3 -DNDEBUG", f"-DSS_RUNTIME={a.runtime.resolve().as_posix()}",
+    run(["cmake", "-S", ROOT, "-B", native, "-G", "Ninja", f"-DCMAKE_TOOLCHAIN_FILE={(ndk / 'build/cmake/android.toolchain.cmake').as_posix()}", f"-DANDROID_ABI={a.abi}",
+         f"-DANDROID_PLATFORM=android-{min_sdk}", "-DANDROID_STL=c++_static", "-DCMAKE_BUILD_TYPE=Release", "-DCMAKE_CXX_FLAGS_RELEASE=-O3 -DNDEBUG", f"-DSS_RUNTIME={a.runtime.resolve().as_posix()}",
          f"-DSS_SDL3_AAR={a.sdl.resolve().as_posix()}"])
     run(["cmake", "--build", native, "--target", "saintseiya", "-j", a.jobs])
-    libraries = {"libmain.so": native / "libmain.so", "libSDL3.so": a.sdl / "prefab/modules/SDL3-shared/libs/android.arm64-v8a/libSDL3.so"}
+    libraries = {"libmain.so": native / "libmain.so", "libSDL3.so": a.sdl / f"prefab/modules/SDL3-shared/libs/android.{a.abi}/libSDL3.so"}
     for name, source in libraries.items():
-        run([strip, "--strip-unneeded", "-o", work / "lib/arm64-v8a" / name, source])
+        run([strip, "--strip-unneeded", "-o", work / "lib" / a.abi / name, source])
 
     sources = sorted(str(f) for f in (SOURCES / "java").rglob("*.java"))
     run([java / f"javac{EXE}", "-encoding", "UTF-8", "--release", "11", "-Xlint:-options", "-nowarn", "-cp", os.pathsep.join([str(platform), str(a.sdl / "classes.jar")]), "-d", work / "clases", *sources])
     classes = sorted(str(f) for f in (work / "clases").rglob("*.class"))
-    run([java / f"java{EXE}", "-cp", tools / "lib/d8.jar", "com.android.tools.r8.D8", "--release", "--min-api", MIN_SDK, "--lib", platform, "--output", work / "dex", a.sdl / "classes.jar", *classes])
+    run([java / f"java{EXE}", "-cp", tools / "lib/d8.jar", "com.android.tools.r8.D8", "--release", "--min-api", min_sdk, "--lib", platform, "--output", work / "dex", a.sdl / "classes.jar", *classes])
 
     shutil.copytree(SOURCES / "res", work / "res", dirs_exist_ok=True)
     icon(work / "res")
     run([tools / f"aapt2{EXE}", "compile", "--dir", work / "res", "-o", work / "res.zip"])
     raw = work / "sin_firma.apk"
-    run([tools / f"aapt2{EXE}", "link", "-I", platform, "--manifest", SOURCES / "AndroidManifest.xml", "--min-sdk-version", MIN_SDK, "--target-sdk-version", TARGET_SDK, "--version-code", version_code(a.version),
-         "--version-name", a.version, "-o", raw, work / "res.zip"])
+    run([tools / f"aapt2{EXE}", "link", "-I", platform, "--manifest", SOURCES / "AndroidManifest.xml", "--min-sdk-version", min_sdk, "--target-sdk-version", TARGET_SDK, "--version-code", version_code(a.version),
+         "--version-name", a.version, *(["--rename-manifest-package", a.id] if a.id else []), "-o", raw, work / "res.zip"])
     with zipfile.ZipFile(raw, "a", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
         z.write(work / "dex/classes.dex", "classes.dex")
         for name in libraries:
-            z.write(work / "lib/arm64-v8a" / name, f"lib/arm64-v8a/{name}")
+            z.write(work / "lib" / a.abi / name, f"lib/{a.abi}/{name}")
         for name in ("programas.txt", "programas_mejorado.txt"):
             z.write(SOURCES / "assets" / name, "assets/" + name)
         for file in (ROOT / "LICENSE", a.notices):
@@ -111,12 +119,12 @@ def main():
             password.write_text("prueba", encoding="ascii")
             run([java / f"keytool{EXE}", "-genkeypair", "-keystore", keystore, "-storetype", "PKCS12", "-storepass:file", password, "-alias", "juego", "-keyalg", "RSA", "-keysize", "3072", "-validity", "10950", "-dname",
                  "CN=SaintSeiya Recomp (prueba)"])
-    apk = out / f"SaintSeiya_Recomp_v{a.version}_Android_arm64.apk"
+    apk = out / f"SaintSeiya_Recomp_v{a.version}_Android_{ABIS[a.abi]}.apk"
     aligned = work / "alineado.apk"
     run([tools / f"zipalign{EXE}", "-f", "-P", "16", "4", raw, aligned])
     signer = tools / "lib/apksigner.jar"
     run([java / f"java{EXE}", "-jar", signer, "sign", "--ks", keystore, "--ks-pass", f"file:{password}", "--v4-signing-enabled", "false", "--out", apk, aligned])
-    run([java / f"java{EXE}", "-jar", signer, "verify", "--min-sdk-version", MIN_SDK, apk])
+    run([java / f"java{EXE}", "-jar", signer, "verify", "--min-sdk-version", min_sdk, apk])
     print(f"{apk} {apk.stat().st_size / 1e6:.1f} MB")
 
 

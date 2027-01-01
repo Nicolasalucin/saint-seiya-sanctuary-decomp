@@ -62,14 +62,20 @@ std::vector<char> read_file() {
 }
 
 // Con g_mutex tomado: el dispositivo no se puede destruir mientras tanto.
-void save_locked() {
+std::vector<char> take_locked() {
     std::size_t size = 0;
-    if (!g_cache || g_get_data(g_device, g_cache, &size, nullptr) != VK_SUCCESS || !size) return;
+    if (!g_cache || g_get_data(g_device, g_cache, &size, nullptr) != VK_SUCCESS || !size) return {};
     std::vector<char> data(size);
-    if (g_get_data(g_device, g_cache, &size, data.data()) != VK_SUCCESS) return;
+    if (g_get_data(g_device, g_cache, &size, data.data()) != VK_SUCCESS) return {};
     data.resize(size);
+    return data;
+}
+void write_file(const std::vector<char> &data) {
+    static std::mutex one;
+    const std::lock_guard<std::mutex> lock(one);
+    if (data.empty()) return;
     Header h;
-    h.size = size, h.sum = sum_of(data);
+    h.size = data.size(), h.sum = sum_of(data);
     std::filesystem::path part = file();
     part += ".parte";
     {
@@ -82,20 +88,25 @@ void save_locked() {
     std::filesystem::rename(part, file(), e);
 }
 
-// Duerme hasta que haya programas nuevos, espera a que dejen de llegar y guarda.
+// Duerme hasta que haya programas nuevos, espera a que dejen de llegar y guarda. Si no dejan (los de las armaduras mejoradas se hacen uno atrás de otro durante un minuto), guarda igual
+// cada ocho segundos: el que cierra el juego antes de que terminen no los paga otra vez.
 void saver() {
     std::uint64_t saved = 0;
     std::unique_lock<std::mutex> lock(g_mutex);
     for (;;) {
         g_wake.wait(lock, [&] { return g_made != saved && g_cache; });
-        for (std::uint64_t seen = ~std::uint64_t{0}; seen != g_made;) {
+        std::uint64_t seen = ~std::uint64_t{0};
+        for (int i = 0; i < 4 && seen != g_made; ++i) {
             seen = g_made;
             lock.unlock();
             std::this_thread::sleep_for(std::chrono::seconds(2));
             lock.lock();
         }
         saved = g_made;
-        save_locked();
+        const std::vector<char> data = take_locked();
+        lock.unlock();
+        write_file(data);
+        lock.lock();
     }
 }
 
@@ -141,7 +152,7 @@ VKAPI_ATTR void VKAPI_CALL destroy_device(VkDevice device, const VkAllocationCal
     {
         const std::lock_guard<std::mutex> lock(g_mutex);
         if (device == g_device) {
-            if (g_cache) save_locked(), g_destroy_cache(device, g_cache, nullptr);
+            if (g_cache) write_file(take_locked()), g_destroy_cache(device, g_cache, nullptr);
             g_cache = VK_NULL_HANDLE, g_device = VK_NULL_HANDLE;
         }
     }

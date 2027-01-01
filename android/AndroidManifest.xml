@@ -1,6 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.nicolasalucin.saintseiya" android:installLocation="auto">
-    <uses-feature android:name="android.hardware.vulkan.version" android:version="0x400003" android:required="true" />
+    <!-- Con Vulkan 1.0.3 o más nuevo; sin Vulkan, el juego baja solo a OpenGL ES 3.0, 2.0 o 1.1. -->
+    <uses-feature android:name="android.hardware.vulkan.version" android:version="0x400003" android:required="false" />
+    <uses-feature android:glEsVersion="0x00010001" android:required="true" />
     <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
     <uses-feature android:name="android.hardware.gamepad" android:required="false" />
     <uses-feature android:name="android.hardware.bluetooth" android:required="false" />
@@ -11,6 +13,8 @@
     <!-- Solo para WifiLock: con la radio en ahorro cada paquete tarda hasta 300 ms. Se pide al entrar a una sala y se suelta al salir. -->
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.VIBRATE" />
+    <!-- Solo para el modo juego, que se pregunta antes y se apaga en el menú: cierra lo que otras aplicaciones dejaron de fondo. -->
+    <uses-permission android:name="android.permission.KILL_BACKGROUND_PROCESSES" />
     <application android:label="@string/nombre" android:icon="@drawable/icono" android:allowBackup="false" android:appCategory="game" android:isGame="true"
         android:hardwareAccelerated="true" android:extractNativeLibs="true" android:theme="@android:style/Theme.Material.NoActionBar.Fullscreen">
         <profileable android:shell="true" />

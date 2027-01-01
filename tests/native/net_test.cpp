@@ -150,6 +150,35 @@ void rollback() {
     std::printf("con rollback de 4, 60-70 ms de viaje y 10 %% de perdida: %.1f s, retraso %u, %u cuadros repetidos\n", took, m.host.session.delay(), m.host.redone);
 }
 
+// La pista de musica: un texto al margen de los mandos. Llega con perdidas, vale el ultimo, no cambia la pelea y se deja de mandar cuando el otro lo tiene.
+void notes() {
+    Match m;
+    m.wire.loss = 0.3;
+    m.host.session.say("disco:B110");
+    m.play(100);
+    m.host.session.say("mi-mod:tema 1"), m.host.session.say("mi-mod:tema 2");
+    m.play(200);
+    CHECK(m.guest.session.told() == "mi-mod:tema 2" && m.host.session.told().empty());
+    m.host.session.say(""), m.guest.session.say("hola");
+    m.play(400);
+    CHECK(m.guest.session.told().empty() && m.host.session.told() == "hola");
+    CHECK(m.host.toy.state == m.guest.toy.state && m.host.frame == 400 && m.guest.frame == 400);
+    m.wire.loss = 0;
+    for (int i = 0; i < 1000; ++i) m.wire.now += 0.002, m.host.session.poll(m.wire.now), m.guest.session.poll(m.wire.now);
+    std::size_t extra = 0;
+    const std::size_t before = m.wire.sent;
+    for (int i = 0; i < 1000; ++i) {
+        m.wire.now += 0.002, m.host.session.poll(m.wire.now), m.guest.session.poll(m.wire.now);
+        for (const Wire::Mail &mail : m.wire.mail) extra += mail.data.size() > 5 && mail.data[5] == 5;
+    }
+    CHECK(m.wire.sent > before && extra == 0);
+    // Uno que no es de la pelea, uno cortado y uno mas largo que lo permitido no hacen nada.
+    Match h;
+    h.play(50);
+    h.host.session.say(std::string(500, 'a')), h.play(100);
+    CHECK(h.guest.session.told() == std::string(Session::kLongestNote, 'a'));
+}
+
 void refusals() {
     Match build({12, 22, 3});
     build.play(10, 5);
@@ -750,6 +779,7 @@ int main() {
     addresses();
     lockstep();
     rollback();
+    notes();
     refusals();
     endings();
     hostile();
